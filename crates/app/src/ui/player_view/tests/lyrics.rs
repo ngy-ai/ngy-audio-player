@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
@@ -14,6 +15,7 @@ use core::prelude::v1::test;
 
 use ngy_audio_engine::meta::TrackMeta;
 
+use super::super::lyrics::{LyricLine, Lyrics};
 use super::super::view::PlayerView;
 use super::harness::Harness;
 
@@ -29,15 +31,8 @@ fn temp_track(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     (dir, audio)
 }
 
-#[gpui_kit::test]
-fn sidecar_lyrics_follow_the_current_track(cx: &mut TestAppContext) {
-    let (dir, audio) = temp_track("auto");
-    std::fs::write(
-        audio.with_extension("lrc"),
-        "[00:02.00]第一句\n[00:05.00]第二句\n",
-    )
-    .expect("应当能写临时歌词");
-
+/// 开一个窗口并返回视图；歌词测试不关心窗口长什么样。
+fn spawn_view(cx: &mut TestAppContext) -> (Entity<PlayerView>, WindowHandle<Harness>) {
     cx.update(gpui_kit::init);
     let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
     let handle = {
@@ -49,6 +44,19 @@ fn sidecar_lyrics_follow_the_current_track(cx: &mut TestAppContext) {
         })
     };
     let view = slot.borrow().clone().expect("视图没有建出来");
+    (view, handle)
+}
+
+#[gpui_kit::test]
+fn sidecar_lyrics_follow_the_current_track(cx: &mut TestAppContext) {
+    let (dir, audio) = temp_track("auto");
+    std::fs::write(
+        audio.with_extension("lrc"),
+        "[00:02.00]第一句\n[00:05.00]第二句\n",
+    )
+    .expect("应当能写临时歌词");
+
+    let (view, handle) = spawn_view(cx);
     let track = Arc::new(TrackMeta::placeholder(&audio));
 
     cx.update(|app| {
@@ -112,4 +120,32 @@ fn sidecar_lyrics_follow_the_current_track(cx: &mut TestAppContext) {
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other_dir);
+}
+
+#[gpui_kit::test]
+fn lyric_click_without_seek_capability_keeps_the_highlight(cx: &mut TestAppContext) {
+    let (view, _handle) = spawn_view(cx);
+
+    cx.update(|app| {
+        view.update(app, |view, cx| {
+            view.library_path = None;
+            view.lyrics = Some(Lyrics::new(
+                "a.lrc".into(),
+                vec![
+                    LyricLine {
+                        time: Some(Duration::from_millis(1_000)),
+                        text: "第一句".into(),
+                    },
+                    LyricLine {
+                        time: Some(Duration::from_millis(5_000)),
+                        text: "第二句".into(),
+                    },
+                ],
+            ));
+            view.lyric_line = Some(0);
+            // 没装载曲目（snapshot 为空）时 seek 一定落空，高亮不能先跳过去再被 tick 拉回来。
+            view.seek_to_lyric(Duration::from_secs(5), cx);
+            assert_eq!(view.lyric_line, Some(0), "seek 没发生就不要移动高亮");
+        });
+    });
 }

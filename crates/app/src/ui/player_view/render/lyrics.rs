@@ -80,6 +80,7 @@ impl PlayerView {
                     .gap_0p5();
                 for (index, line) in lyrics.lines().iter().enumerate() {
                     let active = current == Some(index);
+                    let time = line.time;
                     list = list.child(
                         div()
                             .id(format!("lyric:{index}"))
@@ -101,6 +102,14 @@ impl PlayerView {
                             })
                             .when(!active, |this| {
                                 this.text_sm().text_color(muted_foreground.opacity(0.85))
+                            })
+                            // 只有带时间轴的行能点：没时间的行点了也没法跳。
+                            .when_some(time, |this, time| {
+                                this.cursor_pointer()
+                                    .hover(|this| this.text_color(primary))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.seek_to_lyric(time, cx);
+                                    }))
                             }),
                     );
                 }

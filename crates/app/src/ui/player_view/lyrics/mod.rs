@@ -14,3 +14,6 @@ mod types;
 mod tests;
 
 pub(super) use types::Lyrics;
+// 只有视图测试需要拼一份歌词，正式代码里用不到这个类型。
+#[cfg(test)]
+pub(super) use types::LyricLine;

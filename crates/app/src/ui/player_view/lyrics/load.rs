@@ -3,7 +3,7 @@
 //! 切歌、手动挑选、异步读文件回来的顺序都在这里收口；界面只负责画。
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
@@ -142,6 +142,23 @@ impl PlayerView {
         self.follow_lyrics(position);
         cx.notify();
         true
+    }
+
+    /// 点歌词跳到那一句。不能 seek 时什么都不做，别让高亮虚跳一下。
+    pub(in crate::ui::player_view) fn seek_to_lyric(
+        &mut self,
+        time: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        if self.seek_to(time.as_secs_f64(), cx) {
+            // seek 的回报要等引擎；先把高亮和滚动落到位，点击才有即时反馈。
+            // 用落位后的位置（末尾会被夹住），高亮才不会跳到引擎实际到不了的行。
+            let position = self
+                .snapshot
+                .as_ref()
+                .map_or(time.as_secs_f64(), |snapshot| snapshot.position);
+            self.follow_lyrics(position);
+        }
     }
 
     /// 高亮行跟着播放位置走。行没变就不动，避免每 80ms 触发一次滚动。

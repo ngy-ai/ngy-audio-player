@@ -87,21 +87,33 @@ impl PlayerView {
     }
 
     pub(super) fn seek_by(&mut self, delta: f64, cx: &mut Context<Self>) {
-        if !self.can_seek() {
-            return;
-        }
-        let Some(snapshot) = &self.snapshot else {
+        let Some(position) = self.snapshot.as_ref().map(|snapshot| snapshot.position) else {
             return;
         };
-        if let Some(player) = &self.player {
-            let target = seek_target_seconds(snapshot.position + delta, snapshot.duration);
-            player.seek(target);
-            self.seek_pending = Some((target, Instant::now()));
-            if let Some(snapshot) = &mut self.snapshot {
-                snapshot.position = target;
-            }
-            cx.notify();
+        self.seek_to(position + delta, cx);
+    }
+
+    /// 跳到指定秒数。相对 seek 与「点歌词跳转」都走这里，避免两条路径行为不一致。
+    ///
+    /// 返回是否真的发出了 seek；不能 seek 时（没曲目、时长为 0）调用方不用再改别的状态。
+    pub(super) fn seek_to(&mut self, target: f64, cx: &mut Context<Self>) -> bool {
+        if !self.can_seek() {
+            return false;
         }
+        let Some(duration) = self.snapshot.as_ref().map(|snapshot| snapshot.duration) else {
+            return false;
+        };
+        let Some(player) = &self.player else {
+            return false;
+        };
+        let target = seek_target_seconds(target, duration);
+        player.seek(target);
+        self.seek_pending = Some((target, Instant::now()));
+        if let Some(snapshot) = &mut self.snapshot {
+            snapshot.position = target;
+        }
+        cx.notify();
+        true
     }
 
     pub(super) fn load_cover(&mut self, track: &TrackMeta, cx: &mut Context<Self>) {
