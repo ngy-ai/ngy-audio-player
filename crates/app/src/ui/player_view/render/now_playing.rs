@@ -1,4 +1,7 @@
-//! 正在播放面板：封面、标题 / 艺人 / 规格、频谱。
+//! 正在播放面板：左边封面，右边标题 / 艺人 / 规格 + 歌词 + 频谱。
+//!
+//! 歌词需要一块能滚动的横向空间，塞在封面下面会把整个面板挤出窗口高度，
+//! 所以改成左右两栏。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::*;
@@ -51,12 +54,14 @@ impl PlayerView {
 
         let cover_element: AnyElement = match &self.cover {
             Some(image) => img(image.clone())
-                .size(px(300.0))
+                .size(px(260.0))
+                .flex_shrink_0()
                 .rounded_xl()
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
             None => div()
-                .size(px(300.0))
+                .size(px(260.0))
+                .flex_shrink_0()
                 .rounded_xl()
                 .bg(muted)
                 .border_1()
@@ -88,48 +93,61 @@ impl PlayerView {
                     .bg(primary.opacity(0.30 + 0.70 * level))
             }));
 
-        v_flex()
+        let title_block = v_flex()
+            .w_full()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_center()
+                    .truncate()
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted_foreground)
+                    .text_center()
+                    .child(artist),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted_foreground)
+                    .text_center()
+                    .child(if album.is_empty() {
+                        spec_line
+                    } else {
+                        format!("{album} · {spec_line}")
+                    }),
+            );
+
+        h_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .items_center()
             .justify_center()
-            .gap_5()
+            .gap_8()
             .px_8()
             .child(cover_element)
             .child(
                 v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .max_w(px(440.0))
                     .items_center()
-                    .gap_1()
-                    .max_w(px(520.0))
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_center()
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(muted_foreground)
-                            .text_center()
-                            .child(artist),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted_foreground)
-                            .text_center()
-                            .child(if album.is_empty() {
-                                spec_line
-                            } else {
-                                format!("{album} · {spec_line}")
-                            }),
-                    ),
+                    .gap_3()
+                    .py_6()
+                    // 标题在顶部、频谱在底部，中间整块留给歌词。
+                    .child(title_block)
+                    .child(self.render_lyrics(cx))
+                    .child(spectrum_element),
             )
-            .child(spectrum_element)
             .into_any_element()
     }
 }

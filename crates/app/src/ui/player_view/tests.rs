@@ -4,6 +4,7 @@
 
 mod harness;
 mod library;
+mod lyrics;
 mod menu;
 mod playback;
 mod playlists;

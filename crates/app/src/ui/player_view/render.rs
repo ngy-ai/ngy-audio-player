@@ -1,10 +1,12 @@
 //! 主界面组装：顶栏、提示条、主体（列表 + 正在播放）、传输控制。
 //!
 //! 每一块在自己的文件里：`render/header.rs`、`render/playlist_bar.rs`、
-//! `render/track_list.rs`、`render/now_playing.rs`、`render/footer.rs`。
+//! `render/track_list.rs`、`render/now_playing.rs`、`render/lyrics.rs`、
+//! `render/footer.rs`。
 
 mod footer;
 mod header;
+mod lyrics;
 mod now_playing;
 mod playlist_bar;
 mod track_list;

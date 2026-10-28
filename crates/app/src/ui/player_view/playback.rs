@@ -30,6 +30,8 @@ impl PlayerView {
             player.play(items, position);
         }
         self.load_cover(&track, cx);
+        // 与封面对齐：切歌的第一帧就把歌词换过来，不等引擎回报。
+        self.open_lyrics(&track, cx);
         self.notice = None;
         self.progress.update(cx, |state, cx| {
             state.set_value(0.0, window, cx);

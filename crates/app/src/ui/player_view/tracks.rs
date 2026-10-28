@@ -27,6 +27,8 @@ impl PlayerView {
             self.playing = None;
             self.cover = None;
             self.cover_for = None;
+            // 曲目都删掉了，歌词也不能留在屏幕上。
+            self.clear_lyrics();
             if let Some(player) = &self.player {
                 player.stop();
             }

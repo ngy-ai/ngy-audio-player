@@ -14,6 +14,7 @@ use ngy_audio_engine::{PlaybackState, Player, Snapshot};
 use crate::shell;
 use crate::ui::spectrum::Spectrum;
 
+use super::lyrics::Lyrics;
 use super::queue::{Playlist, RepeatMode, SortKey};
 use super::seek::{SEEK_SETTLE_TIMEOUT, seek_target, snapshot_can_seek, value_value};
 use super::settings::{initial_shell_status, library_path, read_setting};
@@ -47,6 +48,16 @@ pub struct PlayerView {
 
     pub(super) cover: Option<Arc<RenderImage>>,
     pub(super) cover_for: Option<PathBuf>,
+
+    /// 当前曲目的歌词。没有旁挂文件、解析失败或没在播时都是 `None`。
+    pub(super) lyrics: Option<Lyrics>,
+    /// 已经为哪首曲目找过歌词（去重键，见 `queue::track_key`）。
+    pub(super) lyrics_for: Option<String>,
+    /// 高亮的歌词行；`None` 表示前奏或没有时间轴。
+    pub(super) lyric_line: Option<usize>,
+    pub(super) lyrics_scroll: ScrollHandle,
+    /// 歌词加载序号：异步读文件回来时用来丢弃过期的结果。
+    pub(super) lyrics_seq: u64,
 
     pub(super) repeat: RepeatMode,
     /// 随机播放是独立开关：随机 × 循环才有完整语义。
@@ -194,6 +205,11 @@ impl PlayerView {
             levels: vec![0.0; SPECTRUM_BANDS],
             cover: None,
             cover_for: None,
+            lyrics: None,
+            lyrics_for: None,
+            lyric_line: None,
+            lyrics_scroll: ScrollHandle::new(),
+            lyrics_seq: 0,
             repeat: RepeatMode::All,
             shuffle: false,
             view: Vec::new(),
@@ -299,6 +315,11 @@ impl PlayerView {
         }
         let levels_changed = previous_levels != self.levels;
 
+        // 歌词高亮跟着播放位置走；只有换了行才需要重绘与滚动。
+        let lyric_line = self.lyric_line;
+        self.follow_lyrics(snapshot.position);
+        let lyric_moved = self.lyric_line != lyric_line;
+
         // 进度滑块：用户没在拖的时候才跟随播放位置。
         if !self.scrubbing {
             let ratio = if snapshot.duration > 0.0 {
@@ -322,6 +343,8 @@ impl PlayerView {
         if switched && let Some(track) = playing {
             self.playing = Some(track.clone());
             self.load_cover(&track, cx);
+            // 换歌就换歌词：同名 .lrc 自动读，没有就显示空状态。
+            self.open_lyrics(&track, cx);
             self.progress.update(cx, |state, cx| {
                 state.set_value(0.0, window, cx);
             });
@@ -343,7 +366,7 @@ impl PlayerView {
         });
 
         self.snapshot = Some(snapshot);
-        if !quiet || moved || levels_changed {
+        if !quiet || moved || levels_changed || lyric_moved {
             cx.notify();
         }
     }

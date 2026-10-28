@@ -23,6 +23,8 @@ use super::view::PlayerView;
 pub(super) enum MenuAction {
     OpenFiles,
     OpenFolder,
+    /// 给当前曲目挑一份 `.lrc`。
+    LoadLyrics,
     DefaultPlayer,
     OpenDefaultApps,
     Unregister,
@@ -66,6 +68,7 @@ impl PlayerView {
         match action {
             MenuAction::OpenFiles => self.open_files(window, cx),
             MenuAction::OpenFolder => self.open_folder(window, cx),
+            MenuAction::LoadLyrics => self.pick_lyrics(window, cx),
             MenuAction::DefaultPlayer => self.open_default_dialog(window, cx),
             MenuAction::OpenDefaultApps => self.reopen_settings(cx),
             MenuAction::Unregister => self.confirm_unregister(window, cx),
@@ -149,6 +152,14 @@ impl PlayerView {
                 MenuAction::OpenFolder,
                 "打开文件夹…",
                 Some(IconName::FolderOpen),
+                false,
+            ))
+            .separator()
+            .item(menu_item(
+                &file_view,
+                MenuAction::LoadLyrics,
+                "加载歌词…",
+                Some(IconName::FileText),
                 false,
             ))
             .separator()

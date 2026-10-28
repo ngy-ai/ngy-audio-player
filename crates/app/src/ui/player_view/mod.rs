@@ -4,7 +4,7 @@
 //!
 //! - `view` 持有 [`PlayerView`] 的字段与定时刷新；
 //! - `queue` / `playback` / `import` / `tracks` / `playlists` / `dialogs` /
-//!   `library` / `file_picker` / `file_assoc` / `menu` 各自管一类动作；
+//!   `library` / `file_picker` / `file_assoc` / `lyrics` / `menu` 各自管一类动作；
 //! - `render` 只负责把状态画出来，不修改状态；
 //! - `seek` / `settings` 是没有视图依赖的纯工具。
 
@@ -13,6 +13,7 @@ mod file_assoc;
 mod file_picker;
 mod import;
 mod library;
+mod lyrics;
 mod menu;
 mod playback;
 mod playlists;

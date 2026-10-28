@@ -66,7 +66,7 @@
 - 网络流、URL 输入、检查更新 —— 一切运行时网络请求，
   [ADR 0004](adr/0004-local-files-only-in-v1.md)
 - 曲库视图：跨列表索引、文件夹扫描、按专辑 / 艺人浏览
-- 歌词（LRC 与内嵌）、ReplayGain / EBU R128、EQ / 声道平衡、变速变调
+- ReplayGain / EBU R128、EQ / 声道平衡、变速变调
 - 标签写回与批量编辑
 - MIDI、CD 抓轨、播客章节
 

@@ -76,7 +76,7 @@ impl PlayerView {
 
 /// 把已经打开的原生选择框提到前台。
 #[cfg(windows)]
-fn focus_dialog(title: &str) {
+pub(super) fn focus_dialog(title: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         FindWindowW, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };
@@ -96,7 +96,7 @@ fn focus_dialog(title: &str) {
 }
 
 #[cfg(not(windows))]
-fn focus_dialog(_title: &str) {}
+pub(super) fn focus_dialog(_title: &str) {}
 
 fn scan_folder(folder: &std::path::Path) -> Vec<PathBuf> {
     // 只扫两层：音乐库通常就是「专辑/曲目」两层，再深多半是在扫游戏资源目录。
