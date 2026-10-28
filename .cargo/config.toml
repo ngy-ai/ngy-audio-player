@@ -4,3 +4,14 @@
 # 6 路足够吃满 CPU 与磁盘 IO，且不会把机器拖死。
 [build]
 jobs = 6
+
+# Windows 上 rustc 默认动态链接 MSVC 运行时，产物因此依赖 VCRUNTIME140.dll / MSVCP140.dll。
+# 这两个文件不随系统提供，只随 VC++ 运行库（vc_redist）安装：干净机器、Windows Sandbox
+# 里直接双击 release 产物就会弹「找不到 VCRUNTIME140.dll」。改成静态 CRT 后产物不再
+# 依赖任何 VC++ 运行库，单个 exe 拷到哪儿都能跑，代价是体积略大。
+# 只对 windows-msvc 目标生效：Linux / macOS 不受影响，不会变成全静态链接。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

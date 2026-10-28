@@ -62,6 +62,11 @@ cargo run --release -- a.mp3 b.flac # 直接播
 三平台都能 `cargo build --release`；Windows 需要 MSVC 工具链，Linux 需要
 `libasound2-dev`（cpal 的 ALSA 后端）。
 
+Windows 产物静态链接 MSVC 运行时（`.cargo/config.toml` 里的 `+crt-static`），
+所以 `target\release\ngy-audio-player.exe` 不依赖 VC++ 运行库，单个 exe 直接拷到
+干净机器或 Windows Sandbox 里都能启动，代价是体积略大。沙箱里一般没有 ffmpeg，
+只有内置 Symphonia 那批格式能播。
+
 ## 设为默认播放器（仅 Windows）
 
 「设置」菜单里的「设为默认音频播放器…」会把本程序登记到当前用户
