@@ -62,7 +62,7 @@ impl PlayerView {
                     .small()
                     .compact()
                     .icon(IconName::FileText)
-                    .tooltip("加载歌词文件（.lrc）")
+                    .tooltip("加载歌词文件（.lrc / .srt）")
                     .on_click(cx.listener(|this, _, window, cx| this.pick_lyrics(window, cx))),
             );
 
@@ -124,7 +124,7 @@ impl PlayerView {
                         .text_xs()
                         .text_color(muted_foreground)
                         .text_center()
-                        .child("没有歌词。\n把同名 .lrc 放在音频旁边，或者点右上角加载。"),
+                        .child("没有歌词。\n把同名 .lrc / .srt 放在音频旁边，或者点右上角加载。"),
                 )
                 .into_any_element(),
         };
