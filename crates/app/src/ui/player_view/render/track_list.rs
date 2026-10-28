@@ -91,13 +91,10 @@ impl PlayerView {
             } else {
                 format!("{} · {}", track.artist, track.format)
             };
-            // group 名带行号：同名的话，鼠标划过一行会让每一行的按钮都亮起来。
-            let row_group = format!("track-row:{index}");
             list = list.child(
                 h_flex()
                     .id(format!("track:{index}"))
                     .test_support()
-                    .group(row_group.clone())
                     .flex_none()
                     .h(px(52.0))
                     .px_3()
@@ -177,19 +174,6 @@ impl PlayerView {
                             .text_xs()
                             .text_color(muted_foreground)
                             .child(duration_text),
-                    )
-                    .child(
-                        // 拖拽手柄只是个提示：真正可拖的是整行。和操作按钮一样，
-                        // 平时不显示，鼠标落在这一行才淡入。
-                        div()
-                            .flex_none()
-                            .opacity(0.0)
-                            .group_hover(row_group.clone(), |this| this.opacity(1.0))
-                            .child(
-                                Icon::new(IconName::GripVertical)
-                                    .size(px(14.0))
-                                    .text_color(muted_foreground),
-                            ),
                     )
                     // 行的操作都收进右键菜单：排序靠拖动，删除和定位文件不需要常驻按钮。
                     .context_menu({
