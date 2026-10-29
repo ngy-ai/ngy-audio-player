@@ -11,6 +11,7 @@ use ngy_audio_engine::engine::same_track;
 use ngy_audio_engine::meta::TrackMeta;
 use ngy_audio_engine::{PlaybackState, Player, Snapshot};
 
+use crate::instance;
 use crate::shell;
 use crate::ui::spectrum::Spectrum;
 
@@ -237,11 +238,7 @@ impl PlayerView {
         // 双击文件 / 资源管理器交来的参数（`ngy-audio-player a.mp3 b.flac`）：
         // 进「外部打开」列表并立刻播放。不再追加到上次那份列表里 ——
         // 否则双击 A 之后响的可能是上次的 B。
-        let args: Vec<PathBuf> = std::env::args_os()
-            .skip(1)
-            .map(PathBuf::from)
-            .filter(|path| path.is_file())
-            .collect();
+        let args = instance::launch_files();
         if !args.is_empty() {
             this.open_external(args, window, cx);
         }
@@ -279,6 +276,17 @@ impl PlayerView {
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 后来又双击了文件：新进程没有开窗口，而是把文件转交到这里。先开文件、
+        // 再把窗口提到前台 —— 用户刚做完的动作用户应该马上看见。
+        let forwarded = instance::take_requests();
+        if !forwarded.is_empty() {
+            window.activate_window();
+            let paths: Vec<PathBuf> = forwarded.into_iter().flatten().collect();
+            if !paths.is_empty() {
+                self.open_external(paths, window, cx);
+            }
+        }
+
         let Some(player) = &self.player else {
             return;
         };

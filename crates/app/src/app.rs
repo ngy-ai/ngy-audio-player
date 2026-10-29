@@ -7,6 +7,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use gpui_kit::{AssetSource, Result as AssetResult, SharedString};
 
+use crate::instance::{self, Claim};
 use crate::ui::PlayerView;
 
 const APP_NAME: &str = "声波";
@@ -43,6 +44,12 @@ impl AssetSource for AppAssets {
 }
 
 pub fn run() -> anyhow::Result<()> {
+    // 已经有一个「声波」在跑：这次的文件交给它打开，本进程不开窗口、直接退出。
+    // 放在 GPUI 初始化之前，第二个实例才不会闪一下窗口再消失。
+    if instance::claim() == Claim::Forwarded {
+        return Ok(());
+    }
+
     let app = gpui_kit::application().with_assets(AppAssets);
 
     app.run(|cx| {

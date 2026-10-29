@@ -59,6 +59,9 @@ cargo run --release                 # 空界面，拖文件进去
 cargo run --release -- a.mp3 b.flac # 直接播
 ```
 
+程序同一时间只允许开一个：再次启动（包括双击音频文件）不会新开窗口，而是把文件
+交给已在运行的那个，并把它提到前台。
+
 三平台都能 `cargo build --release`；Windows 需要 MSVC 工具链，Linux 需要
 `libasound2-dev`（cpal 的 ALSA 后端）。
 
