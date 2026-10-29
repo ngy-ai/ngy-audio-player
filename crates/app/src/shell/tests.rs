@@ -131,6 +131,16 @@ fn timestamp_is_truncated_to_the_minute() {
         timestamp_hex(start + std::time::Duration::from_secs(60))
     );
     assert_eq!(timestamp_hex(start).len(), 16);
+
+    // 绝对值也要钉住。只测「相等 / 不等」的话，把分钟当成秒加进纪元差也能全过，
+    // 但那样算出来的时间戳会差出几十年，系统只会静默丢掉每一条 UserChoice
+    // —— 表现就是「点了直接设为默认，图标却还是没变」。
+    // 期望值：Unix 秒 + 11644473600，再乘 100ns；第二条取自本机注册表里
+    // `.ogg\UserChoice` 的真实 FILETIME（截到分钟）。
+    let checked = UNIX_EPOCH + std::time::Duration::from_secs(1_793_059_200);
+    assert_eq!(timestamp_hex(checked), "01dd65a61c044000");
+    let observed = UNIX_EPOCH + std::time::Duration::from_secs(1_793_242_500);
+    assert_eq!(timestamp_hex(observed), "01dd6750e3549a00");
 }
 
 #[test]

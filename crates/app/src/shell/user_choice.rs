@@ -24,7 +24,9 @@ pub(super) fn timestamp_hex(now: SystemTime) -> String {
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or(0);
     // FILETIME 是自 1601-01-01 起的 100ns 计数；Unix 纪元与它的差是 11644473600 秒。
-    let filetime = (seconds / 60 + 11_644_473_600) * 10_000_000;
+    // 截分与加纪元差都在「秒」上做完，最后才换成 100ns —— 单位混用会算出差几十年的时间戳，
+    // 而系统只会静默忽略这条 UserChoice（表现为双击仍然问「用什么打开」）。
+    let filetime = (seconds / 60 * 60 + 11_644_473_600) * 10_000_000;
     format!("{:08x}{:08x}", filetime >> 32, filetime & 0xFFFF_FFFF)
 }
 
