@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::shell;
@@ -15,7 +15,7 @@ use crate::shell;
 use super::settings::write_setting;
 use super::view::PlayerView;
 
-/// 确认层正文里会变的那部分：状态文案、「直接设为默认」和上一次的结果。
+/// 确认层正文里会变的那部分：状态文案、两条系统级操作和上一次的结果。
 ///
 /// 对话框正文由库在窗口层重建，闭包里改个字符串不会重画；结果要留在当前窗口里，
 /// 这一块就得自己是一个能 `notify` 的实体。
@@ -63,6 +63,25 @@ impl DefaultPlayerBody {
             }
             Err(error) => (format!("直接设为默认失败：{error:#}"), true),
         });
+        self.sync_status(cx);
+    }
+
+    /// 撤销登记：把声波从「打开方式」和默认应用页里撤掉，已设为默认的退回询问。
+    fn unregister(&mut self, cx: &mut Context<Self>) {
+        let was_registered = matches!(self.status, shell::Status::Registered { .. });
+        self.result = Some(match shell::unregister() {
+            Ok(()) if was_registered => (
+                "已移除文件关联，声波不再出现在「打开方式」里".to_string(),
+                false,
+            ),
+            Ok(()) => ("本来就没有登记过文件关联".to_string(), false),
+            Err(error) => (format!("取消登记失败：{error:#}"), true),
+        });
+        self.sync_status(cx);
+    }
+
+    /// 系统状态刚被改过：自己跟上，主视图（菜单里的状态）也跟上。
+    fn sync_status(&mut self, cx: &mut Context<Self>) {
         self.status = shell::status();
         if let Some(view) = self.view.upgrade() {
             view.update(cx, |view, cx| {
@@ -88,6 +107,17 @@ impl DefaultPlayerBody {
                  然后会打开 Windows 的「默认应用」页 —— 还要在那里把它们设成用声波打开，\
                  系统不允许程序代劳（新版 Windows 顶部有「设置默认值」，一次覆盖全部）。"
             ),
+        }
+    }
+
+    /// 按钮那一行上方的说明：已登记时一行里有两个动作，得都说清楚。
+    fn hint(&self) -> &'static str {
+        if matches!(self.status, shell::Status::Registered { .. }) {
+            "高级：下面两个动作都跳过系统设置，直接改系统里的文件关联。\
+             「直接设为默认」会绕过 Windows 的默认程序保护，系统大版本更新后可能失效。"
+        } else {
+            "高级：跳过系统设置，登记的同时直接把全部格式写成默认。\
+             这会绕过 Windows 的默认程序保护，系统大版本更新后可能失效。"
         }
     }
 
@@ -134,23 +164,41 @@ impl DefaultPlayerBody {
 impl Render for DefaultPlayerBody {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        // 两个「不走系统设置」的快捷方式放一行：一个直接写默认，一个撤销登记。
+        // 没登记过就没有可撤销的东西，只留前者。
+        let registered = matches!(self.status, shell::Status::Registered { .. });
         v_flex()
             .gap_3()
             .child(div().text_sm().text_color(muted).child(self.description()))
             .child(
                 v_flex()
                     .gap_2()
-                    .child(div().text_xs().text_color(muted).child(
-                        "高级：跳过系统设置，直接把全部格式写成默认。\
-                                 这会绕过 Windows 的默认程序保护，系统大版本更新后可能失效。",
-                    ))
+                    .child(div().text_xs().text_color(muted).child(self.hint()))
                     .child(
-                        Button::new("force-default-player")
-                            .outline()
-                            .small()
-                            .icon(IconName::CircleCheck)
-                            .label("直接设为默认")
-                            .on_click(cx.listener(|this, _, _, cx| this.force_defaults(cx))),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("force-default-player")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::CircleCheck)
+                                    .label("直接设为默认")
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.force_defaults(cx)),
+                                    ),
+                            )
+                            .when(registered, |row| {
+                                row.child(
+                                    Button::new("unregister-default-player")
+                                        .outline()
+                                        .small()
+                                        .with_variant(ButtonVariant::Danger)
+                                        .label("取消登记")
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.unregister(cx)),
+                                        ),
+                                )
+                            }),
                     ),
             )
             .children(self.result_row(cx))
@@ -158,36 +206,6 @@ impl Render for DefaultPlayerBody {
 }
 
 impl PlayerView {
-    /// 已登记状态下的两个真实动作。不能挂在 `on_ok` / `on_cancel` 上：
-    /// 关闭按钮和 Esc 都走 Cancel，挂上去就成了「点 X 顺手把关联删掉」。
-    fn registered_actions(view: gpui::WeakEntity<Self>) -> impl IntoElement {
-        let unregister = view.clone();
-        let settings = view;
-        DialogFooter::new()
-            .child(
-                Button::new("unregister-default-player")
-                    .with_variant(ButtonVariant::Danger)
-                    .label("取消登记")
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        if let Some(view) = unregister.upgrade() {
-                            view.update(cx, |this, cx| this.apply_unregister(cx));
-                        }
-                    }),
-            )
-            .child(
-                Button::new("open-default-player-settings")
-                    .with_variant(ButtonVariant::Primary)
-                    .label("去系统设置")
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        if let Some(view) = settings.upgrade() {
-                            view.update(cx, |this, cx| this.reopen_settings(cx));
-                        }
-                    }),
-            )
-    }
-
     /// 顶栏的默认播放器入口。
     pub(super) fn open_default_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
@@ -197,9 +215,20 @@ impl PlayerView {
             shell::Status::Registered { .. } => {
                 window.open_alert_dialog(cx, move |alert, _, _| {
                     alert
+                        .confirm()
                         .close_button(true)
                         .title("默认播放器")
-                        .footer(Self::registered_actions(view.clone()))
+                        .ok_text("去系统设置")
+                        .cancel_text("取消")
+                        .on_ok({
+                            let view = view.clone();
+                            move |_, _, cx| {
+                                if let Some(view) = view.upgrade() {
+                                    view.update(cx, |this, cx| this.reopen_settings(cx));
+                                }
+                                true
+                            }
+                        })
                         .child(body.clone())
                 });
             }

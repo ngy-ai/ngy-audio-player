@@ -44,19 +44,38 @@ fn every_state_of_the_default_player_dialog_has_a_close_button(cx: &mut TestAppC
                 "默认播放器确认层应当有右上角关闭按钮（状态：{status:?}）"
             );
             // 这条快捷方式在正文实体里；能找到它，说明正文确实挂进了对话框。
+            let force = window
+                .try_find_by_label("直接设为默认")
+                .expect("确认层里应当有「直接设为默认」");
+            // 不管哪种状态，footer 里都得有一扇「什么也不做」的门。
             assert!(
-                window.try_find_by_label("直接设为默认").is_some(),
-                "确认层里应当有「直接设为默认」"
+                window.try_find_by_label("取消").is_some(),
+                "确认层应当一直有「取消」用来关窗（状态：{status:?}）"
             );
             if matches!(status, shell::Status::Registered { .. }) {
-                // 这两个动作会改系统状态，所以只能留在 footer，不能挂在 Cancel 上。
+                // 撤销登记和写默认是同类操作（都不走系统设置），并排放一行。
+                let unregister = window
+                    .try_find_by_label("取消登记")
+                    .expect("已登记状态应当还能取消登记");
                 assert!(
-                    window.try_find_by_label("取消登记").is_some(),
-                    "已登记状态应当还能取消登记"
+                    (force.bounds().origin.y - unregister.bounds().origin.y).abs() < px(1.0),
+                    "「取消登记」应当和「直接设为默认」同一行"
                 );
+                // 关闭永远是 footer 里最靠左的那个，别让它跑到「去系统设置」后边。
+                let cancel = window
+                    .try_find_by_label("取消")
+                    .expect("footer 里应当有「取消」");
+                let settings = window
+                    .try_find_by_label("去系统设置")
+                    .expect("已登记状态应当还能跳到系统设置");
                 assert!(
-                    window.try_find_by_label("去系统设置").is_some(),
-                    "已登记状态应当还能跳到系统设置"
+                    cancel.bounds().origin.x < settings.bounds().origin.x,
+                    "「取消」应当在「去系统设置」前边"
+                );
+            } else {
+                assert!(
+                    window.try_find_by_label("取消登记").is_none(),
+                    "没登记过就没有可撤销的东西"
                 );
             }
             // 只验证按钮在不在，绕开 Cancel 回调直接关窗，别在这里碰系统关联。
