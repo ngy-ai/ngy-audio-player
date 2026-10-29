@@ -43,6 +43,11 @@ fn every_state_of_the_default_player_dialog_has_a_close_button(cx: &mut TestAppC
                 window.try_find_by_label("Close").is_some(),
                 "默认播放器确认层应当有右上角关闭按钮（状态：{status:?}）"
             );
+            // 这条快捷方式在正文实体里；能找到它，说明正文确实挂进了对话框。
+            assert!(
+                window.try_find_by_label("直接设为默认").is_some(),
+                "确认层里应当有「直接设为默认」"
+            );
             if matches!(status, shell::Status::Registered { .. }) {
                 // 这两个动作会改系统状态，所以只能留在 footer，不能挂在 Cancel 上。
                 assert!(

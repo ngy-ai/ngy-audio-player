@@ -15,22 +15,129 @@ use crate::shell;
 use super::settings::write_setting;
 use super::view::PlayerView;
 
-impl PlayerView {
-    /// 确认层里那条「不走系统设置」的快捷方式：文案要如实说清代价。
-    fn force_button(view: gpui::WeakEntity<Self>) -> impl IntoElement {
-        Button::new("force-default-player")
-            .outline()
-            .small()
-            .icon(IconName::CircleCheck)
-            .label("直接设为默认")
-            .on_click(move |_, window, cx| {
-                window.close_dialog(cx);
-                if let Some(view) = view.upgrade() {
-                    view.update(cx, |this, cx| this.apply_force_defaults(cx));
-                }
-            })
+/// 确认层正文里会变的那部分：状态文案、「直接设为默认」和上一次的结果。
+///
+/// 对话框正文由库在窗口层重建，闭包里改个字符串不会重画；结果要留在当前窗口里，
+/// 这一块就得自己是一个能 `notify` 的实体。
+struct DefaultPlayerBody {
+    view: gpui::WeakEntity<PlayerView>,
+    status: shell::Status,
+    /// 上一次「直接设为默认」的结果；`true` 表示失败。
+    result: Option<(String, bool)>,
+}
+
+impl DefaultPlayerBody {
+    fn new(view: gpui::WeakEntity<PlayerView>, status: shell::Status) -> Self {
+        Self {
+            view,
+            status,
+            result: None,
+        }
     }
 
+    /// 不等系统设置，直接写一遍；结果留在原处，用户不用再去主窗口找提示条。
+    fn force_defaults(&mut self, cx: &mut Context<Self>) {
+        let total = shell::extensions().len();
+        self.result = Some(match shell::force_defaults() {
+            // `applied` 是「系统解析后确实归了声波」的数量，不是「写了几个值」：
+            // 系统不认的记录会被静默忽略，按写入数报成功等于骗自己。
+            Ok(report) if report.failures.is_empty() => (
+                format!("已把 {total} 种格式直接设为默认，系统已全部接受"),
+                false,
+            ),
+            Ok(report) => (
+                format!(
+                    "已生效 {} / {total} 种；{} 种系统没有采用（{}），这些请用「去系统设置」",
+                    report.applied,
+                    report.failures.len(),
+                    report.failures.first().map(String::as_str).unwrap_or("-")
+                ),
+                false,
+            ),
+            Err(error) => (format!("直接设为默认失败：{error:#}"), true),
+        });
+        self.status = shell::status();
+        if let Some(view) = self.view.upgrade() {
+            view.update(cx, |view, cx| {
+                view.shell_status = self.status;
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    /// 正文跟着状态走：刚写完默认程序，上面那行统计不该还是旧数字。
+    fn description(&self) -> String {
+        let total = shell::extensions().len();
+        match self.status {
+            shell::Status::Registered { defaults, .. } => format!(
+                "声波已在系统里登记 {total} 种音频格式，其中 {defaults} 种已经交给声波打开。\n\n\
+                 Windows 不允许程序自己改默认程序：点「去系统设置」会打开声波那一页，\
+                 在那里把这些格式设成用声波打开（新版 Windows 顶部有「设置默认值」，一次覆盖全部）。\n\
+                 「取消登记」会把声波从「打开方式」里移除，已设为默认的类型会退回询问。"
+            ),
+            _ => format!(
+                "接下来会把 {total} 种音频格式登记到系统（只写当前用户，不需要管理员权限）。\n\n\
+                 然后会打开 Windows 的「默认应用」页 —— 还要在那里把它们设成用声波打开，\
+                 系统不允许程序代劳（新版 Windows 顶部有「设置默认值」，一次覆盖全部）。"
+            ),
+        }
+    }
+
+    /// 上一次动作的结果条：成功用主色、失败用警示色，和主窗口的提示条一致。
+    fn result_row(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (text, failed) = self.result.as_ref()?;
+        let color = if *failed {
+            cx.theme().danger
+        } else {
+            cx.theme().primary
+        };
+        let icon = if *failed {
+            IconName::TriangleAlert
+        } else {
+            IconName::Info
+        };
+        Some(
+            h_flex()
+                .items_start()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(color.opacity(0.08))
+                .child(Icon::new(icon).size(px(14.0)).text_color(color))
+                .child(div().text_sm().text_color(color).child(text.clone())),
+        )
+    }
+}
+
+impl Render for DefaultPlayerBody {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .gap_3()
+            .child(div().text_sm().text_color(muted).child(self.description()))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(div().text_xs().text_color(muted).child(
+                        "高级：跳过系统设置，直接把全部格式写成默认。\
+                                 这会绕过 Windows 的默认程序保护，系统大版本更新后可能失效。",
+                    ))
+                    .child(
+                        Button::new("force-default-player")
+                            .outline()
+                            .small()
+                            .icon(IconName::CircleCheck)
+                            .label("直接设为默认")
+                            .on_click(cx.listener(|this, _, _, cx| this.force_defaults(cx))),
+                    ),
+            )
+            .children(self.result_row(cx))
+    }
+}
+
+impl PlayerView {
     /// 已登记状态下的两个真实动作。不能挂在 `on_ok` / `on_cancel` 上：
     /// 关闭按钮和 Esc 都走 Cancel，挂上去就成了「点 X 顺手把关联删掉」。
     fn registered_actions(view: gpui::WeakEntity<Self>) -> impl IntoElement {
@@ -64,49 +171,24 @@ impl PlayerView {
     /// 顶栏的默认播放器入口。
     pub(super) fn open_default_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
-        let total = shell::extensions().len();
+        // 正文会变（结果、统计），交给实体渲染；对话框闭包只负责把它挂上去。
+        let body = cx.new(|_| DefaultPlayerBody::new(view.clone(), self.shell_status));
         match self.shell_status {
-            shell::Status::Registered { defaults, .. } => {
-                window.open_alert_dialog(cx, move |alert, _, cx| {
+            shell::Status::Registered { .. } => {
+                window.open_alert_dialog(cx, move |alert, _, _| {
                     alert
                         .close_button(true)
                         .title("默认播放器")
-                        .description(format!(
-                            "声波已在系统里登记 {total} 种音频格式，其中 {defaults} 种已经交给声波打开。\n\n\
-                             Windows 不允许程序自己改默认程序：点「去系统设置」会打开声波那一页，\
-                             在那里把这些格式设成用声波打开（新版 Windows 顶部有「设置默认值」，一次覆盖全部）。\n\
-                             「取消登记」会把声波从「打开方式」里移除，已设为默认的类型会退回询问。"
-                        ))
                         .footer(Self::registered_actions(view.clone()))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(
-                                            "高级：跳过系统设置，直接把全部格式写成默认。\
-                                             这会绕过 Windows 的默认程序保护，系统大版本更新后可能失效。",
-                                        ),
-                                )
-                                .child(Self::force_button(view.clone())),
-                        )
+                        .child(body.clone())
                 });
             }
             _ => {
-                window.open_alert_dialog(cx, move |alert, _, cx| {
+                window.open_alert_dialog(cx, move |alert, _, _| {
                     alert
                         .confirm()
                         .close_button(true)
                         .title("设为默认播放器")
-                        .description(format!(
-                            "接下来会把 {total} 种音频格式登记到系统（只写当前用户，不需要管理员权限）。\n\n\
-                             然后会打开 Windows 的「默认应用」页 —— 还要在那里把它们设成用声波打开，\
-                             系统不允许程序代劳（新版 Windows 顶部有「设置默认值」，一次覆盖全部）。"
-                        ))
                         .ok_text("登记并前往设置")
                         .cancel_text("取消")
                         .on_ok({
@@ -118,52 +200,10 @@ impl PlayerView {
                                 true
                             }
                         })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(
-                                            "高级：跳过系统设置，登记的同时直接把全部格式写成默认。\
-                                             这会绕过 Windows 的默认程序保护，系统大版本更新后可能失效。",
-                                        ),
-                                )
-                                .child(Self::force_button(view.clone())),
-                        )
+                        .child(body.clone())
                 });
             }
         }
-    }
-
-    /// 不管系统设置，直接写 `UserChoice` 把全部格式设为默认（见 ADR 0008）。
-    fn apply_force_defaults(&mut self, cx: &mut Context<Self>) {
-        let total = shell::extensions().len();
-        match shell::force_defaults() {
-            Ok(report) => {
-                self.shell_status = shell::status();
-                // `applied` 是「系统解析后确实归了声波」的数量，不是「写了几个值」：
-                // 系统不认的记录会被静默忽略，按写入数报成功等于骗自己。
-                let text = if report.failures.is_empty() {
-                    format!("已把 {total} 种格式直接设为默认，系统已全部接受")
-                } else {
-                    format!(
-                        "已生效 {} / {total} 种；{} 种系统没有采用（{}），这些请用「去系统设置」",
-                        report.applied,
-                        report.failures.len(),
-                        report.failures.first().map(String::as_str).unwrap_or("-")
-                    )
-                };
-                self.notice = Some((text, Instant::now()));
-            }
-            Err(error) => {
-                self.notice = Some((format!("直接设为默认失败：{error:#}"), Instant::now()));
-            }
-        }
-        cx.notify();
     }
 
     fn apply_register(&mut self, cx: &mut Context<Self>) {
