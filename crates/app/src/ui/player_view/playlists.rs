@@ -133,10 +133,11 @@ impl PlayerView {
         });
     }
 
-    /// 准备好「外部打开」列表：有就清空复用，没有就插到标签栏最前面。
+    /// 准备好「外部打开」列表：已经存在就切过去，没有就插到标签栏最前面。
+    ///
+    /// 不清空内容：每次交进来的文件都接在已有记录后面，之前打开过的要留着。
     pub(super) fn ensure_external_list(&mut self) {
         if let Some(index) = self.playlists.iter().position(|list| list.transient) {
-            self.playlists[index].tracks.clear();
             self.active = index;
         } else {
             let id = self.next_playlist_id;
@@ -156,7 +157,7 @@ impl PlayerView {
         self.sync_queue();
     }
 
-    /// 系统 / 命令行交进来的文件：替换「外部打开」的内容，并立刻播第一首。
+    /// 系统 / 命令行交进来的文件：接在「外部打开」末尾，并立刻播新来的第一首。
     pub(super) fn open_external(
         &mut self,
         paths: Vec<std::path::PathBuf>,

@@ -236,8 +236,7 @@ impl PlayerView {
         this.restore_library(cx);
 
         // 双击文件 / 资源管理器交来的参数（`ngy-audio-player a.mp3 b.flac`）：
-        // 进「外部打开」列表并立刻播放。不再追加到上次那份列表里 ——
-        // 否则双击 A 之后响的可能是上次的 B。
+        // 进「外部打开」列表并立刻播放新来的第一首。
         let args = instance::launch_files();
         if !args.is_empty() {
             this.open_external(args, window, cx);
@@ -281,8 +280,11 @@ impl PlayerView {
         let forwarded = instance::take_requests();
         if !forwarded.is_empty() {
             window.activate_window();
-            let paths: Vec<PathBuf> = forwarded.into_iter().flatten().collect();
-            if !paths.is_empty() {
+            // 一个请求一批文件：分批打开才不会把两次打开的先后顺序打乱。
+            for paths in forwarded {
+                if paths.is_empty() {
+                    continue;
+                }
                 self.open_external(paths, window, cx);
             }
         }

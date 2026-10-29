@@ -152,6 +152,58 @@ fn opening_a_file_switches_to_it_immediately(cx: &mut TestAppContext) {
     );
 }
 
+/// 外部打开是累积的：第二次打开的文件接在第一次后面，前面的记录不能被冲掉。
+#[gpui_kit::test]
+fn opening_another_file_keeps_the_earlier_ones(cx: &mut TestAppContext) {
+    let paths = samples();
+    if paths.len() < 3 {
+        eprintln!("跳过：缺少 testdata 样本");
+        return;
+    }
+
+    cx.update(gpui_kit::init);
+
+    let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
+    let opened = paths[..3].to_vec();
+    let handle = {
+        let slot = slot.clone();
+        let first = opened[0].clone();
+        cx.add_window(move |window, cx| {
+            let view = cx.new(|cx| PlayerView::new(window, cx));
+            view.update(cx, |view, cx| view.open_external(vec![first], window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            Harness { view }
+        })
+    };
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let view = slot.borrow().clone().expect("视图没有建出来");
+    for path in opened.iter().skip(1) {
+        let path = path.clone();
+        cx.update_window(handle.into(), |_, window, cx| {
+            view.update(cx, |view, cx| view.open_external(vec![path], window, cx));
+        })
+        .unwrap();
+    }
+
+    let (tracks, current) = cx.update(|app| {
+        let view = view.read(app);
+        (
+            view.active_tracks()
+                .iter()
+                .map(|track| track.path.clone())
+                .collect::<Vec<_>>(),
+            view.current_index(),
+        )
+    });
+    assert_eq!(tracks, opened, "之前打开过的文件都要留在列表里");
+    assert_eq!(current, Some(2), "每次打开都要切到新来的那一首");
+}
+
 #[gpui_kit::test]
 fn the_same_file_cannot_enter_a_playlist_twice(cx: &mut TestAppContext) {
     let paths = samples();
