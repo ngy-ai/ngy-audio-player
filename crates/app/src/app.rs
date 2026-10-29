@@ -15,6 +15,35 @@ const DEFAULT_SIZE: (f32, f32) = (1120.0, 760.0);
 /// 标题栏和 X11 窗口图标共用这一张；Windows 的任务栏 / exe 图标由 build.rs 嵌入。
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
+/// 首帧占位页：窗口一出现就画这张，别让用户先看见白屏。
+///
+/// 主界面装配里有同步 IO（探测 ffmpeg、读播放列表、查注册表、维护文件关联），
+/// 放在首帧之前跑，窗口就已经可见了——那段时间用户看到的就是白底。
+/// 所以先画这一页，画完再装主界面，把那几百毫秒挡在加载提示后面。
+struct Loading;
+
+impl Render for Loading {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .bg(theme.background)
+            .child(img("app-icon.png").size(px(56.0)))
+            .child(div().text_lg().text_color(theme.foreground).child(APP_NAME))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("正在加载…"),
+            )
+    }
+}
+
 /// 资源源：先用完整 Lucide 图标目录，再退回 gpui-kit 的默认资源。
 ///
 /// 为什么要包一层：`gpui_kit::assets::Assets` 只打包了约 100 个「默认图标」，
@@ -84,13 +113,36 @@ pub fn run() -> anyhow::Result<()> {
                 cx,
             );
 
-            let view = cx.new(|cx| PlayerView::new(window, cx));
-            // 约定：每个窗口的第一层必须是 Root（对话框 / 通知 / 文字选中都挂在它上面）。
-            cx.new(|cx| Root::new(view, window, cx))
+            // 第一层先放加载页：`open_window` 会在返回前把这一帧画出来。
+            cx.new(|_| Loading)
         });
 
         match opened {
-            Ok(_) => cx.activate(true),
+            Ok(handle) => {
+                cx.activate(true);
+                // 加载页虽然是首帧画出来的，但提交上屏还得让事件循环转一圈；
+                // 同步接着装主界面会把这一帧堵在屏幕外，用户看到的还是白底。
+                handle
+                    .update(cx, |_, window, cx| {
+                        cx.spawn_in(window, async move |_, cx| {
+                            // 让出一帧，等窗口把加载页画出去。
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(16))
+                                .await;
+                            cx.update(|window, cx| {
+                                window.replace_root(cx, |window, cx| {
+                                    let view = cx.new(|cx| PlayerView::new(window, cx));
+                                    // 约定：每个窗口的第一层必须是 Root
+                                    //（对话框 / 通知 / 文字选中都挂在它上面）。
+                                    Root::new(view, window, cx)
+                                });
+                            })
+                            .ok();
+                        })
+                        .detach();
+                    })
+                    .ok();
+            }
             Err(error) => {
                 eprintln!("[fatal] 创建窗口失败: {error:#}");
             }
