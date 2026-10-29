@@ -107,6 +107,7 @@ impl PlayerView {
         window.open_alert_dialog(cx, move |alert, _, _| {
             alert
                 .confirm()
+                .close_button(true)
                 .title("删除播放列表")
                 .description(format!(
                     "确定删除「{name}」吗？列表里的 {count} 首曲目只会从列表移除，磁盘上的文件不会被删除。"

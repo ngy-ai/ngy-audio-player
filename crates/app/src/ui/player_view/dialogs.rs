@@ -33,6 +33,7 @@ impl PlayerView {
         window.open_alert_dialog(cx, move |alert, _, _| {
             alert
                 .confirm()
+                .close_button(true)
                 .title("搜索当前列表")
                 .description("只过滤你看到的这份列表，不改动文件。")
                 .ok_text("应用")
@@ -96,6 +97,7 @@ impl PlayerView {
             }
             alert
                 .confirm()
+                .close_button(true)
                 .title(title)
                 .description(description)
                 .ok_text("保存")

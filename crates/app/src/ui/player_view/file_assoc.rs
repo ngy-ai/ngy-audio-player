@@ -5,7 +5,8 @@
 use std::time::Instant;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
@@ -30,6 +31,36 @@ impl PlayerView {
             })
     }
 
+    /// 已登记状态下的两个真实动作。不能挂在 `on_ok` / `on_cancel` 上：
+    /// 关闭按钮和 Esc 都走 Cancel，挂上去就成了「点 X 顺手把关联删掉」。
+    fn registered_actions(view: gpui::WeakEntity<Self>) -> impl IntoElement {
+        let unregister = view.clone();
+        let settings = view;
+        DialogFooter::new()
+            .child(
+                Button::new("unregister-default-player")
+                    .with_variant(ButtonVariant::Danger)
+                    .label("取消登记")
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        if let Some(view) = unregister.upgrade() {
+                            view.update(cx, |this, cx| this.apply_unregister(cx));
+                        }
+                    }),
+            )
+            .child(
+                Button::new("open-default-player-settings")
+                    .with_variant(ButtonVariant::Primary)
+                    .label("去系统设置")
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        if let Some(view) = settings.upgrade() {
+                            view.update(cx, |this, cx| this.reopen_settings(cx));
+                        }
+                    }),
+            )
+    }
+
     /// 顶栏的默认播放器入口。
     pub(super) fn open_default_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
@@ -38,7 +69,7 @@ impl PlayerView {
             shell::Status::Registered { defaults, .. } => {
                 window.open_alert_dialog(cx, move |alert, _, cx| {
                     alert
-                        .confirm()
+                        .close_button(true)
                         .title("默认播放器")
                         .description(format!(
                             "声波已在系统里登记 {total} 种音频格式，其中 {defaults} 种已经交给声波打开。\n\n\
@@ -46,27 +77,7 @@ impl PlayerView {
                              在那里把这些格式设成用声波打开（新版 Windows 顶部有「设置默认值」，一次覆盖全部）。\n\
                              「取消登记」会把声波从「打开方式」里移除，已设为默认的类型会退回询问。"
                         ))
-                        .ok_text("去系统设置")
-                        .cancel_text("取消登记")
-                        .cancel_variant(ButtonVariant::Danger)
-                        .on_ok({
-                            let view = view.clone();
-                            move |_, _, cx| {
-                                if let Some(view) = view.upgrade() {
-                                    view.update(cx, |this, cx| this.reopen_settings(cx));
-                                }
-                                true
-                            }
-                        })
-                        .on_cancel({
-                            let view = view.clone();
-                            move |_, _, cx| {
-                                if let Some(view) = view.upgrade() {
-                                    view.update(cx, |this, cx| this.apply_unregister(cx));
-                                }
-                                true
-                            }
-                        })
+                        .footer(Self::registered_actions(view.clone()))
                         .child(
                             div()
                                 .flex()
@@ -89,6 +100,7 @@ impl PlayerView {
                 window.open_alert_dialog(cx, move |alert, _, cx| {
                     alert
                         .confirm()
+                        .close_button(true)
                         .title("设为默认播放器")
                         .description(format!(
                             "接下来会把 {total} 种音频格式登记到系统（只写当前用户，不需要管理员权限）。\n\n\
@@ -197,6 +209,7 @@ impl PlayerView {
         window.open_alert_dialog(cx, move |alert, _, _| {
             alert
                 .confirm()
+                .close_button(true)
                 .title("移除文件关联")
                 .description(
                     "会把声波从系统的「打开方式」里移除，已设为默认的类型会退回「询问用什么程序打开」。\
