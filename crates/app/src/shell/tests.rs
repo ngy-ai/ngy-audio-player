@@ -149,3 +149,18 @@ fn base64_pads_like_the_real_thing() {
     assert_eq!(base64(b"fo"), "Zm8=");
     assert_eq!(base64(&[0xff]), "/w==");
 }
+
+/// 「是不是已默认」靠「系统解析出的 exe」和「登记时写的 exe」是否同一个来判断。
+/// 路径大小写不同不该算成两回事，否则同一个程序会一直显示没设置成功。
+#[cfg(windows)]
+#[test]
+fn exe_paths_are_compared_case_insensitively() {
+    assert!(super::associate::same_path(
+        Path::new("E:\\app\\ngy\\ngy-audio-player.exe"),
+        Path::new("e:\\APP\\ngy\\NGY-AUDIO-PLAYER.EXE"),
+    ));
+    assert!(!super::associate::same_path(
+        Path::new("E:\\app\\ngy\\ngy-audio-player.exe"),
+        Path::new("C:\\WINDOWS\\system32\\OpenWith.exe"),
+    ));
+}

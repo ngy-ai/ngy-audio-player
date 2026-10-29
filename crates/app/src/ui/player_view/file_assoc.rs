@@ -133,11 +133,13 @@ impl PlayerView {
         match shell::force_defaults() {
             Ok(report) => {
                 self.shell_status = shell::status();
+                // `applied` 是「系统解析后确实归了声波」的数量，不是「写了几个值」：
+                // 系统不认的记录会被静默忽略，按写入数报成功等于骗自己。
                 let text = if report.failures.is_empty() {
-                    format!("已把 {total} 种格式直接设为默认")
+                    format!("已把 {total} 种格式直接设为默认，系统已全部接受")
                 } else {
                     format!(
-                        "已设 {} / {total} 种，{} 种失败（{}）",
+                        "已生效 {} / {total} 种；{} 种系统没有采用（{}），这些请用「去系统设置」",
                         report.applied,
                         report.failures.len(),
                         report.failures.first().map(String::as_str).unwrap_or("-")
