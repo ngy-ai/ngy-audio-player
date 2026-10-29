@@ -45,15 +45,22 @@ impl DefaultPlayerBody {
                 format!("已把 {total} 种格式直接设为默认，系统已全部接受"),
                 false,
             ),
-            Ok(report) => (
-                format!(
-                    "已生效 {} / {total} 种；{} 种系统没有采用（{}），这些请用「去系统设置」",
-                    report.applied,
-                    report.failures.len(),
-                    report.failures.first().map(String::as_str).unwrap_or("-")
-                ),
-                false,
-            ),
+            Ok(report) => {
+                // 失败原因里最常见的一条就是「系统没有采用这条记录」；它和前半句重复，
+                // 只留扩展名，报错原因不是这条时才原样带上。
+                let first = report.failures.first().map(String::as_str).unwrap_or("-");
+                let first = first
+                    .strip_suffix("：系统没有采用这条记录")
+                    .unwrap_or(first);
+                (
+                    format!(
+                        "已生效 {} / {total} 种；{} 种系统没有采用（{first}），这些请用「去系统设置」",
+                        report.applied,
+                        report.failures.len(),
+                    ),
+                    false,
+                )
+            }
             Err(error) => (format!("直接设为默认失败：{error:#}"), true),
         });
         self.status = shell::status();
@@ -105,8 +112,21 @@ impl DefaultPlayerBody {
                 .py_1()
                 .rounded_md()
                 .bg(color.opacity(0.08))
-                .child(Icon::new(icon).size(px(14.0)).text_color(color))
-                .child(div().text_sm().text_color(color).child(text.clone())),
+                .child(
+                    Icon::new(icon)
+                        .size(px(14.0))
+                        .flex_shrink_0()
+                        .text_color(color),
+                )
+                // 失败时那句会连着第一个没生效的扩展名，必须能折行，否则撑破对话框。
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(color)
+                        .child(text.clone()),
+                ),
         )
     }
 }
