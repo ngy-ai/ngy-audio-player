@@ -90,23 +90,24 @@ fn cancelled_conversion_leaves_no_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 每个可用的目标格式都真转一遍。
+///
+/// 覆盖的是「界面列出的每一项都能落地成文件、能被解回来」：编码器名写错、
+/// 容器和编码不匹配、参数不被接受，都会在这里暴露，而不是等用户点了才发现。
 #[test]
-fn ffmpeg_formats_convert_when_ffmpeg_is_installed() {
-    if !ngy_audio_engine::has_ffmpeg() {
-        eprintln!("跳过：这台机器没有 ffmpeg");
-        return;
-    }
+fn every_available_format_converts() {
     let Some(input) = testdata("tone.flac") else {
         eprintln!("跳过：没有 testdata/tone.flac");
         return;
     };
 
-    for target in [
-        TargetFormat::Flac,
-        TargetFormat::Mp3,
-        TargetFormat::M4a,
-        TargetFormat::Ogg,
-    ] {
+    let mut tested = 0usize;
+    for target in TargetFormat::ALL {
+        if !target.available() {
+            eprintln!("跳过：{} 的编码器不在这台机器的 ffmpeg 里", target.label());
+            continue;
+        }
+        tested += 1;
         let dir = scratch_dir(target.label());
         let source = Source::new(&input, None, "tone", None);
         let output = convert::output_path(&dir, &source, target);
@@ -129,6 +130,7 @@ fn ffmpeg_formats_convert_when_ffmpeg_is_installed() {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+    assert!(tested > 0, "一个格式都没转成：WAV 不该也跳过");
 }
 
 #[test]

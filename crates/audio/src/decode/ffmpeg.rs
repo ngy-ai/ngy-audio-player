@@ -9,6 +9,7 @@
 //! 代价是多一次进程启动（几十毫秒，只在切歌时发生），以及需要用户在 PATH 里装 ffmpeg。
 //! 没装的时候 `available()` 返回 `None`，UI 会明说「这个格式需要 ffmpeg」。
 
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -73,6 +74,45 @@ pub fn ffmpeg_path() -> Option<&'static Path> {
 /// 是否具备 ffmpeg 兜底能力。
 pub fn available() -> bool {
     ffmpeg_path().is_some()
+}
+
+/// 这个 ffmpeg 带不带某个编码器（例如 `libmp3lame`）。
+///
+/// 发行版常把专利期内的编码器裁掉，所以「有 ffmpeg」不等于「什么都能转」。
+/// 探测要起一个进程，结果缓存：界面每帧都会问，不能每帧都跑。
+pub fn has_encoder(name: &str) -> bool {
+    static CACHE: OnceLock<HashSet<String>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let Some(exe) = ffmpeg_path() else {
+                return HashSet::new();
+            };
+            let Ok(output) = command(exe)
+                .args(["-hide_banner", "-encoders"])
+                .stdin(Stdio::null())
+                .output()
+            else {
+                return HashSet::new();
+            };
+            parse_encoders(&String::from_utf8_lossy(&output.stdout))
+        })
+        .contains(name)
+}
+
+/// 从 `ffmpeg -encoders` 的输出里挑出编码器名。
+///
+/// 每行形如 ` A....D libmp3lame  libmp3lame MP3 (MPEG audio layer 3)`：
+/// 六列能力标志后面才是名字，表头与分隔线没有标志列。
+fn parse_encoders(text: &str) -> HashSet<String> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let flags = parts.next()?;
+            let name = parts.next()?;
+            let shaped = flags.len() == 6 && flags.chars().all(|flag| "ADXVFS.".contains(flag));
+            shaped.then(|| name.to_string())
+        })
+        .collect()
 }
 
 fn exe_name() -> &'static str {

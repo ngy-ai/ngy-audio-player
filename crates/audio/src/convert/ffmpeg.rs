@@ -15,7 +15,10 @@ use anyhow::{Context, bail};
 use super::{Progress, Source, TargetFormat};
 
 /// 目标格式对应的编码参数与容器。
+///
+/// 编码器名不在这里：它由 [`TargetFormat::encoder`] 统一给，界面查可用性用的是同一份。
 struct Encoding {
+    /// 码率 / 质量之类的额外参数；`-c:a` 由调用方按 `encoder()` 填。
     args: &'static [&'static str],
     muxer: &'static str,
 }
@@ -24,17 +27,44 @@ fn encoding(target: TargetFormat) -> Encoding {
     match target {
         // 内置编码器负责 WAV；走到这里说明调用方绕开了 `convert` 的分支，按 PCM 处理即可。
         TargetFormat::Wav => Encoding {
-            args: &["-c:a", "pcm_s16le"],
+            args: &[],
             muxer: "wav",
         },
+        TargetFormat::Aiff => Encoding {
+            args: &[],
+            muxer: "aiff",
+        },
+        TargetFormat::Caf => Encoding {
+            args: &[],
+            muxer: "caf",
+        },
+        TargetFormat::Au => Encoding {
+            args: &[],
+            muxer: "au",
+        },
+        TargetFormat::Wave64 => Encoding {
+            args: &[],
+            muxer: "w64",
+        },
         TargetFormat::Flac => Encoding {
-            args: &["-c:a", "flac", "-compression_level", "5"],
+            args: &["-compression_level", "5"],
             muxer: "flac",
+        },
+        // ALAC 和 AAC 都装在 MP4 容器里，用扩展名区分（`.alac` / `.m4a`）。
+        TargetFormat::Alac => Encoding {
+            args: &[],
+            muxer: "ipod",
+        },
+        TargetFormat::WavPack => Encoding {
+            args: &[],
+            muxer: "wv",
+        },
+        TargetFormat::Tta => Encoding {
+            args: &[],
+            muxer: "tta",
         },
         TargetFormat::Mp3 => Encoding {
             args: &[
-                "-c:a",
-                "libmp3lame",
                 "-b:a",
                 "320k",
                 // 老播放器 / 车载机对 ID3v2.4 支持不好，统一写 2.3。
@@ -44,12 +74,41 @@ fn encoding(target: TargetFormat) -> Encoding {
             muxer: "mp3",
         },
         TargetFormat::M4a => Encoding {
-            args: &["-c:a", "aac", "-b:a", "256k"],
+            args: &["-b:a", "256k"],
             muxer: "ipod",
         },
         TargetFormat::Ogg => Encoding {
-            args: &["-c:a", "libvorbis", "-q:a", "6"],
+            args: &["-q:a", "6"],
             muxer: "ogg",
+        },
+        TargetFormat::Opus => Encoding {
+            args: &["-b:a", "192k"],
+            muxer: "opus",
+        },
+        TargetFormat::Wma => Encoding {
+            args: &["-b:a", "192k"],
+            muxer: "asf",
+        },
+        TargetFormat::Ac3 => Encoding {
+            args: &["-b:a", "384k"],
+            muxer: "ac3",
+        },
+        TargetFormat::Eac3 => Encoding {
+            args: &["-b:a", "384k"],
+            muxer: "eac3",
+        },
+        TargetFormat::Mp2 => Encoding {
+            args: &["-b:a", "192k"],
+            muxer: "mp2",
+        },
+        TargetFormat::Spx => Encoding {
+            args: &["-q:a", "8"],
+            muxer: "spx",
+        },
+        // AMR 只有 8 kHz 单声道：源是什么样都得先下混、降采样。
+        TargetFormat::Amr => Encoding {
+            args: &["-b:a", "12.2k", "-ac", "1", "-ar", "8000"],
+            muxer: "amr",
         },
     }
 }
@@ -65,6 +124,9 @@ pub(super) fn encode(
         .context("没有找到 ffmpeg：装一个（或设置 NGY_AUDIO_FFMPEG）就能转成这个格式")?
         .to_path_buf();
     let encoding = encoding(target);
+    let encoder = target
+        .encoder()
+        .context("这个格式没有 ffmpeg 编码器，应当走内置路径")?;
 
     let mut command = crate::decode::ffmpeg::command(&exe);
     command.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
@@ -79,6 +141,7 @@ pub(super) fn encode(
     command
         // 只取第一条音轨：视频容器也能只导音频。
         .args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "0"])
+        .args(["-c:a", encoder])
         .args(encoding.args)
         // 机读进度走 stdout；日志留在 stderr，出错时才读。
         .args(["-progress", "pipe:1", "-nostats"])

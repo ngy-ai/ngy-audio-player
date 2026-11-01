@@ -3,7 +3,7 @@
 //! 转换本身在 `ngy_audio_engine::convert` 里（不依赖 GPUI）；这里只负责：
 //!
 //! * 把「当前曲目 / 当前列表」整理成待转列表；
-//! * 让用户在 WAV / FLAC / MP3 / M4A / OGG 里挑一个；
+//! * 让用户在所有可编码的格式里挑一个（清单见 `TargetFormat::ALL`）；
 //! * 在后台线程逐个转，界面每 120ms 轮询一次进度；
 //! * 关掉对话框也不打断转换，完成后主窗口会留一条提示。
 
@@ -336,8 +336,10 @@ impl Converter {
     }
 
     fn render_formats(&self, running: bool, cx: &mut Context<Self>) -> AnyElement {
+        // 目标格式有十几种，一行放不下：换行排，别让后面的被裁掉。
         let chips = h_flex()
             .gap_2()
+            .flex_wrap()
             .children(TargetFormat::ALL.iter().map(|target| {
                 let target = *target;
                 chip(
@@ -355,6 +357,13 @@ impl Converter {
 
         let note = if self.format.available() {
             format!("{} · {}", self.format.label(), self.format.note())
+        } else if ngy_audio_engine::has_ffmpeg() {
+            // 有 ffmpeg 但缺编码器：发行版裁剪过，说清楚缺的是哪一个。
+            format!(
+                "{} 需要 ffmpeg 的 {} 编码器，当前这个 ffmpeg 不带",
+                self.format.label(),
+                self.format.encoder().unwrap_or("-")
+            )
         } else {
             format!("{} 需要 ffmpeg，当前装不到", self.format.label())
         };
@@ -561,8 +570,13 @@ fn source_of(track: &TrackMeta) -> Source {
     Source::new(&track.path, track.window, name, track.duration)
 }
 
-fn chip(id: &'static str, label: impl Into<SharedString>, selected: bool, enabled: bool) -> Button {
-    Button::new(id)
+fn chip(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    enabled: bool,
+) -> Button {
+    Button::new(id.into())
         .small()
         .label(label)
         .when(selected, |button| {
@@ -572,14 +586,8 @@ fn chip(id: &'static str, label: impl Into<SharedString>, selected: bool, enable
         .disabled(!enabled)
 }
 
-fn format_id(target: TargetFormat) -> &'static str {
-    match target {
-        TargetFormat::Wav => "convert-format-wav",
-        TargetFormat::Flac => "convert-format-flac",
-        TargetFormat::Mp3 => "convert-format-mp3",
-        TargetFormat::M4a => "convert-format-m4a",
-        TargetFormat::Ogg => "convert-format-ogg",
-    }
+fn format_id(target: TargetFormat) -> String {
+    format!("convert-format-{}", target.extension())
 }
 
 /// 在文件管理器里打开输出目录。

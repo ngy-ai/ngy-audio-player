@@ -26,16 +26,30 @@ fn every_format_has_a_distinct_extension() {
 }
 
 #[test]
-fn wav_is_the_only_format_that_works_without_ffmpeg() {
+fn every_format_has_a_distinct_label() {
+    // 界面按 label 定位控件，重名会让用户和测试都分不清点的是哪一个。
+    let mut labels: Vec<&str> = TargetFormat::ALL
+        .iter()
+        .map(|format| format.label())
+        .collect();
+    labels.sort_unstable();
+    labels.dedup();
+    assert_eq!(labels.len(), TargetFormat::ALL.len());
+}
+
+#[test]
+fn wav_is_the_only_format_whose_encoder_is_built_in() {
     for format in TargetFormat::ALL {
         assert_eq!(
             format.needs_ffmpeg(),
             format != TargetFormat::Wav,
-            "{:?} 的 ffmpeg 依赖判断不对",
-            format
+            "{format:?} 的 ffmpeg 依赖判断不对"
         );
     }
-    assert!(TargetFormat::Wav.available());
+    assert!(
+        TargetFormat::Wav.available(),
+        "WAV 用内置编码器，没有 ffmpeg 也必须可用"
+    );
 }
 
 #[test]

@@ -10,6 +10,8 @@ use gpui_kit::*;
 // `use gpui_kit::*` 把 gpui 的 `test` 属性带进了作用域，这一行把 std 的拿回来。
 use core::prelude::v1::test;
 
+use ngy_audio_engine::convert::TargetFormat;
+
 use super::super::view::PlayerView;
 use super::harness::{root_window, samples};
 
@@ -35,7 +37,7 @@ fn the_conversion_dialog_offers_every_format(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.render_frame(cx);
 
-        // 关闭按钮、开始按钮和五个格式都在：先确认对话框真的挂上了。
+        // 关闭按钮、开始按钮都在：先确认对话框真的挂上了。
         assert!(
             window.try_find_by_label("关闭").is_some(),
             "确认层应当有「关闭」"
@@ -44,7 +46,9 @@ fn the_conversion_dialog_offers_every_format(cx: &mut TestAppContext) {
             window.try_find_by_label("开始转换").is_some(),
             "确认层里应当有开始按钮"
         );
-        for label in ["WAV", "FLAC", "MP3", "M4A", "OGG"] {
+        // 目标格式一个不落：清单由 `TargetFormat::ALL` 决定，界面必须全画出来。
+        for target in TargetFormat::ALL {
+            let label = target.label();
             assert!(
                 window.try_find_by_label(label).is_some(),
                 "转换格式里应当有 {label}"

@@ -24,58 +24,162 @@ use anyhow::{Context, bail};
 use crate::meta::TimeWindow;
 
 /// 转换目标格式。
+///
+/// 覆盖播放端认得、且编码器拿得到回的所有常见音频格式：无损在前、有损在后。
+/// 那些只能解不能编的格式（APE / TAK / SHN / MPC / DSD …）不在其中 ——
+/// 列出来也只会得到一个「编码器不存在」的失败。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetFormat {
     Wav,
+    Aiff,
+    Caf,
+    Au,
+    Wave64,
     Flac,
+    Alac,
+    WavPack,
+    Tta,
     Mp3,
     M4a,
     Ogg,
+    Opus,
+    Wma,
+    Ac3,
+    Eac3,
+    Mp2,
+    Spx,
+    Amr,
 }
 
 impl TargetFormat {
-    /// 按「无损 → 有损」排：界面上的顺序就是这个。
-    pub const ALL: [Self; 5] = [Self::Wav, Self::Flac, Self::Mp3, Self::M4a, Self::Ogg];
+    /// 按「无损 PCM → 无损压缩 → 有损」排：界面上的顺序就是这个。
+    pub const ALL: [Self; 19] = [
+        Self::Wav,
+        Self::Aiff,
+        Self::Caf,
+        Self::Au,
+        Self::Wave64,
+        Self::Flac,
+        Self::Alac,
+        Self::WavPack,
+        Self::Tta,
+        Self::Mp3,
+        Self::M4a,
+        Self::Ogg,
+        Self::Opus,
+        Self::Wma,
+        Self::Ac3,
+        Self::Eac3,
+        Self::Mp2,
+        Self::Spx,
+        Self::Amr,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Wav => "WAV",
+            Self::Aiff => "AIFF",
+            Self::Caf => "CAF",
+            Self::Au => "AU",
+            Self::Wave64 => "W64",
             Self::Flac => "FLAC",
+            Self::Alac => "ALAC",
+            Self::WavPack => "WV",
+            Self::Tta => "TTA",
             Self::Mp3 => "MP3",
             Self::M4a => "M4A",
             Self::Ogg => "OGG",
+            Self::Opus => "OPUS",
+            Self::Wma => "WMA",
+            Self::Ac3 => "AC3",
+            Self::Eac3 => "EAC3",
+            Self::Mp2 => "MP2",
+            Self::Spx => "SPEEX",
+            Self::Amr => "AMR",
         }
     }
 
     /// 参数说明，界面上跟在格式名后面。
     pub fn note(self) -> &'static str {
         match self {
-            Self::Wav => "无损 · 16 bit PCM",
-            Self::Flac => "无损压缩",
+            Self::Wav | Self::Caf | Self::Wave64 => "无损 · 16 bit PCM",
+            Self::Aiff | Self::Au => "无损 · 16 bit 大端",
+            Self::Flac | Self::Tta => "无损压缩",
+            Self::Alac => "无损压缩 · Apple",
+            Self::WavPack => "无损压缩 · 混合模式支持好",
             Self::Mp3 => "320 kbps",
             Self::M4a => "AAC 256 kbps",
             Self::Ogg => "Vorbis 质量 6",
+            Self::Opus => "192 kbps",
+            Self::Wma => "192 kbps",
+            Self::Ac3 | Self::Eac3 => "384 kbps",
+            Self::Mp2 => "192 kbps",
+            Self::Spx => "质量 8",
+            Self::Amr => "12.2 kbps · 单声道",
         }
     }
 
     pub fn extension(self) -> &'static str {
         match self {
             Self::Wav => "wav",
+            Self::Aiff => "aiff",
+            Self::Caf => "caf",
+            Self::Au => "au",
+            Self::Wave64 => "w64",
             Self::Flac => "flac",
+            Self::Alac => "alac",
+            Self::WavPack => "wv",
+            Self::Tta => "tta",
             Self::Mp3 => "mp3",
             Self::M4a => "m4a",
             Self::Ogg => "ogg",
+            Self::Opus => "opus",
+            Self::Wma => "wma",
+            Self::Ac3 => "ac3",
+            Self::Eac3 => "eac3",
+            Self::Mp2 => "mp2",
+            Self::Spx => "spx",
+            Self::Amr => "amr",
+        }
+    }
+
+    /// 对应的 ffmpeg 编码器名；`None` 表示用内置 WAV 编码器。
+    pub fn encoder(self) -> Option<&'static str> {
+        match self {
+            Self::Wav => None,
+            Self::Aiff | Self::Au => Some("pcm_s16be"),
+            Self::Caf | Self::Wave64 => Some("pcm_s16le"),
+            Self::Flac => Some("flac"),
+            Self::Alac => Some("alac"),
+            Self::WavPack => Some("wavpack"),
+            Self::Tta => Some("tta"),
+            Self::Mp3 => Some("libmp3lame"),
+            Self::M4a => Some("aac"),
+            Self::Ogg => Some("libvorbis"),
+            Self::Opus => Some("libopus"),
+            Self::Wma => Some("wmav2"),
+            Self::Ac3 => Some("ac3"),
+            Self::Eac3 => Some("eac3"),
+            Self::Mp2 => Some("mp2"),
+            Self::Spx => Some("libspeex"),
+            Self::Amr => Some("libopencore_amrnb"),
         }
     }
 
     /// 只有 WAV 有内置编码器，其余都要 ffmpeg 子进程。
     pub fn needs_ffmpeg(self) -> bool {
-        !matches!(self, Self::Wav)
+        self.encoder().is_some()
     }
 
     /// 当前这台机器能不能转成这个格式。
+    ///
+    /// 光有 ffmpeg 不够：发行版常把 libopus / libspeex 这类编码器裁掉，
+    /// 所以还要确认它真带了这个编码器，否则界面会把一个必然失败的选项画成可选。
     pub fn available(self) -> bool {
-        !self.needs_ffmpeg() || crate::has_ffmpeg()
+        match self.encoder() {
+            None => true,
+            Some(encoder) => crate::has_ffmpeg() && crate::decode::ffmpeg::has_encoder(encoder),
+        }
     }
 }
 
