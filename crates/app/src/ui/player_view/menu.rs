@@ -25,6 +25,8 @@ pub(super) enum MenuAction {
     OpenFolder,
     /// 给当前曲目挑一份 `.lrc`。
     LoadLyrics,
+    /// 打开格式转换对话框。
+    ConvertFormats,
     DefaultPlayer,
     OpenDefaultApps,
     Unregister,
@@ -69,6 +71,7 @@ impl PlayerView {
             MenuAction::OpenFiles => self.open_files(window, cx),
             MenuAction::OpenFolder => self.open_folder(window, cx),
             MenuAction::LoadLyrics => self.pick_lyrics(window, cx),
+            MenuAction::ConvertFormats => self.open_convert_dialog(window, cx),
             MenuAction::DefaultPlayer => self.open_default_dialog(window, cx),
             MenuAction::OpenDefaultApps => self.reopen_settings(cx),
             MenuAction::Unregister => self.confirm_unregister(window, cx),
@@ -160,6 +163,13 @@ impl PlayerView {
                 MenuAction::LoadLyrics,
                 "加载歌词…",
                 Some(IconName::FileText),
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::ConvertFormats,
+                "格式转换…",
+                Some(IconName::ArrowRightLeft),
                 false,
             ))
             .separator()

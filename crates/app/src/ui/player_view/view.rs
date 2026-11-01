@@ -80,6 +80,8 @@ pub struct PlayerView {
     pub(super) auto_maintain: bool,
     /// 播放列表保存位置；`None` 表示这次运行不持久化（单元测试）。
     pub(super) library_path: Option<PathBuf>,
+    /// 正在跑的格式转换。对话框关掉后任务还在，完成后由 `tick` 报一声。
+    pub(super) convert_job: Option<Arc<super::convert::Job>>,
     pub(super) focus: FocusHandle,
 }
 
@@ -221,6 +223,7 @@ impl PlayerView {
             notice: None,
             dialog_open: None,
             library_path: library_path(),
+            convert_job: None,
             shell_status: initial_shell_status(),
             auto_maintain: read_setting("auto-maintain").is_none_or(|value| value != "0"),
             focus,
@@ -275,6 +278,9 @@ impl PlayerView {
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 转换在后台跑，跟播放无关：先看它有没有结束，别被下面的提前返回挡住。
+        self.poll_conversion(cx);
+
         // 后来又双击了文件：新进程没有开窗口，而是把文件转交到这里。先开文件、
         // 再把窗口提到前台 —— 用户刚做完的动作用户应该马上看见。
         let forwarded = instance::take_requests();
