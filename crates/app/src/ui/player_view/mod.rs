@@ -25,6 +25,7 @@ mod render;
 mod seek;
 mod settings;
 mod timeline;
+mod timeline_edit;
 mod tracks;
 mod view;
 

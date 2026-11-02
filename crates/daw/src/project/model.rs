@@ -82,6 +82,88 @@ impl Project {
         None
     }
 
+    /// 把片段挪到时间线的新起点。找不到返回 `false`。
+    ///
+    /// 允许和同轨别的片段重叠：这里不做磁吸也不做裁剪，冲突留给界面去提示。
+    pub fn move_clip(&mut self, clip_id: u64, start: Frames) -> bool {
+        for track in &mut self.tracks {
+            if let Some(clip) = track.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                clip.start = start;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 把片段挪到 `track_id` 轨的 `start` 帧。目标轨不存在时返回 `false`，
+    /// 片段留在原地——不能因为拖到一个已经被删掉的轨上就把片段弄丢。
+    pub fn move_clip_to_track(&mut self, clip_id: u64, track_id: u64, start: Frames) -> bool {
+        if !self.tracks.iter().any(|track| track.id == track_id) {
+            return false;
+        }
+
+        let mut found = None;
+        for track in &mut self.tracks {
+            if let Some(index) = track.clips.iter().position(|clip| clip.id == clip_id) {
+                found = Some(track.clips.remove(index));
+                break;
+            }
+        }
+        let Some(mut clip) = found else {
+            return false;
+        };
+
+        clip.start = start;
+        if let Some(target) = self.tracks.iter_mut().find(|track| track.id == track_id) {
+            target.clips.push(clip);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 在绝对帧 `at` 把片段切成两段，返回右半段的新 id。
+    ///
+    /// `at` 必须严格落在片段内部，边界上切没有意义。
+    /// 切点两侧的淡入淡出直接归零：要交叉淡化得先知道切点附近有没有信号，
+    /// 那是后面的事；现在至少不会凭空给片段加上淡出。
+    pub fn split_clip(&mut self, clip_id: u64, at: Frames) -> Option<u64> {
+        let (track_index, clip_index) =
+            self.tracks
+                .iter()
+                .enumerate()
+                .find_map(|(track_index, track)| {
+                    track
+                        .clips
+                        .iter()
+                        .position(|clip| clip.id == clip_id)
+                        .map(|clip_index| (track_index, clip_index))
+                })?;
+
+        let clip = self.tracks[track_index].clips[clip_index].clone();
+        if at <= clip.start || at >= clip.end() {
+            return None;
+        }
+
+        let left_length = at - clip.start;
+        let new_id = self.take_id();
+
+        let mut right = clip.clone();
+        right.id = new_id;
+        right.start = at;
+        // 右半段要从素材里「切点对应」的位置接着读，不是从头。
+        right.offset = clip.offset + left_length;
+        right.length = clip.length - left_length;
+        right.fade_in = 0;
+
+        let left = &mut self.tracks[track_index].clips[clip_index];
+        left.length = left_length;
+        left.fade_out = 0;
+
+        self.tracks[track_index].clips.insert(clip_index + 1, right);
+        Some(new_id)
+    }
+
     pub fn track(&self, track_id: u64) -> Option<&Track> {
         self.tracks.iter().find(|track| track.id == track_id)
     }
@@ -356,6 +438,106 @@ mod tests {
             let factor = clip.fade_factor(position);
             assert!((0.0..=1.0).contains(&factor), "越界：{factor}");
         }
+    }
+
+    #[test]
+    fn move_clip_changes_only_the_start() {
+        let mut project = project();
+        let track = project.add_track("轨 1");
+        let clip_id = project
+            .add_clip(track, Clip::new("a.wav".into(), 100, 500))
+            .unwrap();
+
+        assert!(project.move_clip(clip_id, 900));
+        let clip = &project.track(track).unwrap().clips[0];
+        assert_eq!(clip.start, 900);
+        assert_eq!(clip.length, 500);
+        assert_eq!(project.length(), 1400);
+
+        assert!(!project.move_clip(9999, 0));
+    }
+
+    #[test]
+    fn clip_can_move_across_tracks() {
+        let mut project = project();
+        let first = project.add_track("轨 1");
+        let second = project.add_track("轨 2");
+        let clip_id = project
+            .add_clip(first, Clip::new("a.wav".into(), 100, 500))
+            .unwrap();
+
+        assert!(project.move_clip_to_track(clip_id, second, 3000));
+        assert!(project.track(first).unwrap().clips.is_empty());
+        let moved = &project.track(second).unwrap().clips[0];
+        assert_eq!(moved.id, clip_id);
+        assert_eq!(moved.start, 3000);
+        assert_eq!(moved.length, 500);
+
+        // 目标轨不存在时什么都不改，片段不能凭空消失。
+        assert!(!project.move_clip_to_track(clip_id, 9999, 0));
+        assert_eq!(project.track(second).unwrap().clips.len(), 1);
+    }
+
+    #[test]
+    fn split_keeps_both_halves_contiguous() {
+        let mut project = project();
+        let track = project.add_track("轨 1");
+        let mut original = Clip::new("a.wav".into(), 1000, 4000);
+        original.offset = 200;
+        original.fade_in = 100;
+        original.fade_out = 100;
+        let clip_id = project.add_clip(track, original).unwrap();
+
+        let right_id = project.split_clip(clip_id, 2500).unwrap();
+        let clips = &project.track(track).unwrap().clips;
+        assert_eq!(clips.len(), 2);
+
+        let left = &clips[0];
+        let right = &clips[1];
+        assert_eq!(left.start, 1000);
+        assert_eq!(left.length, 1500);
+        assert_eq!(left.end(), right.start);
+        // 右半段接着素材的 1200 帧往下读（200 + 1500）。
+        assert_eq!(right.offset, 200 + 1500);
+        assert_eq!(right.length, 2500);
+        assert_eq!(right.start, 2500);
+        assert_eq!(right.id, right_id);
+
+        // 切点两侧不该凭空长出淡化。
+        assert_eq!(left.fade_out, 0);
+        assert_eq!(right.fade_in, 0);
+        // 外侧的淡化保留。
+        assert_eq!(left.fade_in, 100);
+        assert_eq!(right.fade_out, 100);
+    }
+
+    #[test]
+    fn split_outside_the_clip_does_nothing() {
+        let mut project = project();
+        let track = project.add_track("轨 1");
+        let clip_id = project
+            .add_clip(track, Clip::new("a.wav".into(), 1000, 4000))
+            .unwrap();
+
+        assert!(project.split_clip(clip_id, 1000).is_none());
+        assert!(project.split_clip(clip_id, 5000).is_none());
+        assert!(project.split_clip(clip_id, 0).is_none());
+        assert_eq!(project.track(track).unwrap().clips.len(), 1);
+    }
+
+    #[test]
+    fn split_then_move_keeps_ids_unique() {
+        let mut project = project();
+        let track = project.add_track("轨 1");
+        let clip_id = project
+            .add_clip(track, Clip::new("a.wav".into(), 0, 1000))
+            .unwrap();
+        let right = project.split_clip(clip_id, 400).unwrap();
+
+        assert!(project.move_clip(right, 800));
+        let ids: Vec<u64> = project.track(track).unwrap().clips.iter().map(|c| c.id).collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
     }
 
     #[test]

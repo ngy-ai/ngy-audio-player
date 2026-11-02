@@ -31,6 +31,14 @@ pub(super) enum MenuAction {
     SaveProject,
     /// 在「播放列表」和「多轨时间线」之间切换。
     ToggleTimeline,
+    /// 时间线：在播放头处把片段切成两段。
+    SplitClip(u64),
+    /// 时间线：删掉一个片段。
+    RemoveClip(u64),
+    /// 时间线：轨道增益归零。
+    ResetTrackGain(u64),
+    /// 时间线：删掉整条轨道。
+    RemoveTimelineTrack(u64),
     /// 给当前曲目挑一份 `.lrc`。
     LoadLyrics,
     /// 打开格式转换对话框。
@@ -186,6 +194,10 @@ impl PlayerView {
                 };
                 self.set_view_mode(next, cx);
             }
+            MenuAction::SplitClip(clip) => self.split_clip_at_playhead(clip, cx),
+            MenuAction::RemoveClip(clip) => self.remove_timeline_clip(clip, cx),
+            MenuAction::ResetTrackGain(track) => self.reset_track_gain(track, cx),
+            MenuAction::RemoveTimelineTrack(track) => self.remove_timeline_track(track, cx),
             MenuAction::LoadLyrics => self.pick_lyrics(window, cx),
             MenuAction::ConvertFormats => self.open_convert_dialog(window, cx),
             MenuAction::DefaultPlayer => self.open_default_dialog(window, cx),

@@ -3,18 +3,20 @@
 //! 这一层只做两件事：把 [`Project`] 画成时间线，把界面操作翻译成
 //! [`DawEngine`] 的命令。混音、解码、输出都在 `ngy-daw` 里，这里不碰。
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use ngy_audio_engine::meta::TrackMeta;
-use ngy_daw::engine::DawEngine;
-use ngy_daw::project::{Clip, Project, Track};
-use ngy_daw::time::{frames_to_seconds, seconds_to_frames};
+use ngy_daw::project::{Clip, Track};
+use ngy_daw::time::frames_to_seconds;
 
+use super::menu::{MenuAction, menu_item};
 use super::view::PlayerView;
 
 /// 主视图当前展示的是哪一套东西。
@@ -26,10 +28,29 @@ pub(super) enum ViewMode {
     Timeline,
 }
 
+/// 拖动片段时带的数据。落点由轨道行的 `on_drag_move` 记下来。
+#[derive(Clone)]
+struct ClipDrag {
+    clip_id: u64,
+    title: String,
+}
+
+impl Render for ClipDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .child(self.title.clone())
+    }
+}
+
 /// 时间线每秒占多少像素。
 pub(super) const DEFAULT_ZOOM: f32 = 24.0;
-const MIN_ZOOM: f32 = 4.0;
-const MAX_ZOOM: f32 = 400.0;
 /// 左侧轨道头宽度。
 const TRACK_HEAD_WIDTH: f32 = 170.0;
 const TRACK_HEIGHT: f32 = 72.0;
@@ -38,232 +59,6 @@ const RULER_HEIGHT: f32 = 26.0;
 const MIN_TICK_GAP: f32 = 64.0;
 
 impl PlayerView {
-    pub(super) fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
-        if self.mode == mode {
-            return;
-        }
-        self.mode = mode;
-        // 两套引擎都往同一个默认设备送声音，切过来时先把播放器停住，
-        // 否则用户会同时听到歌和多轨，而且分不清是哪一路。
-        if let Some(player) = &self.player {
-            player.set_paused(true);
-        }
-        match mode {
-            ViewMode::Timeline => self.ensure_daw(cx),
-            // 切回播放器时把时间线的输出流放掉，别一直占着设备。
-            ViewMode::Player => self.daw = None,
-        }
-        cx.notify();
-    }
-
-    /// 第一次进时间线才打开输出设备：没进这个视图的人不该为它付代价。
-    fn ensure_daw(&mut self, cx: &mut Context<Self>) {
-        if self.daw.is_some() {
-            return;
-        }
-        match DawEngine::new(self.project.sample_rate) {
-            Ok(engine) => {
-                engine.set_project(self.project.clone());
-                self.daw = Some(engine);
-                self.daw_notice = None;
-            }
-            Err(error) => {
-                self.daw_notice = Some((
-                    format!("打开音频输出失败：{error:#}"),
-                    Instant::now(),
-                ));
-            }
-        }
-        cx.notify();
-    }
-
-    pub(super) fn new_project(&mut self, cx: &mut Context<Self>) {
-        let rate = self.project.sample_rate;
-        self.project = Project::new("未命名工程", rate);
-        self.project_path = None;
-        if let Some(engine) = &self.daw {
-            engine.set_project(self.project.clone());
-        }
-        self.daw_notice = Some(("已新建工程".into(), Instant::now()));
-        cx.notify();
-    }
-
-    pub(super) fn daw_toggle(&mut self, cx: &mut Context<Self>) {
-        self.ensure_daw(cx);
-        if let Some(engine) = &self.daw {
-            engine.toggle();
-        }
-        cx.notify();
-    }
-
-    pub(super) fn daw_rewind(&mut self, cx: &mut Context<Self>) {
-        if let Some(engine) = &self.daw {
-            engine.seek(0);
-        }
-        cx.notify();
-    }
-
-    pub(super) fn zoom_timeline(&mut self, factor: f32, cx: &mut Context<Self>) {
-        self.timeline_zoom = (self.timeline_zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-        cx.notify();
-    }
-
-    /// 选一个文件加到新轨道上。时长探测在后台跑，避免大文件卡住界面。
-    pub(super) fn add_track_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog_open.is_some() {
-            return;
-        }
-        self.dialog_open = Some("添加轨道");
-
-        cx.spawn_in(window, async move |this, cx| {
-            let picked = cx
-                .background_executor()
-                .spawn(async move {
-                    rfd::FileDialog::new()
-                        .set_title("选择要放进时间线的音频文件")
-                        .add_filter("音频", ngy_audio_engine::supported_extensions())
-                        .pick_file()
-                })
-                .await;
-
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.dialog_open = None;
-                if let Some(path) = picked {
-                    this.add_track_from_path(path);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn add_track_from_path(&mut self, path: PathBuf) {
-        let meta = TrackMeta::probe(&path);
-        let seconds = meta
-            .duration
-            .map(|duration| duration.as_secs_f64())
-            .unwrap_or(0.0);
-        let length = seconds_to_frames(seconds, self.project.sample_rate);
-        if length == 0 {
-            self.daw_notice = Some((
-                format!("读不出时长，没法放进时间线：{}", path.display()),
-                Instant::now(),
-            ));
-            return;
-        }
-
-        let name = if meta.title.is_empty() {
-            path.file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("音频轨")
-                .to_string()
-        } else {
-            meta.title.clone()
-        };
-
-        let track_id = self.project.add_track(name);
-        self.project
-            .add_clip(track_id, Clip::new(path, 0, length));
-        if let Some(engine) = &self.daw {
-            engine.set_project(self.project.clone());
-        }
-        self.daw_notice = Some(("已添加轨道".into(), Instant::now()));
-    }
-
-    pub(super) fn save_project_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog_open.is_some() {
-            return;
-        }
-        self.dialog_open = Some("保存工程");
-
-        let suggested = self.project_path.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let picked = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut dialog = rfd::FileDialog::new()
-                        .set_title("保存工程")
-                        .add_filter("声波工程", &["ngyproj"])
-                        .set_file_name("未命名工程.ngyproj");
-                    if let Some(directory) = suggested.as_ref().and_then(|path| path.parent()) {
-                        dialog = dialog.set_directory(directory);
-                    }
-                    dialog.save_file()
-                })
-                .await;
-
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.dialog_open = None;
-                let Some(path) = picked else {
-                    return;
-                };
-                // 工程文件就是一份 JSON，几 KB；同步写不会卡到可感知。
-                match ngy_daw::project::save(&this.project, &path) {
-                    Ok(()) => {
-                        this.project_path = Some(path.clone());
-                        this.daw_notice =
-                            Some((format!("已保存：{}", path.display()), Instant::now()));
-                    }
-                    Err(error) => {
-                        this.daw_notice =
-                            Some((format!("保存失败：{error:#}"), Instant::now()));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn open_project_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog_open.is_some() {
-            return;
-        }
-        self.dialog_open = Some("打开工程");
-
-        cx.spawn_in(window, async move |this, cx| {
-            let picked = cx
-                .background_executor()
-                .spawn(async move {
-                    rfd::FileDialog::new()
-                        .set_title("打开工程")
-                        .add_filter("声波工程", &["ngyproj"])
-                        .pick_file()
-                })
-                .await;
-
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.dialog_open = None;
-                let Some(path) = picked else {
-                    return;
-                };
-                match ngy_daw::project::load(&path) {
-                    Ok(project) => {
-                        // 工程采样率可能和当前混音器不一致，只能换一个引擎。
-                        let rate_changed = project.sample_rate != this.project.sample_rate;
-                        this.project = project;
-                        this.project_path = Some(path);
-                        if this.mode == ViewMode::Timeline {
-                            if rate_changed {
-                                this.daw = None;
-                                this.ensure_daw(cx);
-                            } else if let Some(engine) = &this.daw {
-                                engine.set_project(this.project.clone());
-                            }
-                        }
-                        this.daw_notice = Some(("工程已打开".into(), Instant::now()));
-                    }
-                    Err(error) => {
-                        this.daw_notice =
-                            Some((format!("打开失败：{error:#}"), Instant::now()));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn render_timeline(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let background = theme.background;
@@ -403,36 +198,118 @@ impl PlayerView {
         );
 
         for track in &self.project.tracks {
-            let gain = if track.gain_db.abs() < 0.05 {
-                String::new()
-            } else {
-                format!("{:+.1} dB", track.gain_db)
+            let track_id = track.id;
+            let gain_text = format!("{:+.1} dB", track.gain_db);
+            let mute_active = track.mute;
+            let solo_active = track.solo;
+
+            let gain_down = Button::new(format!("daw-gain-down:{track_id}"))
+                .small()
+                .compact()
+                .ghost()
+                .label("－")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.nudge_track_gain(track_id, -1.0, cx)
+                }));
+            let gain_up = Button::new(format!("daw-gain-up:{track_id}"))
+                .small()
+                .compact()
+                .ghost()
+                .label("＋")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.nudge_track_gain(track_id, 1.0, cx)
+                }));
+
+            let mute = {
+                let button = Button::new(format!("daw-mute:{track_id}"))
+                    .small()
+                    .compact()
+                    .label("M")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_track_mute(track_id, cx)
+                    }));
+                if mute_active {
+                    button.primary()
+                } else {
+                    button.ghost()
+                }
             };
+            let solo = {
+                let button = Button::new(format!("daw-solo:{track_id}"))
+                    .small()
+                    .compact()
+                    .label("S")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_track_solo(track_id, cx)
+                    }));
+                if solo_active {
+                    button.primary()
+                } else {
+                    button.ghost()
+                }
+            };
+
             column = column.child(
                 v_flex()
+                    .id(format!("daw-track-head:{track_id}"))
                     .h(px(TRACK_HEIGHT))
                     .px_2()
+                    .py_1()
                     .justify_center()
                     .gap_1()
                     .border_b_1()
                     .border_color(border)
                     .bg(muted.opacity(0.18))
+                    .context_menu({
+                        let view = cx.entity().downgrade();
+                        move |menu, _, _| {
+                            menu.item(menu_item(
+                                &view,
+                                MenuAction::ResetTrackGain(track_id),
+                                "增益归零",
+                                None,
+                                false,
+                            ))
+                            .separator()
+                            .item(menu_item(
+                                &view,
+                                MenuAction::RemoveTimelineTrack(track_id),
+                                "删除轨道",
+                                Some(IconName::Trash),
+                                false,
+                            ))
+                        }
+                    })
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(foreground)
-                            .overflow_hidden()
-                            .child(track.name.clone()),
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(foreground)
+                                    .child(track.name.clone()),
+                            )
+                            .child(mute)
+                            .child(solo),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted_foreground)
-                            .child(if gain.is_empty() {
-                                format!("{} 片段", track.clips.len())
-                            } else {
-                                format!("{} 片段 · {gain}", track.clips.len())
-                            }),
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(gain_down)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_center()
+                                    .text_xs()
+                                    .text_color(muted_foreground)
+                                    .child(gain_text),
+                            )
+                            .child(gain_up),
                     ),
             );
         }
@@ -544,43 +421,89 @@ impl PlayerView {
         track: &Track,
         rate: u32,
         zoom: f32,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let border = theme.border;
         let primary = theme.primary;
         let foreground = theme.foreground;
 
+        // 落点横坐标：`on_drag_move` 每动一下写一次，`on_drop` 里读。
+        // 两个回调拿不到同一个 `Context`，所以用 `Rc<Cell>` 在旁边传。
+        let drop_x = Rc::new(Cell::new(0.0f32));
+        let track_id = track.id;
+
         let mut row = div()
+            .id(format!("daw-track:{track_id}"))
             .h(px(TRACK_HEIGHT))
             .w_full()
             .relative()
             .border_b_1()
-            .border_color(border);
+            .border_color(border)
+            .on_drag_move::<ClipDrag>({
+                let drop_x = drop_x.clone();
+                move |event, _, _| {
+                    let x: f32 = (event.event.position.x - event.bounds.origin.x).into();
+                    drop_x.set(x);
+                }
+            })
+            .on_drop({
+                let drop_x = drop_x.clone();
+                cx.listener(move |this, drag: &ClipDrag, _, cx| {
+                    this.drop_clip(drag.clip_id, track_id, drop_x.get(), cx);
+                })
+            });
 
         for clip in &track.clips {
             let start = frames_to_seconds(clip.start, rate) as f32 * zoom;
             let width = (frames_to_seconds(clip.length, rate) as f32 * zoom).max(2.0);
-            row = row.child(
-                div()
-                    .absolute()
-                    .left(px(start))
-                    .top(px(8.0))
-                    .w(px(width))
-                    .h(px(TRACK_HEIGHT - 20.0))
-                    .rounded_md()
-                    .bg(primary.opacity(0.28))
-                    .border_1()
-                    .border_color(primary.opacity(0.55))
-                    .px_2()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(foreground)
-                            .child(clip_label(clip)),
-                    ),
-            );
+            let clip_id = clip.id;
+            let title = clip_label(clip);
+
+            let element = div()
+                .id(format!("daw-clip:{clip_id}"))
+                .absolute()
+                .left(px(start))
+                .top(px(8.0))
+                .w(px(width))
+                .h(px(TRACK_HEIGHT - 20.0))
+                .rounded_md()
+                .bg(primary.opacity(0.28))
+                .border_1()
+                .border_color(primary.opacity(0.55))
+                .px_2()
+                .overflow_hidden()
+                .cursor_pointer()
+                .on_drag(
+                    ClipDrag {
+                        clip_id,
+                        title: title.clone(),
+                    },
+                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                )
+                .context_menu({
+                    let view = cx.entity().downgrade();
+                    move |menu, _, _| {
+                        menu.item(menu_item(
+                            &view,
+                            MenuAction::SplitClip(clip_id),
+                            "在播放头处切分",
+                            None,
+                            false,
+                        ))
+                        .separator()
+                        .item(menu_item(
+                            &view,
+                            MenuAction::RemoveClip(clip_id),
+                            "删除片段",
+                            Some(IconName::Trash),
+                            false,
+                        ))
+                    }
+                })
+                .child(div().text_xs().text_color(foreground).child(title));
+
+            row = row.child(element);
         }
 
         row.into_any_element()
@@ -619,12 +542,13 @@ fn time_label(seconds: f64) -> String {
 mod tests {
     // 只导入被测的纯函数：`use super::*` 会把 `gpui_kit` 的 `test` 宏带进来，
     // 遮蔽内置的 `#[test]`，导致宏递归展开。
-    use super::{MAX_ZOOM, MIN_TICK_GAP, MIN_ZOOM, tick_step, time_label};
+    use super::{MIN_TICK_GAP, tick_step, time_label};
     use ngy_daw::time::seconds_to_frames;
 
     #[test]
     fn tick_step_is_readable_at_any_zoom() {
-        for zoom in [MIN_ZOOM, 8.0, 24.0, 100.0, MAX_ZOOM] {
+        // 4.0 与 400.0 是缩放的两端，见 `timeline_edit` 里的 MIN_ZOOM / MAX_ZOOM。
+        for zoom in [4.0, 8.0, 24.0, 100.0, 400.0] {
             let step = tick_step(zoom);
             assert!(
                 step as f32 * zoom >= MIN_TICK_GAP || step >= 600.0,
