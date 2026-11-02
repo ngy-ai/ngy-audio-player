@@ -196,14 +196,14 @@ impl PlayerView {
                 } else {
                     ViewMode::Timeline
                 };
-                self.set_view_mode(next, cx);
+                self.set_view_mode(next, window, cx);
             }
             MenuAction::SplitClip(clip) => self.split_clip_at_playhead(clip, cx),
             MenuAction::RemoveClip(clip) => self.remove_timeline_clip(clip, cx),
-            MenuAction::ResetTrackGain(track) => self.reset_track_gain(track, cx),
+            MenuAction::ResetTrackGain(track) => self.reset_track_gain(track, window, cx),
             MenuAction::RemoveTimelineTrack(track) => self.remove_timeline_track(track, cx),
-            MenuAction::Undo => self.undo(cx),
-            MenuAction::Redo => self.redo(cx),
+            MenuAction::Undo => self.undo(window, cx),
+            MenuAction::Redo => self.redo(window, cx),
             MenuAction::LoadLyrics => self.pick_lyrics(window, cx),
             MenuAction::ConvertFormats => self.open_convert_dialog(window, cx),
             MenuAction::DefaultPlayer => self.open_default_dialog(window, cx),

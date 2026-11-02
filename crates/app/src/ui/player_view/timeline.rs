@@ -10,6 +10,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::slider::Slider;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
@@ -17,6 +18,7 @@ use ngy_daw::project::{Clip, Track};
 use ngy_daw::time::frames_to_seconds;
 
 use super::menu::{MenuAction, menu_item};
+use super::timeline_edit::pan_label;
 use super::view::PlayerView;
 
 /// 主视图当前展示的是哪一套东西。
@@ -54,9 +56,10 @@ impl Render for ClipDrag {
 
 /// 时间线每秒占多少像素。
 pub(super) const DEFAULT_ZOOM: f32 = 24.0;
-/// 左侧轨道头宽度。
-const TRACK_HEAD_WIDTH: f32 = 170.0;
-const TRACK_HEIGHT: f32 = 72.0;
+/// 左侧轨道头宽度。要放下两个推子和数值，比只有名字时宽一些。
+const TRACK_HEAD_WIDTH: f32 = 210.0;
+/// 一行轨道的高度：名字 + 增益滑块 + 声像滑块。
+const TRACK_HEIGHT: f32 = 84.0;
 const RULER_HEIGHT: f32 = 26.0;
 /// 每个刻度之间至少留这么多像素，免得标签挤成一团。
 const MIN_TICK_GAP: f32 = 64.0;
@@ -235,26 +238,20 @@ impl PlayerView {
 
         for track in &self.project.tracks {
             let track_id = track.id;
-            let gain_text = format!("{:+.1} dB", track.gain_db);
+            let gain_text = format!("{:+.1}", track.gain_db);
+            let pan_text = pan_label(track.pan);
             let mute_active = track.mute;
             let solo_active = track.solo;
 
-            let gain_down = Button::new(format!("daw-gain-down:{track_id}"))
-                .small()
-                .compact()
-                .ghost()
-                .label("－")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.nudge_track_gain(track_id, -1.0, cx)
-                }));
-            let gain_up = Button::new(format!("daw-gain-up:{track_id}"))
-                .small()
-                .compact()
-                .ghost()
-                .label("＋")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.nudge_track_gain(track_id, 1.0, cx)
-                }));
+            // 推子是按轨道创建的 `Entity`；条目还没补齐时先放空占位，
+            // 等 `sync_track_sliders` 跑过就有了。
+            let sliders = self.track_sliders.get(&track_id);
+            let gain_slider = sliders
+                .map(|sliders| Slider::new(&sliders.gain).into_any_element())
+                .unwrap_or_else(|| div().into_any_element());
+            let pan_slider = sliders
+                .map(|sliders| Slider::new(&sliders.pan).into_any_element())
+                .unwrap_or_else(|| div().into_any_element());
 
             let mute = {
                 let button = Button::new(format!("daw-mute:{track_id}"))
@@ -336,16 +333,27 @@ impl PlayerView {
                         h_flex()
                             .items_center()
                             .gap_1()
-                            .child(gain_down)
                             .child(
                                 div()
-                                    .flex_1()
-                                    .text_center()
+                                    .w(px(40.0))
                                     .text_xs()
                                     .text_color(muted_foreground)
                                     .child(gain_text),
                             )
-                            .child(gain_up),
+                            .child(div().flex_1().min_w_0().child(gain_slider)),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .w(px(40.0))
+                                    .text_xs()
+                                    .text_color(muted_foreground)
+                                    .child(pan_text),
+                            )
+                            .child(div().flex_1().min_w_0().child(pan_slider)),
                     ),
             );
         }

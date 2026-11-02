@@ -40,16 +40,16 @@ impl Render for PlayerView {
                             || event.keystroke.modifiers.platform) =>
                     {
                         if event.keystroke.modifiers.shift {
-                            this.redo(cx);
+                            this.redo(window, cx);
                         } else {
-                            this.undo(cx);
+                            this.undo(window, cx);
                         }
                     }
                     "y" if this.mode == ViewMode::Timeline
                         && (event.keystroke.modifiers.control
                             || event.keystroke.modifiers.platform) =>
                     {
-                        this.redo(cx);
+                        this.redo(window, cx);
                     }
                     // 两套视图各有自己的传输控制，空格键跟着当前视图走。
                     "space" => {

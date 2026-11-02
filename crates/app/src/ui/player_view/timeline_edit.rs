@@ -2,9 +2,12 @@
 //!
 //! 和渲染分开：这里只改 `PlayerView` 的状态并同步给混音线程，不生产元素。
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Instant;
 
+use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit::*;
 
 use ngy_audio_engine::meta::TrackMeta;
@@ -21,6 +24,33 @@ const MAX_ZOOM: f32 = 400.0;
 
 /// 撤销栈最多留多少步。工程快照只有几 KB，但也不该无限长。
 const UNDO_LIMIT: usize = 100;
+
+/// 一条轨的两个推子。
+///
+/// `Entity` 只能在非渲染路径创建，所以跟着轨道增删同步，而不是每次渲染新建。
+pub(super) struct TrackSliders {
+    pub(super) gain: Entity<SliderState>,
+    pub(super) pan: Entity<SliderState>,
+}
+
+fn slider_number(value: &SliderValue) -> Option<f32> {
+    match value {
+        SliderValue::Single(value) => Some(*value),
+        // 范围滑块用不上，直接忽略。
+        SliderValue::Range(_, _) => None,
+    }
+}
+
+/// 声像的短标签：中间是 C，左右按百分比。
+pub(super) fn pan_label(pan: f32) -> String {
+    if pan.abs() < 0.01 {
+        "C".to_string()
+    } else if pan < 0.0 {
+        format!("L{:.0}", -pan * 100.0)
+    } else {
+        format!("R{:.0}", pan * 100.0)
+    }
+}
 
 impl PlayerView {
     /// 任何会改工程的操作，都在动手之前压一份快照。
@@ -43,29 +73,45 @@ impl PlayerView {
         !self.redo.is_empty()
     }
 
-    pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
+    /// 工程的增益 / 声像被代码改过之后，让推子跟上。
+    ///
+    /// 直接重建而不是逐个设值：撤销可能把整条轨恢复回来，
+    /// 逐个更新还得处理「轨道重新出现」。重建只在撤销、重做这类低频操作上做。
+    fn refresh_track_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.track_sliders.clear();
+        self.sync_track_sliders(window, cx);
+    }
+
+    pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(previous) = self.undo.pop() else {
             return;
         };
         let current = std::mem::replace(&mut self.project, previous);
         self.redo.push(current);
         self.sync_project();
+        self.refresh_track_sliders(window, cx);
         self.daw_notice = Some(("已撤销".into(), Instant::now()));
         cx.notify();
     }
 
-    pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(next) = self.redo.pop() else {
             return;
         };
         let current = std::mem::replace(&mut self.project, next);
         self.undo.push(current);
         self.sync_project();
+        self.refresh_track_sliders(window, cx);
         self.daw_notice = Some(("已重做".into(), Instant::now()));
         cx.notify();
     }
 
-    pub(super) fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+    pub(super) fn set_view_mode(
+        &mut self,
+        mode: ViewMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.mode == mode {
             return;
         }
@@ -76,7 +122,10 @@ impl PlayerView {
             player.set_paused(true);
         }
         match mode {
-            ViewMode::Timeline => self.ensure_daw(cx),
+            ViewMode::Timeline => {
+                self.ensure_daw(cx);
+                self.sync_track_sliders(window, cx);
+            }
             // 切回播放器时把时间线的输出流放掉，别一直占着设备。
             ViewMode::Player => self.daw = None,
         }
@@ -111,6 +160,7 @@ impl PlayerView {
         // 新工程不是「上一份工程的一步编辑」，撤销不该退回去。
         self.undo.clear();
         self.redo.clear();
+        self.track_sliders.clear();
         if let Some(engine) = &self.daw {
             engine.set_project(self.project.clone());
         }
@@ -171,6 +221,99 @@ impl PlayerView {
     fn sync_project(&self) {
         if let Some(engine) = &self.daw {
             engine.set_project(self.project.clone());
+        }
+    }
+
+    /// 补齐 / 清理每轨的推子。轨道增删、工程加载后调用一次。
+    pub(super) fn sync_track_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let alive: Vec<u64> = self.project.tracks.iter().map(|track| track.id).collect();
+        self.track_sliders.retain(|id, _| alive.contains(id));
+
+        let missing: Vec<(u64, f32, f32)> = self
+            .project
+            .tracks
+            .iter()
+            .filter(|track| !self.track_sliders.contains_key(&track.id))
+            .map(|track| (track.id, track.gain_db, track.pan))
+            .collect();
+
+        for (track_id, gain_db, pan) in missing {
+            let gain = cx.new(|_| {
+                SliderState::new()
+                    .min(MIN_GAIN_DB)
+                    .max(MAX_GAIN_DB)
+                    .step(0.5)
+                    .default_value(gain_db)
+            });
+            let pan_state = cx.new(|_| {
+                SliderState::new()
+                    .min(-1.0)
+                    .max(1.0)
+                    .step(0.01)
+                    .default_value(pan)
+            });
+
+            // 拖动的每一帧都会触发 Change。只在第一次压撤销栈，
+            // 否则拖一次滑块就能把 100 步的历史全填满。
+            let dragging = Rc::new(Cell::new(false));
+            cx.subscribe_in(&gain, window, {
+                let dragging = dragging.clone();
+                move |this, _, event: &SliderEvent, _, cx| {
+                    let released = matches!(event, SliderEvent::Release(_));
+                    let value = match event {
+                        SliderEvent::Change(value) | SliderEvent::Release(value) => {
+                            slider_number(value)
+                        }
+                    };
+                    let Some(value) = value else { return };
+                    if !released && !dragging.replace(true) {
+                        this.push_undo();
+                    }
+                    if released {
+                        dragging.set(false);
+                    }
+                    if let Some(track) = this.project.track_mut(track_id) {
+                        track.gain_db = value.clamp(MIN_GAIN_DB, MAX_GAIN_DB);
+                    }
+                    this.sync_project();
+                    cx.notify();
+                }
+            })
+            .detach();
+
+            let dragging = Rc::new(Cell::new(false));
+            cx.subscribe_in(&pan_state, window, {
+                let dragging = dragging.clone();
+                move |this, _, event: &SliderEvent, _, cx| {
+                    let released = matches!(event, SliderEvent::Release(_));
+                    let value = match event {
+                        SliderEvent::Change(value) | SliderEvent::Release(value) => {
+                            slider_number(value)
+                        }
+                    };
+                    let Some(value) = value else { return };
+                    if !released && !dragging.replace(true) {
+                        this.push_undo();
+                    }
+                    if released {
+                        dragging.set(false);
+                    }
+                    if let Some(track) = this.project.track_mut(track_id) {
+                        track.pan = value.clamp(-1.0, 1.0);
+                    }
+                    this.sync_project();
+                    cx.notify();
+                }
+            })
+            .detach();
+
+            self.track_sliders.insert(
+                track_id,
+                TrackSliders {
+                    gain,
+                    pan: pan_state,
+                },
+            );
         }
     }
 
@@ -238,19 +381,12 @@ impl PlayerView {
         cx.notify();
     }
 
-    pub(super) fn nudge_track_gain(&mut self, track_id: u64, delta: f32, cx: &mut Context<Self>) {
-        if self.project.track(track_id).is_none() {
-            return;
-        }
-        self.push_undo();
-        if let Some(track) = self.project.track_mut(track_id) {
-            track.gain_db = (track.gain_db + delta).clamp(MIN_GAIN_DB, MAX_GAIN_DB);
-        }
-        self.sync_project();
-        cx.notify();
-    }
-
-    pub(super) fn reset_track_gain(&mut self, track_id: u64, cx: &mut Context<Self>) {
+    pub(super) fn reset_track_gain(
+        &mut self,
+        track_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.project.track(track_id).is_none() {
             return;
         }
@@ -259,6 +395,7 @@ impl PlayerView {
             track.gain_db = 0.0;
         }
         self.sync_project();
+        self.refresh_track_sliders(window, cx);
         cx.notify();
     }
 
@@ -292,6 +429,7 @@ impl PlayerView {
         }
         self.push_undo();
         self.project.tracks.retain(|track| track.id != track_id);
+        self.track_sliders.remove(&track_id);
         self.sync_project();
         cx.notify();
     }
@@ -314,10 +452,10 @@ impl PlayerView {
                 })
                 .await;
 
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.dialog_open = None;
                 if let Some(path) = picked {
-                    this.add_track_from_path(path);
+                    this.add_track_from_path(path, window, cx);
                     cx.notify();
                 }
             });
@@ -325,7 +463,7 @@ impl PlayerView {
         .detach();
     }
 
-    fn add_track_from_path(&mut self, path: PathBuf) {
+    fn add_track_from_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let meta = TrackMeta::probe(&path);
         let seconds = meta
             .duration
@@ -353,9 +491,9 @@ impl PlayerView {
         let track_id = self.project.add_track(name);
         self.project
             .add_clip(track_id, Clip::new(path, 0, length));
-        if let Some(engine) = &self.daw {
-            engine.set_project(self.project.clone());
-        }
+        self.sync_project();
+        // 新轨道要有自己的推子，否则轨道头上会缺一截。
+        self.sync_track_sliders(window, cx);
         self.daw_notice = Some(("已添加轨道".into(), Instant::now()));
     }
 
@@ -421,7 +559,7 @@ impl PlayerView {
                 })
                 .await;
 
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.dialog_open = None;
                 let Some(path) = picked else {
                     return;
@@ -432,9 +570,10 @@ impl PlayerView {
                         let rate_changed = project.sample_rate != this.project.sample_rate;
                         this.project = project;
                         this.project_path = Some(path);
-                        // 打开的是另一份工程，之前那份的撤销历史不该跟过来。
+                        // 打开的是另一份工程，之前那份的撤销历史和推子都不该跟过来。
                         this.undo.clear();
                         this.redo.clear();
+                        this.track_sliders.clear();
                         if this.mode == ViewMode::Timeline {
                             if rate_changed {
                                 this.daw = None;
@@ -443,6 +582,7 @@ impl PlayerView {
                                 engine.set_project(this.project.clone());
                             }
                         }
+                        this.sync_track_sliders(window, cx);
                         this.daw_notice = Some(("工程已打开".into(), Instant::now()));
                     }
                     Err(error) => {

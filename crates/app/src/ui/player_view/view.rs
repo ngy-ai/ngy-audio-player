@@ -1,5 +1,6 @@
 //! 视图的状态与生命周期：构造一次，之后靠 [`PlayerView::tick`] 跟着引擎走。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ use crate::ui::spectrum::Spectrum;
 
 use super::lyrics::Lyrics;
 use super::timeline::{DEFAULT_ZOOM, ViewMode};
+use super::timeline_edit::TrackSliders;
 use super::queue::{PlayMode, Playlist, SortKey};
 use super::seek::{SEEK_SETTLE_TIMEOUT, seek_target, snapshot_can_seek, value_value};
 use super::settings::{initial_shell_status, library_path, read_setting};
@@ -108,6 +110,8 @@ pub struct PlayerView {
     pub(super) timeline_scroll: ScrollHandle,
     /// 时间线的纵向滚动位置。左右两列放在同一个滚动容器里，所以一个句柄就够。
     pub(super) timeline_vscroll: ScrollHandle,
+    /// 每轨的增益 / 声像滑块。轨道增删时同步，切进时间线时补齐。
+    pub(super) track_sliders: HashMap<u64, TrackSliders>,
 }
 
 impl PlayerView {
@@ -267,6 +271,7 @@ impl PlayerView {
             redo: Vec::new(),
             timeline_scroll: ScrollHandle::new(),
             timeline_vscroll: ScrollHandle::new(),
+            track_sliders: HashMap::new(),
         };
 
         // 设置是在构造完之后才读到的，这里把开关同步给引擎。
