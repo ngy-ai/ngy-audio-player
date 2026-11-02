@@ -131,6 +131,10 @@ pub struct Shared {
     integrated_lufs: AtomicU32,
     peak_dbfs: AtomicU32,
     true_peak_dbtp: AtomicU32,
+    /// ReplayGain 的线性增益（f32 位模式）。换曲目时由解码线程写入。
+    replay_factor: AtomicU32,
+    /// 用户是否启用重放增益。
+    replay_enabled: AtomicBool,
     /// 设备名，仅用于展示。
     device: Mutex<String>,
     /// 当前状态码，见 `state()`。
@@ -166,6 +170,8 @@ impl Shared {
             integrated_lufs: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             peak_dbfs: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             true_peak_dbtp: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+            replay_factor: AtomicU32::new(1.0f32.to_bits()),
+            replay_enabled: AtomicBool::new(true),
             device: Mutex::new(device),
             state: AtomicU8::new(0),
         }
@@ -215,6 +221,25 @@ impl Shared {
             peak: f32::from_bits(self.peak_dbfs.load(Ordering::Relaxed)),
             true_peak: f32::from_bits(self.true_peak_dbtp.load(Ordering::Relaxed)),
         }
+    }
+
+    /// 换曲目时由解码线程写入：标签里没写会退回 1.0。
+    pub(crate) fn set_replay_gain(&self, track: &TrackMeta) {
+        let factor = track.replay_gain_factor().unwrap_or(1.0);
+        self.replay_factor
+            .store(factor.to_bits(), Ordering::Relaxed);
+    }
+
+    /// 音频回调每块读一次。关掉重放增益时恒为 1.0。
+    pub fn replay_gain(&self) -> f32 {
+        if !self.replay_enabled.load(Ordering::Relaxed) {
+            return 1.0;
+        }
+        f32::from_bits(self.replay_factor.load(Ordering::Relaxed)).clamp(0.0, 8.0)
+    }
+
+    pub fn set_replay_gain_enabled(&self, enabled: bool) {
+        self.replay_enabled.store(enabled, Ordering::Relaxed);
     }
 
     pub fn set_mode(&self, mode: QueueMode) {
@@ -351,6 +376,7 @@ impl Shared {
         if let Ok(mut slot) = self.backend.lock() {
             *slot = None;
         }
+        self.set_replay_gain(&track);
         self.duration_ms.store(
             track.duration.map(|d| d.as_millis() as u64).unwrap_or(0),
             Ordering::Relaxed,
@@ -414,6 +440,7 @@ impl Shared {
         if let Ok(mut slot) = self.backend.lock() {
             *slot = None;
         }
+        self.set_replay_gain(&track);
         self.duration_ms.store(
             track.duration.map(|d| d.as_millis() as u64).unwrap_or(0),
             Ordering::Relaxed,

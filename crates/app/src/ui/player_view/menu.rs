@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use crate::shell;
 
+use super::settings::write_setting;
 use super::view::PlayerView;
 
 /// 菜单栏里能触发的事情。
@@ -32,6 +33,7 @@ pub(super) enum MenuAction {
     Unregister,
     ToggleAutoMaintain,
     ToggleTheme,
+    ToggleReplayGain,
     Quit,
     /// 列表行的右键菜单：删掉第 N 首（N 是列表里的真实下标）。
     RemoveTrack(usize),
@@ -156,6 +158,7 @@ impl PlayerView {
             MenuAction::Unregister => self.confirm_unregister(window, cx),
             MenuAction::ToggleAutoMaintain => self.toggle_auto_maintain(cx),
             MenuAction::ToggleTheme => self.toggle_theme(window, cx),
+            MenuAction::ToggleReplayGain => self.toggle_replay_gain(cx),
             MenuAction::RemoveTrack(index) => self.remove_track(index, cx),
             MenuAction::RevealTrack(index) => self.reveal_track(index, cx),
             MenuAction::AddTrackTo { from, list } => self.add_track_to_playlist(from, list, cx),
@@ -184,6 +187,16 @@ impl PlayerView {
                 ("已登记为打开方式".to_string(), IconName::Settings, false)
             }
         }
+    }
+
+    /// 重放增益开关。改变的是音频回调读的原子量，正在播的曲子立刻生效。
+    pub(super) fn toggle_replay_gain(&mut self, cx: &mut Context<Self>) {
+        self.replay_gain = !self.replay_gain;
+        if let Some(player) = &self.player {
+            player.set_replay_gain(self.replay_gain);
+        }
+        write_setting("replay-gain", if self.replay_gain { "1" } else { "0" });
+        cx.notify();
     }
 
     pub(super) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -257,6 +270,18 @@ impl PlayerView {
             .item(menu_item(&file_view, MenuAction::Quit, "退出", None, false))
         });
 
+        let play_view = view.clone();
+        let replay_gain = self.replay_gain;
+        let play_menu = top("menu-play-button", "播放").dropdown_menu(move |menu, _, _| {
+            menu.item(menu_item(
+                &play_view,
+                MenuAction::ToggleReplayGain,
+                "重放增益（ReplayGain）",
+                None,
+                replay_gain,
+            ))
+        });
+
         let theme_view = view.clone();
         let dark = self.dark;
         let view_menu = top("menu-view-button", "视图").dropdown_menu(move |menu, _, _| {
@@ -312,6 +337,7 @@ impl PlayerView {
             .gap_1()
             .items_center()
             .child(slot("menu-file", file_menu.into_any_element()))
+            .child(slot("menu-play", play_menu.into_any_element()))
             .child(slot("menu-view", view_menu.into_any_element()))
             .when(supports_shell, |this| {
                 this.child(slot("menu-settings", settings_menu.into_any_element()))

@@ -79,6 +79,8 @@ pub struct PlayerView {
     pub(super) shell_status: shell::Status,
     /// 启动时自动维护文件关联（登记过才会动手），存在 `settings.txt` 里。
     pub(super) auto_maintain: bool,
+    /// 是否按曲目自带的 ReplayGain 标签校正音量。
+    pub(super) replay_gain: bool,
     /// 播放列表保存位置；`None` 表示这次运行不持久化（单元测试）。
     pub(super) library_path: Option<PathBuf>,
     /// 正在跑的格式转换。对话框关掉后任务还在，完成后由 `tick` 报一声。
@@ -227,8 +229,14 @@ impl PlayerView {
             convert_job: None,
             shell_status: initial_shell_status(),
             auto_maintain: read_setting("auto-maintain").is_none_or(|value| value != "0"),
+            replay_gain: read_setting("replay-gain").is_none_or(|value| value != "0"),
             focus,
         };
+
+        // 设置是在构造完之后才读到的，这里把开关同步给引擎。
+        if let Some(player) = &this.player {
+            player.set_replay_gain(this.replay_gain);
+        }
 
         // 程序被挪过位置（换了构建产物目录）之后，注册表里写的还是旧路径：
         // 那样双击音频文件什么都不会发生，比没登记更难查。

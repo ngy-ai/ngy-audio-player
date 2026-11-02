@@ -160,7 +160,8 @@ where
                     scratch[got..frames * 2].fill(0.0);
                 }
 
-                let gain = shared.gain();
+                // 用户音量 × 重放增益：前者是推子，后者是曲目自带的响度校正。
+                let gain = shared.gain() * shared.replay_gain();
                 for frame in 0..frames {
                     let raw_left = scratch[frame * 2];
                     let raw_right = scratch[frame * 2 + 1];

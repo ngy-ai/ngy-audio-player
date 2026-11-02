@@ -60,6 +60,10 @@ pub struct TrackMeta {
     /// 显示用格式名（`FLAC` / `MPEG Audio` …）。
     pub format: String,
     pub cover: Option<CoverArt>,
+    /// ReplayGain 曲目增益（dB）。没有标签时为 `None`。
+    pub replay_gain_db: Option<f32>,
+    /// ReplayGain 曲目峰值（线性幅度），用来避免增益把素材推过 0 dBFS。
+    pub replay_peak: Option<f32>,
 }
 
 impl TrackMeta {
@@ -86,6 +90,8 @@ impl TrackMeta {
             bitrate_kbps: None,
             format: format::label_for(path),
             cover: None,
+            replay_gain_db: None,
+            replay_peak: None,
         }
     }
 
@@ -160,6 +166,18 @@ impl TrackMeta {
             if let Some(album) = tag.album().filter(|t| !t.trim().is_empty()) {
                 meta.album = album.trim().to_string();
             }
+            // ReplayGain：曲目级标签优先，没有就退到专辑级。两种都只影响音量，
+            // 缺了照常播。
+            use lofty::tag::ItemKey;
+            meta.replay_gain_db = tag
+                .get_string(&ItemKey::ReplayGainTrackGain)
+                .or_else(|| tag.get_string(&ItemKey::ReplayGainAlbumGain))
+                .and_then(parse_gain_db);
+            meta.replay_peak = tag
+                .get_string(&ItemKey::ReplayGainTrackPeak)
+                .or_else(|| tag.get_string(&ItemKey::ReplayGainAlbumPeak))
+                .and_then(parse_peak);
+
             if let Some(picture) = tag.pictures().first()
                 && !picture.data().is_empty()
             {
@@ -174,6 +192,20 @@ impl TrackMeta {
         }
 
         meta
+    }
+
+    /// ReplayGain 应该乘上去的线性增益。
+    ///
+    /// 给了峰值就顺手防削波：把增益压到 `1 / peak`，宁可小一点也不要把素材推爆。
+    /// 没有标签时返回 `None`，调用方按 1.0 处理。
+    pub fn replay_gain_factor(&self) -> Option<f32> {
+        let db = self.replay_gain_db?;
+        let mut factor = 10f32.powf(db / 20.0);
+        if let Some(peak) = self.replay_peak.filter(|peak| *peak > 0.0) {
+            factor = factor.min(1.0 / peak);
+        }
+        // 8 倍（约 +18 dB）以上没有实际意义，标签写错了也不该炸音箱。
+        Some(factor.clamp(0.0, 8.0))
     }
 
     /// 一行显示用：`艺人 — 标题`；没有艺人时只有标题。
@@ -226,6 +258,23 @@ fn ffprobe_duration(path: &Path) -> Option<Duration> {
     (seconds.is_finite() && seconds > 0.0).then(|| Duration::from_secs_f64(seconds))
 }
 
+/// `-6.32 dB` → -6.32。标签里也常见 `-6.32`、`-6.32dB` 这几种写法。
+fn parse_gain_db(text: &str) -> Option<f32> {
+    let number = text
+        .trim()
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic() || c.is_whitespace());
+    number
+        .parse::<f32>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
+/// `0.987` → 0.987。少数写入器会把单位也塞进来，所以只取第一段。
+fn parse_peak(text: &str) -> Option<f32> {
+    let number = text.split_whitespace().next()?;
+    number.parse::<f32>().ok().filter(|value| *value > 0.0)
+}
+
 fn file_stem(path: &Path) -> String {
     path.file_stem()
         .and_then(|stem| stem.to_str())
@@ -257,6 +306,32 @@ mod tests {
             Some(("Radiohead".into(), "Creep".into()))
         );
         assert_eq!(split_artist_title("没有分隔符"), None);
+    }
+
+    #[test]
+    fn replay_gain_tag_forms_are_all_read() {
+        assert_eq!(parse_gain_db("-6.32 dB"), Some(-6.32));
+        assert_eq!(parse_gain_db("+3.00 dB"), Some(3.0));
+        assert_eq!(parse_gain_db("-6.32dB"), Some(-6.32));
+        assert_eq!(parse_gain_db("不是数字"), None);
+        assert_eq!(parse_peak("0.987"), Some(0.987));
+        assert_eq!(parse_peak("0.987 dB"), Some(0.987));
+    }
+
+    #[test]
+    fn replay_gain_is_capped_to_avoid_clipping() {
+        let mut meta = TrackMeta::placeholder(Path::new("/music/a.flac"));
+        meta.replay_gain_db = Some(6.0);
+        let factor = meta.replay_gain_factor().unwrap();
+        assert!((factor - 1.9953).abs() < 0.001, "+6 dB 应约等于 2 倍：{factor}");
+
+        // +12 dB 本来是 4 倍，峰值 0.5 只允许 2 倍：取小的一边，别推过 0 dBFS。
+        meta.replay_gain_db = Some(12.0);
+        meta.replay_peak = Some(0.5);
+        assert_eq!(meta.replay_gain_factor(), Some(2.0));
+
+        meta.replay_gain_db = None;
+        assert_eq!(meta.replay_gain_factor(), None);
     }
 
     #[test]

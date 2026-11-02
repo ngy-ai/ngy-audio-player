@@ -166,6 +166,11 @@ impl Player {
             .store(volume.to_bits(), std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// 开关重放增益。改的是音频回调直接读的原子量，不用经过解码线程。
+    pub fn set_replay_gain(&self, enabled: bool) {
+        self.shared.set_replay_gain_enabled(enabled);
+    }
+
     pub fn stop(&self) {
         let _ = self.command_tx.send(Command::Stop);
     }
