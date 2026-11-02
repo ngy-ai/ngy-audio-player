@@ -10,12 +10,15 @@ use gpui_kit::*;
 use ngy_audio_engine::engine::same_track;
 use ngy_audio_engine::meta::TrackMeta;
 use ngy_audio_engine::{PlaybackState, Player, Snapshot};
+use ngy_daw::engine::DawEngine;
+use ngy_daw::project::Project;
 
 use crate::instance;
 use crate::shell;
 use crate::ui::spectrum::Spectrum;
 
 use super::lyrics::Lyrics;
+use super::timeline::{DEFAULT_ZOOM, ViewMode};
 use super::queue::{PlayMode, Playlist, SortKey};
 use super::seek::{SEEK_SETTLE_TIMEOUT, seek_target, snapshot_can_seek, value_value};
 use super::settings::{initial_shell_status, library_path, read_setting};
@@ -88,6 +91,16 @@ pub struct PlayerView {
     /// 正在跑的格式转换。对话框关掉后任务还在，完成后由 `tick` 报一声。
     pub(super) convert_job: Option<Arc<super::convert::Job>>,
     pub(super) focus: FocusHandle,
+
+    /// 当前展示的是播放列表还是多轨时间线。
+    pub(super) mode: ViewMode,
+    /// 时间线的输出与混音。只有进时间线视图时才创建，切回去就放掉。
+    pub(super) daw: Option<DawEngine>,
+    pub(super) project: Project,
+    pub(super) project_path: Option<PathBuf>,
+    pub(super) timeline_zoom: f32,
+    /// 时间线里的一次性提示（保存结果、加轨失败等）。
+    pub(super) daw_notice: Option<(String, Instant)>,
 }
 
 impl PlayerView {
@@ -237,6 +250,12 @@ impl PlayerView {
                 .map(|speed| speed.clamp(0.25, 4.0))
                 .unwrap_or(1.0),
             focus,
+            mode: ViewMode::Player,
+            daw: None,
+            project: Project::new("未命名工程", Project::default_rate()),
+            project_path: None,
+            timeline_zoom: DEFAULT_ZOOM,
+            daw_notice: None,
         };
 
         // 设置是在构造完之后才读到的，这里把开关同步给引擎。
@@ -310,6 +329,13 @@ impl PlayerView {
                 }
                 self.open_external(paths, window, cx);
             }
+        }
+
+        // 时间线不需要播放器那套快照：位置直接从 `DawEngine` 读，
+        // 这里只要定期把界面推一帧，让播放头跟着走。
+        if self.mode == ViewMode::Timeline {
+            cx.notify();
+            return;
         }
 
         let Some(player) = &self.player else {

@@ -1,0 +1,347 @@
+//! 按块混音：每轨一个流，每流按时间线命中片段才产出样本。
+//!
+//! 这一层不碰线程和设备，输入是「当前块从哪里开始」，输出是一块填好的
+//! 2 声道交错样本。单独拆出来是为了能脱离音频设备做单元测试。
+
+use std::time::Duration;
+
+use ngy_audio_engine::decode::{self, Decoder};
+use ngy_audio_engine::resample::StreamResampler;
+
+use crate::project::{Clip, Project, Track};
+use crate::time::{Frames, frames_to_seconds};
+
+pub(super) struct Mixer {
+    tracks: Vec<TrackStream>,
+    /// 下一块要从工程的哪一帧开始。
+    position: Frames,
+}
+
+impl Mixer {
+    /// 从 `from` 帧开始混。游标会直接对齐到该位置，不做「从头读再丢掉」。
+    pub(super) fn new(project: &Project, from: Frames) -> Self {
+        let any_solo = project.any_solo();
+        Self {
+            tracks: project
+                .tracks
+                .iter()
+                .map(|track| TrackStream::new(track, any_solo, project.sample_rate, from))
+                .collect(),
+            position: from,
+        }
+    }
+
+    pub(super) fn position(&self) -> Frames {
+        self.position
+    }
+
+    /// 混一块到 `out`（会被清空并填成 `frames * 2` 个样本）。
+    pub(super) fn mix(&mut self, out: &mut Vec<f32>, frames: usize) -> anyhow::Result<()> {
+        out.clear();
+        out.resize(frames * 2, 0.0);
+
+        let block_start = self.position;
+        for track in &mut self.tracks {
+            track.mix_into(out, block_start, frames)?;
+        }
+
+        // 多轨叠加很容易越过 0 dBFS。这里做软限幅而不是硬削顶：
+        // 硬削顶会往素材里塞进大量奇次谐波，听感是刺耳的「炸」。
+        for sample in out.iter_mut() {
+            *sample = soft_limit(*sample);
+        }
+
+        self.position = block_start.saturating_add(frames as u64);
+        Ok(())
+    }
+}
+
+struct TrackStream {
+    clips: Vec<ClipStream>,
+    /// 已经乘上轨道增益与声像平衡的左右系数。
+    left_gain: f32,
+    right_gain: f32,
+}
+
+impl TrackStream {
+    fn new(track: &Track, any_solo: bool, project_rate: u32, from: Frames) -> Self {
+        let gain = track.gain_factor(any_solo);
+        let (left, right) = track.balance();
+        Self {
+            clips: track
+                .clips
+                .iter()
+                .filter(|clip| clip.length > 0)
+                .map(|clip| ClipStream::new(clip, project_rate, from))
+                .collect(),
+            left_gain: gain * left,
+            right_gain: gain * right,
+        }
+    }
+
+    fn mix_into(
+        &mut self,
+        out: &mut [f32],
+        block_start: Frames,
+        block_frames: usize,
+    ) -> anyhow::Result<()> {
+        // 整轨静音时连解码都省了：独奏别的轨时这里最省。
+        if self.left_gain == 0.0 && self.right_gain == 0.0 {
+            return Ok(());
+        }
+        for clip in &mut self.clips {
+            clip.mix_into(out, block_start, block_frames, self.left_gain, self.right_gain)?;
+        }
+        Ok(())
+    }
+}
+
+struct ClipStream {
+    clip: Clip,
+    project_rate: u32,
+    /// 片段内已经混出的帧数。
+    cursor: Frames,
+    /// 片段自己的线性增益，避免每帧算一次 `powf`。
+    clip_gain: f32,
+    decoder: Option<Box<dyn Decoder>>,
+    resampler: Option<StreamResampler>,
+    /// 重采样之后、还没被混音取走的交错样本。
+    ready: Vec<f32>,
+    eof: bool,
+}
+
+impl ClipStream {
+    fn new(clip: &Clip, project_rate: u32, from: Frames) -> Self {
+        // 从 `from` 开始播时，片段内游标要跟着跳到对应位置，
+        // 否则 seek 之后会先把片段开头再放一遍。
+        let cursor = from.saturating_sub(clip.start).min(clip.length);
+        Self {
+            clip: clip.clone(),
+            project_rate: project_rate.max(1),
+            cursor,
+            clip_gain: clip.gain_factor(),
+            decoder: None,
+            resampler: None,
+            ready: Vec::new(),
+            eof: false,
+        }
+    }
+
+    fn mix_into(
+        &mut self,
+        out: &mut [f32],
+        block_start: Frames,
+        block_frames: usize,
+        left_gain: f32,
+        right_gain: f32,
+    ) -> anyhow::Result<()> {
+        if self.cursor >= self.clip.length {
+            return Ok(());
+        }
+
+        // 本块与片段区间 [start, end) 的交集。
+        let block_end = block_start.saturating_add(block_frames as u64);
+        let from = block_start.max(self.clip.start);
+        let to = block_end.min(self.clip.end());
+        if from >= to {
+            return Ok(());
+        }
+
+        let offset_in_block = (from - block_start) as usize;
+        let frames = (to - from) as usize;
+        self.ensure_ready(frames)?;
+
+        let available = (self.ready.len() / 2).min(frames);
+        let base = offset_in_block * 2;
+        for index in 0..available {
+            let position = self.cursor + index as u64;
+            let fade = self.clip.fade_factor(position);
+            let gain = self.clip_gain * fade;
+            out[base + index * 2] += self.ready[index * 2] * gain * left_gain;
+            out[base + index * 2 + 1] += self.ready[index * 2 + 1] * gain * right_gain;
+        }
+        self.ready.drain(..available * 2);
+        self.cursor += available as u64;
+        Ok(())
+    }
+
+    /// 保证 `ready` 里至少有 `frames` 帧。解不出来就保持现状，
+    /// 由调用方按「有多少混多少」处理——宁可缺一块，也不要为了一轨卡住整条输出。
+    fn ensure_ready(&mut self, frames: usize) -> anyhow::Result<()> {
+        while self.ready.len() / 2 < frames && !self.eof {
+            self.pump()?;
+        }
+        Ok(())
+    }
+
+    fn pump(&mut self) -> anyhow::Result<()> {
+        if self.decoder.is_none() {
+            self.open()?;
+        }
+        let Some(decoder) = self.decoder.as_mut() else {
+            self.eof = true;
+            return Ok(());
+        };
+
+        let Some(chunk) = decoder.next_chunk()? else {
+            self.eof = true;
+            // 重采样器里还压着 FFT 延迟内的尾巴，必须挤出来，否则片段尾音会断。
+            if let Some(resampler) = self.resampler.as_mut() {
+                let mut tail = Vec::new();
+                resampler.finish(&mut tail);
+                self.ready.extend_from_slice(&tail);
+            }
+            return Ok(());
+        };
+
+        match self.resampler.as_mut() {
+            Some(resampler) => resampler.process(&chunk, &mut self.ready),
+            None => self.ready.extend_from_slice(&chunk),
+        }
+        Ok(())
+    }
+
+    fn open(&mut self) -> anyhow::Result<()> {
+        let mut decoder = decode::open(&self.clip.source, self.project_rate)?;
+        let spec = decoder.spec();
+        // `offset` 是工程帧，seek 要的是秒，这里换一次。
+        let seek_frames = self.clip.offset.saturating_add(self.cursor);
+        if seek_frames > 0 {
+            decoder.seek(Duration::from_secs_f64(frames_to_seconds(
+                seek_frames,
+                self.project_rate,
+            )))?;
+        }
+        if spec.rate != self.project_rate {
+            self.resampler = Some(StreamResampler::new(
+                spec.rate,
+                self.project_rate,
+                2,
+            )?);
+        }
+        self.decoder = Some(decoder);
+        Ok(())
+    }
+}
+
+/// 软限幅：0.9 以下原样，以上平滑压到 1.0。
+///
+/// 和 `decode::to_stereo` 里的下混限幅是同一套思路，但那边是私有实现，
+/// 这里不为了复用十行代码去动播放路径。
+fn soft_limit(sample: f32) -> f32 {
+    const KNEE: f32 = 0.9;
+    let magnitude = sample.abs();
+    if magnitude <= KNEE {
+        return sample;
+    }
+    let over = (magnitude - KNEE) / (1.0 - KNEE);
+    sample.signum() * (KNEE + (1.0 - KNEE) * over.tanh())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::BLOCK_FRAMES;
+    use crate::project::Clip;
+    use std::path::Path;
+
+    const RATE: u32 = 48_000;
+
+    fn sample(name: &str) -> Option<std::path::PathBuf> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata")
+            .join(name);
+        path.is_file().then_some(path)
+    }
+
+    #[test]
+    fn empty_project_mixes_silence() {
+        let project = Project::new("空", RATE);
+        let mut mixer = Mixer::new(&project, 0);
+        let mut out = Vec::new();
+        mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+        assert_eq!(out.len(), BLOCK_FRAMES * 2);
+        assert!(out.iter().all(|sample| *sample == 0.0));
+        assert_eq!(mixer.position(), BLOCK_FRAMES as u64);
+    }
+
+    #[test]
+    fn clip_before_its_start_stays_silent() {
+        let Some(source) = sample("tone.wav") else {
+            eprintln!("跳过：缺少 testdata/tone.wav");
+            return;
+        };
+        let mut project = Project::new("测试", RATE);
+        let track = project.add_track("轨 1");
+        let mut clip = Clip::new(source, RATE as u64, RATE as u64);
+        clip.fade_in = 0;
+        project.add_clip(track, clip);
+
+        let mut mixer = Mixer::new(&project, 0);
+        let mut out = Vec::new();
+        mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+        assert!(
+            out.iter().all(|sample| *sample == 0.0),
+            "片段起点之前不该有声音"
+        );
+    }
+
+    #[test]
+    fn clip_produces_sound_at_its_start() {
+        let Some(source) = sample("tone.wav") else {
+            eprintln!("跳过：缺少 testdata/tone.wav");
+            return;
+        };
+        let mut project = Project::new("测试", RATE);
+        let track = project.add_track("轨 1");
+        project.add_clip(track, Clip::new(source, 0, RATE as u64));
+
+        let mut mixer = Mixer::new(&project, 0);
+        let mut out = Vec::new();
+        mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+        let peak = out.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert!(peak > 0.01, "片段起点处应该有声，实际峰值 {peak}");
+    }
+
+    #[test]
+    fn seek_into_the_middle_skips_the_clip_head() {
+        let Some(source) = sample("tone.wav") else {
+            eprintln!("跳过：缺少 testdata/tone.wav");
+            return;
+        };
+        let mut project = Project::new("测试", RATE);
+        let track = project.add_track("轨 1");
+        project.add_clip(track, Clip::new(source, 0, RATE as u64));
+
+        let mut mixer = Mixer::new(&project, RATE as u64 / 2);
+        let mut out = Vec::new();
+        mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+        let peak = out.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert!(peak > 0.01, "片段中段应该有声，实际峰值 {peak}");
+    }
+
+    #[test]
+    fn muted_track_contributes_nothing() {
+        let Some(source) = sample("tone.wav") else {
+            eprintln!("跳过：缺少 testdata/tone.wav");
+            return;
+        };
+        let mut project = Project::new("测试", RATE);
+        let track = project.add_track("轨 1");
+        project.add_clip(track, Clip::new(source, 0, RATE as u64));
+        project.track_mut(track).unwrap().mute = true;
+
+        let mut mixer = Mixer::new(&project, 0);
+        let mut out = Vec::new();
+        mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+        assert!(out.iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn soft_limit_keeps_loud_signals_in_range() {
+        assert!((soft_limit(0.5) - 0.5).abs() < 1e-6);
+        assert!(soft_limit(4.0) <= 1.0);
+        assert!(soft_limit(-4.0) >= -1.0);
+        assert!(soft_limit(0.95) > 0.9);
+    }
+}

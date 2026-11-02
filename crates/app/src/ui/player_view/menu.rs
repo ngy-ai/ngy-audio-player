@@ -14,6 +14,7 @@ use gpui_kit::*;
 use crate::shell;
 
 use super::settings::write_setting;
+use super::timeline::ViewMode;
 use super::view::PlayerView;
 
 /// 菜单栏里能触发的事情。
@@ -24,6 +25,12 @@ use super::view::PlayerView;
 pub(super) enum MenuAction {
     OpenFiles,
     OpenFolder,
+    /// 新建一份空的工程（会丢掉当前工程里未保存的改动）。
+    NewProject,
+    OpenProject,
+    SaveProject,
+    /// 在「播放列表」和「多轨时间线」之间切换。
+    ToggleTimeline,
     /// 给当前曲目挑一份 `.lrc`。
     LoadLyrics,
     /// 打开格式转换对话框。
@@ -168,6 +175,17 @@ impl PlayerView {
         match action {
             MenuAction::OpenFiles => self.open_files(window, cx),
             MenuAction::OpenFolder => self.open_folder(window, cx),
+            MenuAction::NewProject => self.new_project(cx),
+            MenuAction::OpenProject => self.open_project_dialog(window, cx),
+            MenuAction::SaveProject => self.save_project_dialog(window, cx),
+            MenuAction::ToggleTimeline => {
+                let next = if self.mode == ViewMode::Timeline {
+                    ViewMode::Player
+                } else {
+                    ViewMode::Timeline
+                };
+                self.set_view_mode(next, cx);
+            }
             MenuAction::LoadLyrics => self.pick_lyrics(window, cx),
             MenuAction::ConvertFormats => self.open_convert_dialog(window, cx),
             MenuAction::DefaultPlayer => self.open_default_dialog(window, cx),
@@ -269,6 +287,28 @@ impl PlayerView {
         let file_menu = top("menu-file-button", "文件").dropdown_menu(move |menu, _, _| {
             menu.item(menu_item(
                 &file_view,
+                MenuAction::NewProject,
+                "新建工程…",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::OpenProject,
+                "打开工程…",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::SaveProject,
+                "保存工程…",
+                None,
+                false,
+            ))
+            .separator()
+            .item(menu_item(
+                &file_view,
                 MenuAction::OpenFiles,
                 "打开文件…",
                 Some(IconName::FilePlus),
@@ -343,8 +383,17 @@ impl PlayerView {
 
         let theme_view = view.clone();
         let dark = self.dark;
+        let timeline = self.mode == ViewMode::Timeline;
         let view_menu = top("menu-view-button", "视图").dropdown_menu(move |menu, _, _| {
             menu.item(menu_item(
+                &theme_view,
+                MenuAction::ToggleTimeline,
+                "多轨时间线",
+                None,
+                timeline,
+            ))
+            .separator()
+            .item(menu_item(
                 &theme_view,
                 MenuAction::ToggleTheme,
                 "深色模式",

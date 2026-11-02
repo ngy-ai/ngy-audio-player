@@ -21,6 +21,9 @@ anyhow = "1"
 # 播放引擎（独立 crate，见 ../audio）。
 ngy-audio-engine = { path = "../audio" }
 
+# 多轨工程内核（独立 crate，见 ../daw）。时间线视图只在切过去时才打开输出。
+ngy-daw = { path = "../daw" }
+
 # 内嵌封面解码：jpeg/png/webp 足够覆盖常见专辑图。
 image = { version = "0.25", default-features = false, features = [
     "jpeg",

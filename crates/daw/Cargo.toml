@@ -1,0 +1,22 @@
+[package]
+name = "ngy-daw"
+version = "0.1.0"
+edition = "2024"
+description = "多轨工程内核：时间线模型、片段混音与传输控制"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+
+# 工程文件用 JSON：先要能人肉看懂、能 diff，等格式稳定再考虑二进制。
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# 解码、重采样、cpal 输出都复用播放内核，不重复实现。
+ngy-audio-engine = { path = "../audio" }
+
+# 混音线程与输出回调之间的无锁队列；类型要和 audio 的 `OutputProducer` 对上。
+ringbuf = "0.4"
+
+# `output::open` 返回 cpal 的 stream，需要在字段里持有它。
+cpal = "0.18"

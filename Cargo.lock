@@ -4513,9 +4513,22 @@ dependencies = [
  "image",
  "md-5",
  "ngy-audio-engine",
+ "ngy-daw",
  "rfd",
  "rustfft",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "ngy-daw"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cpal",
+ "ngy-audio-engine",
+ "ringbuf",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

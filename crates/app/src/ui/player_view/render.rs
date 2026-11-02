@@ -14,6 +14,7 @@ mod track_list;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
+use super::timeline::ViewMode;
 use super::view::PlayerView;
 
 /// 左侧列表宽度。
@@ -33,7 +34,14 @@ impl Render for PlayerView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
-                    "space" => this.toggle(window, cx),
+                    // 两套视图各有自己的传输控制，空格键跟着当前视图走。
+                    "space" => {
+                        if this.mode == ViewMode::Timeline {
+                            this.daw_toggle(cx);
+                        } else {
+                            this.toggle(window, cx);
+                        }
+                    }
                     "left" => this.seek_by(-5.0, cx),
                     "right" => this.seek_by(5.0, cx),
                     "up" => {
@@ -73,8 +81,12 @@ impl Render for PlayerView {
 }
 
 impl PlayerView {
-    /// 主体：左边列表，右边正在播放。
+    /// 主体：播放器是「左边列表 + 右边正在播放」，时间线是整块多轨画布。
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.mode == ViewMode::Timeline {
+            return self.render_timeline(cx);
+        }
+
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;

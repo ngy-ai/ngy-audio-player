@@ -60,7 +60,12 @@ fn each_menu_opens_its_own_items_under_its_trigger(cx: &mut TestAppContext) {
             (menu.origin.x - trigger.origin.x).abs() < px(1.0),
             "「视图」应当弹出自己的菜单，而不是复用「文件」的弹层"
         );
-        assert!(menu.size.height < px(60.0), "「视图」菜单只有一项");
+        // 「多轨时间线」+ 分隔线 + 「深色模式」：高度比单项高，但不该长成「文件」那样。
+        assert!(
+            menu.size.height > px(60.0) && menu.size.height < px(160.0),
+            "「视图」菜单应当只有少数几项，实际高度 {:?}",
+            menu.size.height
+        );
     })
     .unwrap();
 }

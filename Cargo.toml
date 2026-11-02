@@ -1,6 +1,6 @@
 # 工作区根只放清单，源码都在 crates 下：app 是界面层，audio 是音频内核。
 [workspace]
-members = ["crates/app", "crates/audio"]
+members = ["crates/app", "crates/audio", "crates/daw"]
 resolver = "3"
 
 # 编译配置必须留在工作区根清单里，成员 crate 里写无效。

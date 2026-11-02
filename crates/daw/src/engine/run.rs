@@ -1,0 +1,161 @@
+//! 混音线程主循环：收命令、混一块、转成设备采样率、塞进环形缓冲。
+//!
+//! 和播放器的 `decode_loop` 结构一样，区别只在「一块」是由 [`Mixer`] 从多条轨
+//! 叠加出来的，而不是从一个解码器顺序读出来的。
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use ringbuf::traits::{Observer as _, Producer as _};
+
+use ngy_audio_engine::output::OutputProducer;
+use ngy_audio_engine::resample::StreamResampler;
+use ngy_audio_engine::state::Shared;
+
+use crate::project::Project;
+use crate::time::{Frames, frames_to_seconds, seconds_to_frames};
+
+use super::mixer::Mixer;
+use super::{BLOCK_FRAMES, Command};
+
+pub(super) fn mix_loop(
+    shared: Arc<Shared>,
+    commands: Receiver<Command>,
+    mut producer: OutputProducer,
+    project_rate: u32,
+    device_rate: u32,
+) {
+    let mut project: Option<Project> = None;
+    let mut mixer: Option<Mixer> = None;
+    let mut position: Frames = 0;
+
+    // 总线级别的重采样：工程率与设备率不同才需要。
+    let mut resampler = if device_rate == project_rate {
+        None
+    } else {
+        match StreamResampler::new(project_rate, device_rate, 2) {
+            Ok(resampler) => Some(resampler),
+            Err(error) => {
+                store_error(&shared, &error);
+                return;
+            }
+        }
+    };
+
+    let mut pending: Vec<f32> = Vec::new();
+    let mut mixed: Vec<f32> = Vec::new();
+
+    loop {
+        // —— 1. 取命令 ——
+        match commands.try_recv() {
+            Ok(command) => {
+                match command {
+                    Command::SetProject(next) => {
+                        // 工程变短时把播放头夹回范围内，否则会停在时间线之外。
+                        position = position.min(next.length());
+                        mixer = Some(Mixer::new(&next, position));
+                        project = Some(next);
+                    }
+                    Command::Play => {
+                        if let Some(project) = &project {
+                            if position >= project.length() {
+                                position = 0;
+                                mixer = Some(Mixer::new(project, 0));
+                            } else if mixer.is_none() {
+                                mixer = Some(Mixer::new(project, position));
+                            }
+                            // 先把播放头与回调计数对齐，再放行，否则会先听到
+                            // 缓冲区里上一次的尾巴。
+                            shared.seek_to(frames_to_seconds(position, project_rate));
+                            flush_and_wait(&shared);
+                            shared.ended.store(false, Ordering::Relaxed);
+                            shared.active.store(true, Ordering::Relaxed);
+                            shared.paused.store(false, Ordering::Relaxed);
+                        }
+                    }
+                    Command::Pause => {
+                        // 暂停位置取「已经听到」的位置：解码侧早就跑在前面了。
+                        position = seconds_to_frames(shared.position_seconds(), project_rate);
+                        shared.paused.store(true, Ordering::Relaxed);
+                        flush_and_wait(&shared);
+                        // 解码游标已经超前，只能重建。之后可以改成回退而不是重开文件。
+                        if let Some(project) = &project {
+                            mixer = Some(Mixer::new(project, position));
+                        }
+                    }
+                    Command::Seek(frames) => {
+                        position = frames;
+                        shared.seek_to(frames_to_seconds(position, project_rate));
+                        flush_and_wait(&shared);
+                        if let Some(project) = &project {
+                            mixer = Some(Mixer::new(project, position));
+                        }
+                    }
+                }
+                continue;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => return,
+        }
+
+        // —— 2. 没工程 / 暂停时不生产 ——
+        if project.is_none() || shared.paused.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+
+        // —— 3. 缓冲够大就不再混 ——
+        if producer.vacant_len() < BLOCK_FRAMES * 2 {
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+
+        // —— 4. 混一块 ——
+        let Some(mixer) = mixer.as_mut() else {
+            continue;
+        };
+        if let Err(error) = mixer.mix(&mut mixed, BLOCK_FRAMES) {
+            store_error(&shared, &error);
+            shared.paused.store(true, Ordering::Relaxed);
+            continue;
+        }
+        position = mixer.position();
+
+        // —— 5. 工程率 → 设备率 ——
+        if let Some(resampler) = resampler.as_mut() {
+            resampler.process(&mixed, &mut pending);
+        } else {
+            pending.extend_from_slice(&mixed);
+        }
+        let written = producer.push_slice(&pending);
+        pending.drain(..written);
+
+        // —— 6. 到末尾就停住，等 UI 决定是重播还是不动 ——
+        if let Some(project) = &project
+            && position >= project.length()
+            && pending.is_empty()
+        {
+            shared.paused.store(true, Ordering::Relaxed);
+            shared.ended.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// 请求音频回调清空环形缓冲，并等它真的清完。
+///
+/// 和播放内核同一套机制：读指针只有回调能移动，解码侧只能「请求 + 等确认」。
+fn flush_and_wait(shared: &Shared) {
+    shared.flush.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_millis(150);
+    while shared.flush.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn store_error(shared: &Shared, error: &anyhow::Error) {
+    if let Ok(mut slot) = shared.failed.lock() {
+        *slot = Some(format!("{error:#}"));
+    }
+}

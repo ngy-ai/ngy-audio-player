@@ -24,6 +24,7 @@ mod queue;
 mod render;
 mod seek;
 mod settings;
+mod timeline;
 mod tracks;
 mod view;
 
