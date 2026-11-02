@@ -181,6 +181,13 @@ impl Project {
             .find(|clip| clip.id == clip_id)
     }
 
+    pub fn clip_mut(&mut self, clip_id: u64) -> Option<&mut Clip> {
+        self.tracks
+            .iter_mut()
+            .flat_map(|track| track.clips.iter_mut())
+            .find(|clip| clip.id == clip_id)
+    }
+
     pub fn track_mut(&mut self, track_id: u64) -> Option<&mut Track> {
         self.tracks.iter_mut().find(|track| track.id == track_id)
     }
@@ -262,11 +269,7 @@ impl Track {
 
     /// 轨道上所有片段的结束位置，给界面画长度用。
     pub fn end(&self) -> Frames {
-        self.clips
-            .iter()
-            .map(Clip::end)
-            .max()
-            .unwrap_or_default()
+        self.clips.iter().map(Clip::end).max().unwrap_or_default()
     }
 }
 
@@ -382,8 +385,12 @@ mod tests {
         let mut project = project();
         let first = project.add_track("轨 1");
         let second = project.add_track("轨 2");
-        let clip_a = project.add_clip(first, Clip::new("a.wav".into(), 0, 1)).unwrap();
-        let clip_b = project.add_clip(second, Clip::new("b.wav".into(), 0, 1)).unwrap();
+        let clip_a = project
+            .add_clip(first, Clip::new("a.wav".into(), 0, 1))
+            .unwrap();
+        let clip_b = project
+            .add_clip(second, Clip::new("b.wav".into(), 0, 1))
+            .unwrap();
         let mut ids = vec![first, second, clip_a, clip_b];
         ids.sort_unstable();
         ids.dedup();
@@ -563,7 +570,13 @@ mod tests {
         let right = project.split_clip(clip_id, 400).unwrap();
 
         assert!(project.move_clip(right, 800));
-        let ids: Vec<u64> = project.track(track).unwrap().clips.iter().map(|c| c.id).collect();
+        let ids: Vec<u64> = project
+            .track(track)
+            .unwrap()
+            .clips
+            .iter()
+            .map(|c| c.id)
+            .collect();
         assert_eq!(ids.len(), 2);
         assert_ne!(ids[0], ids[1]);
     }

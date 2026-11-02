@@ -13,9 +13,9 @@ use gpui_kit::*;
 use ngy_audio_engine::meta::TrackMeta;
 use ngy_daw::engine::DawEngine;
 use ngy_daw::project::{Clip, MAX_GAIN_DB, MIN_GAIN_DB, Project};
-use ngy_daw::time::seconds_to_frames;
+use ngy_daw::time::{frames_to_seconds, seconds_to_frames};
 
-use super::timeline::ViewMode;
+use super::timeline::{FadeEdge, ViewMode};
 use super::view::PlayerView;
 
 /// 缩放范围。太密看不清刻度，太疏一屏只有一秒。
@@ -144,10 +144,7 @@ impl PlayerView {
                 self.daw_notice = None;
             }
             Err(error) => {
-                self.daw_notice = Some((
-                    format!("打开音频输出失败：{error:#}"),
-                    Instant::now(),
-                ));
+                self.daw_notice = Some((format!("打开音频输出失败：{error:#}"), Instant::now()));
             }
         }
         cx.notify();
@@ -209,8 +206,7 @@ impl PlayerView {
             .map(|engine| engine.position_seconds())
             .unwrap_or(0.0);
         let x = (seconds as f32 * self.timeline_zoom - 120.0).max(0.0);
-        self.timeline_scroll
-            .set_offset(point(px(x), px(0.0)));
+        self.timeline_scroll.set_offset(point(px(x), px(0.0)));
         cx.notify();
     }
 
@@ -344,6 +340,67 @@ impl PlayerView {
         }
     }
 
+    /// 把淡入 / 淡出把手拖到轨道行的 `x` 像素处。
+    ///
+    /// 淡入量 = 鼠标到片段左边的距离，淡出量 = 鼠标到右边的距离，都夹在片段长度内。
+    pub(super) fn drop_fade(
+        &mut self,
+        clip_id: u64,
+        edge: FadeEdge,
+        x: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let rate = self.project.sample_rate;
+        let zoom = self.timeline_zoom;
+        let Some(clip) = self.project.clip(clip_id) else {
+            return;
+        };
+        let start_px = frames_to_seconds(clip.start, rate) as f32 * zoom;
+        let end_px = frames_to_seconds(clip.end(), rate) as f32 * zoom;
+        let length = clip.length;
+
+        let span = (end_px - start_px).max(1.0);
+        let frames = match edge {
+            FadeEdge::In => {
+                let px = (x - start_px).clamp(0.0, span);
+                seconds_to_frames((px / zoom) as f64, rate)
+            }
+            FadeEdge::Out => {
+                let px = (end_px - x).clamp(0.0, span);
+                seconds_to_frames((px / zoom) as f64, rate)
+            }
+        }
+        .min(length);
+
+        // 拖回原位不该产生一步空撤销，也不该白刷一遍混音参数。
+        let current = match edge {
+            FadeEdge::In => clip.fade_in,
+            FadeEdge::Out => clip.fade_out,
+        };
+        if frames == current {
+            return;
+        }
+
+        self.push_undo();
+        if let Some(clip) = self.project.clip_mut(clip_id) {
+            match edge {
+                FadeEdge::In => clip.fade_in = frames,
+                FadeEdge::Out => clip.fade_out = frames,
+            }
+        }
+        // 只改淡化长度，混音器会走「结构没变」的快路径，不重建解码器。
+        self.sync_project();
+        self.daw_notice = Some((
+            format!(
+                "{}：{:.2} 秒",
+                edge.label(),
+                frames_to_seconds(frames, rate)
+            ),
+            Instant::now(),
+        ));
+        cx.notify();
+    }
+
     pub(super) fn remove_timeline_clip(&mut self, clip_id: u64, cx: &mut Context<Self>) {
         if self.project.clip(clip_id).is_none() {
             return;
@@ -359,9 +416,7 @@ impl PlayerView {
         let position = self
             .daw
             .as_ref()
-            .map(|engine| {
-                seconds_to_frames(engine.position_seconds(), self.project.sample_rate)
-            })
+            .map(|engine| seconds_to_frames(engine.position_seconds(), self.project.sample_rate))
             .unwrap_or(0);
 
         let inside = self
@@ -489,8 +544,7 @@ impl PlayerView {
 
         self.push_undo();
         let track_id = self.project.add_track(name);
-        self.project
-            .add_clip(track_id, Clip::new(path, 0, length));
+        self.project.add_clip(track_id, Clip::new(path, 0, length));
         self.sync_project();
         // 新轨道要有自己的推子，否则轨道头上会缺一截。
         self.sync_track_sliders(window, cx);
@@ -532,8 +586,7 @@ impl PlayerView {
                             Some((format!("已保存：{}", path.display()), Instant::now()));
                     }
                     Err(error) => {
-                        this.daw_notice =
-                            Some((format!("保存失败：{error:#}"), Instant::now()));
+                        this.daw_notice = Some((format!("保存失败：{error:#}"), Instant::now()));
                     }
                 }
                 cx.notify();
@@ -586,8 +639,7 @@ impl PlayerView {
                         this.daw_notice = Some(("工程已打开".into(), Instant::now()));
                     }
                     Err(error) => {
-                        this.daw_notice =
-                            Some((format!("打开失败：{error:#}"), Instant::now()));
+                        this.daw_notice = Some((format!("打开失败：{error:#}"), Instant::now()));
                     }
                 }
                 cx.notify();

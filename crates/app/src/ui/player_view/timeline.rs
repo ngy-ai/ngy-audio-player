@@ -54,6 +54,43 @@ impl Render for ClipDrag {
     }
 }
 
+/// 片段的两端：淡入从起点往右，淡出从终点往左。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FadeEdge {
+    In,
+    Out,
+}
+
+impl FadeEdge {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::In => "淡入",
+            Self::Out => "淡出",
+        }
+    }
+}
+
+/// 拖动淡入 / 淡出把手时带的数据。
+#[derive(Clone)]
+pub(super) struct FadeDrag {
+    pub(super) clip_id: u64,
+    pub(super) edge: FadeEdge,
+}
+
+impl Render for FadeDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .child(self.edge.label())
+    }
+}
+
 /// 时间线每秒占多少像素。
 pub(super) const DEFAULT_ZOOM: f32 = 24.0;
 /// 左侧轨道头宽度。要放下两个推子和数值，比只有名字时宽一些。
@@ -118,10 +155,7 @@ impl PlayerView {
         let muted_foreground = theme.muted_foreground;
         let border = theme.border;
 
-        let playing = self
-            .daw
-            .as_ref()
-            .is_some_and(|engine| engine.is_playing());
+        let playing = self.daw.as_ref().is_some_and(|engine| engine.is_playing());
         let rate = self.project.sample_rate;
         let length = frames_to_seconds(self.project.length(), rate);
 
@@ -154,25 +188,23 @@ impl PlayerView {
                 Button::new("daw-add-track")
                     .ghost()
                     .label("添加轨道…")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.add_track_dialog(window, cx)
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.add_track_dialog(window, cx))),
             )
             .child(
                 Button::new("daw-open-project")
                     .ghost()
                     .label("打开…")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_project_dialog(window, cx)
-                    })),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_project_dialog(window, cx)),
+                    ),
             )
             .child(
                 Button::new("daw-save-project")
                     .ghost()
                     .label("保存…")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.save_project_dialog(window, cx)
-                    })),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.save_project_dialog(window, cx)),
+                    ),
             )
             .child(
                 Button::new("daw-pan-left")
@@ -203,17 +235,12 @@ impl PlayerView {
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_timeline(1.4, cx))),
             )
             .child(div().flex_1())
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(muted_foreground)
-                    .child(format!(
-                        "{} · {} 轨 · {:.1}s",
-                        self.project.name,
-                        self.project.tracks.len(),
-                        length
-                    )),
-            )
+            .child(div().text_sm().text_color(muted_foreground).child(format!(
+                "{} · {} 轨 · {:.1}s",
+                self.project.name,
+                self.project.tracks.len(),
+                length
+            )))
             .into_any_element()
     }
 
@@ -258,9 +285,9 @@ impl PlayerView {
                     .small()
                     .compact()
                     .label("M")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_track_mute(track_id, cx)
-                    }));
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_track_mute(track_id, cx)),
+                    );
                 if mute_active {
                     button.primary()
                 } else {
@@ -272,9 +299,9 @@ impl PlayerView {
                     .small()
                     .compact()
                     .label("S")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_track_solo(track_id, cx)
-                    }));
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_track_solo(track_id, cx)),
+                    );
                 if solo_active {
                     button.primary()
                 } else {
@@ -470,6 +497,7 @@ impl PlayerView {
         let border = theme.border;
         let primary = theme.primary;
         let foreground = theme.foreground;
+        let background = theme.background;
 
         // 落点横坐标：`on_drag_move` 每动一下写一次，`on_drop` 里读。
         // 两个回调拿不到同一个 `Context`，所以用 `Rc<Cell>` 在旁边传。
@@ -490,20 +518,35 @@ impl PlayerView {
                     drop_x.set(x);
                 }
             })
+            .on_drag_move::<FadeDrag>({
+                let drop_x = drop_x.clone();
+                move |event, _, _| {
+                    let x: f32 = (event.event.position.x - event.bounds.origin.x).into();
+                    drop_x.set(x);
+                }
+            })
             .on_drop({
                 let drop_x = drop_x.clone();
                 cx.listener(move |this, drag: &ClipDrag, _, cx| {
                     this.drop_clip(drag.clip_id, track_id, drop_x.get(), drag.grab.get(), cx);
+                })
+            })
+            .on_drop({
+                let drop_x = drop_x.clone();
+                cx.listener(move |this, drag: &FadeDrag, _, cx| {
+                    this.drop_fade(drag.clip_id, drag.edge, drop_x.get(), cx);
                 })
             });
 
         for clip in &track.clips {
             let start = frames_to_seconds(clip.start, rate) as f32 * zoom;
             let width = (frames_to_seconds(clip.length, rate) as f32 * zoom).max(2.0);
+            let fade_in_px = (frames_to_seconds(clip.fade_in, rate) as f32 * zoom).min(width);
+            let fade_out_px = (frames_to_seconds(clip.fade_out, rate) as f32 * zoom).min(width);
             let clip_id = clip.id;
             let title = clip_label(clip);
 
-            let element = div()
+            let mut element = div()
                 .id(format!("daw-clip:{clip_id}"))
                 .absolute()
                 .left(px(start))
@@ -514,7 +557,6 @@ impl PlayerView {
                 .bg(primary.opacity(0.28))
                 .border_1()
                 .border_color(primary.opacity(0.55))
-                .px_2()
                 .overflow_hidden()
                 .cursor_pointer()
                 .on_drag(
@@ -547,8 +589,84 @@ impl PlayerView {
                             false,
                         ))
                     }
-                })
-                .child(div().text_xs().text_color(foreground).child(title));
+                });
+
+            // 用主背景色盖住两端：左边不透明 → 右边透明，看起来就是一条斜边。
+            if fade_in_px > 0.5 {
+                element = element.child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .w(px(fade_in_px))
+                        .h_full()
+                        .bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(background, 1.0),
+                            linear_color_stop(background, 0.0),
+                        )),
+                );
+            }
+            if fade_out_px > 0.5 {
+                element = element.child(
+                    div()
+                        .absolute()
+                        .right(px(0.0))
+                        .top(px(0.0))
+                        .w(px(fade_out_px))
+                        .h_full()
+                        .bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(background, 0.0),
+                            linear_color_stop(background, 1.0),
+                        )),
+                );
+            }
+
+            // 把手落在淡入结束点 / 淡出开始点，9px 宽，够点得中。
+            let in_left = (fade_in_px - 4.5).clamp(0.0, (width - 9.0).max(0.0));
+            let out_left = (width - fade_out_px - 4.5).clamp(0.0, (width - 9.0).max(0.0));
+
+            element = element
+                .child(
+                    div()
+                        .id(format!("daw-fade-in:{clip_id}"))
+                        .absolute()
+                        .left(px(in_left))
+                        .top(px(0.0))
+                        .w(px(9.0))
+                        .h(px(12.0))
+                        .rounded_md()
+                        .bg(primary)
+                        .cursor_pointer()
+                        .on_drag(
+                            FadeDrag {
+                                clip_id,
+                                edge: FadeEdge::In,
+                            },
+                            |drag, _, _, cx| cx.new(|_| drag.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(format!("daw-fade-out:{clip_id}"))
+                        .absolute()
+                        .left(px(out_left))
+                        .top(px(0.0))
+                        .w(px(9.0))
+                        .h(px(12.0))
+                        .rounded_md()
+                        .bg(primary)
+                        .cursor_pointer()
+                        .on_drag(
+                            FadeDrag {
+                                clip_id,
+                                edge: FadeEdge::Out,
+                            },
+                            |drag, _, _, cx| cx.new(|_| drag.clone()),
+                        ),
+                )
+                .child(div().px_2().text_xs().text_color(foreground).child(title));
 
             row = row.child(element);
         }
