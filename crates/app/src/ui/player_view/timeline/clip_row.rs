@@ -57,6 +57,9 @@ impl PlayerView {
         // 落点横坐标：`on_drag_move` 每动一下写一次，`on_drop` 里读。
         // 两个回调拿不到同一个 `Context`，所以用 `Rc<Cell>` 在旁边传。
         let drop_x = Rc::new(Cell::new(0.0f32));
+        // 淡化落点存 `Option`：一次移动事件都没收到时不知道鼠标在哪，
+        // 宁可什么都不做，也别把淡化误设成 0。
+        let fade_x = Rc::new(Cell::new(None::<f32>));
         let track_id = track.id;
 
         let mut row = div()
@@ -74,10 +77,10 @@ impl PlayerView {
                 }
             })
             .on_drag_move::<FadeDrag>({
-                let drop_x = drop_x.clone();
+                let fade_x = fade_x.clone();
                 move |event, _, _| {
                     let x: f32 = (event.event.position.x - event.bounds.origin.x).into();
-                    drop_x.set(x);
+                    fade_x.set(Some(x));
                 }
             })
             .on_drop({
@@ -87,9 +90,11 @@ impl PlayerView {
                 })
             })
             .on_drop({
-                let drop_x = drop_x.clone();
+                let fade_x = fade_x.clone();
                 cx.listener(move |this, drag: &FadeDrag, _, cx| {
-                    this.drop_fade(drag.clip_id, drag.edge, drop_x.get(), cx);
+                    if let Some(x) = fade_x.get() {
+                        this.drop_fade(drag.clip_id, drag.edge, x, cx);
+                    }
                 })
             });
 
