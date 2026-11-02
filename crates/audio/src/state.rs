@@ -37,6 +37,9 @@ impl Repeat {
 }
 
 /// 队列的播放方式。随机是一个开关而不是第四种循环：随机 × 循环才有完整语义。
+///
+/// 界面上把它们合成了一个四态按钮（随机 / 列表循环 / 单曲循环 / 顺序播放），
+/// 但引擎这一层保持两维 —— 以后要做「随机 + 单曲循环」也不用改引擎。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QueueMode {
     pub repeat: Repeat,

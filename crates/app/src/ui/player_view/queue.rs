@@ -22,45 +22,59 @@ pub(super) struct Playlist {
     pub(super) transient: bool,
 }
 
+/// 播放方式：随机 / 列表循环 / 单曲循环 / 顺序播放。
+///
+/// 四种是互斥的，用一个按钮循环切换。随机当然也可以和单曲循环组合，
+/// 但那样用户要按两次才说得清「现在到底是哪种」，四态更贴近实际用法。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RepeatMode {
-    Off,
+pub(super) enum PlayMode {
+    Shuffle,
     All,
     One,
+    Off,
 }
 
-impl RepeatMode {
+impl PlayMode {
+    /// 点一下切到下一个：随机 → 列表循环 → 单曲循环 → 顺序播放 → 随机。
     pub(super) fn next(self) -> Self {
         match self {
-            RepeatMode::Off => RepeatMode::All,
-            RepeatMode::All => RepeatMode::One,
-            RepeatMode::One => RepeatMode::Off,
+            PlayMode::Shuffle => PlayMode::All,
+            PlayMode::All => PlayMode::One,
+            PlayMode::One => PlayMode::Off,
+            PlayMode::Off => PlayMode::Shuffle,
         }
     }
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            RepeatMode::Off => "顺序播放",
-            RepeatMode::All => "列表循环",
-            RepeatMode::One => "单曲循环",
+            PlayMode::Shuffle => "随机播放",
+            PlayMode::All => "列表循环",
+            PlayMode::One => "单曲循环",
+            PlayMode::Off => "顺序播放",
         }
     }
 
-    /// 三种模式必须用不同图标，否则用户看不出当前处于哪种循环状态。
+    /// 四种模式必须用不同图标，否则用户看不出当前处于哪种状态。
     pub(super) fn icon(self) -> IconName {
         match self {
+            PlayMode::Shuffle => IconName::Shuffle,
+            PlayMode::All => IconName::Repeat,
             // 顺序播放放到列表末尾就停，用带斜杠的循环图标表示「不循环」。
-            RepeatMode::Off => IconName::RepeatOff,
-            RepeatMode::All => IconName::Repeat,
-            RepeatMode::One => IconName::Repeat1,
+            PlayMode::Off => IconName::RepeatOff,
+            PlayMode::One => IconName::Repeat1,
         }
     }
 
-    fn to_engine(self) -> Repeat {
-        match self {
-            RepeatMode::Off => Repeat::Off,
-            RepeatMode::All => Repeat::All,
-            RepeatMode::One => Repeat::One,
+    /// 翻成引擎认识的两维状态。随机固定配列表循环：随机模式下播完一轮就该重新洗牌。
+    pub(super) fn queue(self) -> QueueMode {
+        let repeat = match self {
+            PlayMode::Shuffle | PlayMode::All => Repeat::All,
+            PlayMode::One => Repeat::One,
+            PlayMode::Off => Repeat::Off,
+        };
+        QueueMode {
+            repeat,
+            shuffle: self == PlayMode::Shuffle,
         }
     }
 }
@@ -188,9 +202,6 @@ impl PlayerView {
     }
 
     pub(super) fn mode(&self) -> QueueMode {
-        QueueMode {
-            repeat: self.repeat.to_engine(),
-            shuffle: self.shuffle,
-        }
+        self.play_mode.queue()
     }
 }

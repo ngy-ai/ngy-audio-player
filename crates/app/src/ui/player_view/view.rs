@@ -16,7 +16,7 @@ use crate::shell;
 use crate::ui::spectrum::Spectrum;
 
 use super::lyrics::Lyrics;
-use super::queue::{Playlist, RepeatMode, SortKey};
+use super::queue::{PlayMode, Playlist, SortKey};
 use super::seek::{SEEK_SETTLE_TIMEOUT, seek_target, snapshot_can_seek, value_value};
 use super::settings::{initial_shell_status, library_path, read_setting};
 
@@ -60,9 +60,8 @@ pub struct PlayerView {
     /// 歌词加载序号：异步读文件回来时用来丢弃过期的结果。
     pub(super) lyrics_seq: u64,
 
-    pub(super) repeat: RepeatMode,
-    /// 随机播放是独立开关：随机 × 循环才有完整语义。
-    pub(super) shuffle: bool,
+    /// 播放方式：随机 / 列表循环 / 单曲循环 / 顺序播放，一个按钮循环切换。
+    pub(super) play_mode: PlayMode,
     /// 当前列表里可见的行：存的是 `tracks` 的下标，按显示顺序。
     pub(super) view: Vec<usize>,
     pub(super) sort: SortKey,
@@ -213,8 +212,7 @@ impl PlayerView {
             lyric_line: None,
             lyrics_scroll: ScrollHandle::new(),
             lyrics_seq: 0,
-            repeat: RepeatMode::All,
-            shuffle: false,
+            play_mode: PlayMode::All,
             view: Vec::new(),
             sort: SortKey::Manual,
             query: String::new(),

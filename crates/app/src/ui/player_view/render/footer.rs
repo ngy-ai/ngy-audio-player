@@ -1,4 +1,4 @@
-//! 底部传输控制：进度条、上一首 / 播放 / 下一首、随机、排序、循环、音量。
+//! 底部传输控制：进度条、上一首 / 播放 / 下一首、排序、播放方式、音量。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -132,30 +132,24 @@ impl PlayerView {
             IconName::Play
         };
 
-        // 随机是独立开关：开着的时候用主色，否则关掉了也看不出来。
-        let shuffle_button = {
-            let button = Button::new("shuffle")
-                .ghost()
-                .small()
-                .icon(IconName::Shuffle)
-                .tooltip(if self.shuffle {
-                    "随机播放：开"
-                } else {
-                    "随机播放：关"
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.shuffle = !this.shuffle;
-                    if let Some(player) = &this.player {
-                        player.set_mode(this.mode());
-                    }
-                    cx.notify();
-                }));
-            if self.shuffle {
-                button.primary()
-            } else {
-                button
-            }
-        };
+        // 播放方式只有一种状态：随机 / 列表循环 / 单曲循环 / 顺序播放，
+        // 点一下换下一个。拆成「随机开关 + 循环按钮」会让用户要按两次才说清新状态。
+        let mode_button = Button::new("play-mode-button")
+            .ghost()
+            .small()
+            .icon(self.play_mode.icon())
+            .tooltip(format!(
+                "{}（点击切换到{}）",
+                self.play_mode.label(),
+                self.play_mode.next().label()
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.play_mode = this.play_mode.next();
+                if let Some(player) = &this.player {
+                    player.set_mode(this.mode());
+                }
+                cx.notify();
+            }));
 
         h_flex()
             .gap_1()
@@ -188,7 +182,6 @@ impl PlayerView {
                     .icon(IconName::SkipForward)
                     .on_click(cx.listener(|this, _, window, cx| this.step(1, window, cx))),
             )
-            .child(shuffle_button)
             .child(
                 // 排序是循环切换：默认（拖出来的顺序）→ 标题 → 艺人 → 时长。
                 div()
@@ -207,20 +200,7 @@ impl PlayerView {
                         cx.notify();
                     })),
             )
-            .child(
-                Button::new("repeat")
-                    .ghost()
-                    .small()
-                    .icon(self.repeat.icon())
-                    .tooltip(self.repeat.label())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.repeat = this.repeat.next();
-                        if let Some(player) = &this.player {
-                            player.set_mode(this.mode());
-                        }
-                        cx.notify();
-                    })),
-            )
+            .child(div().id("play-mode").test_support().child(mode_button))
             .into_any_element()
     }
 }
