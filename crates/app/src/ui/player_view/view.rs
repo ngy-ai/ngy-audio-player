@@ -19,11 +19,11 @@ use crate::shell;
 use crate::ui::spectrum::Spectrum;
 
 use super::lyrics::Lyrics;
-use super::timeline::{DEFAULT_ZOOM, ViewMode};
-use super::timeline_edit::TrackSliders;
 use super::queue::{PlayMode, Playlist, SortKey};
 use super::seek::{SEEK_SETTLE_TIMEOUT, seek_target, snapshot_can_seek, value_value};
 use super::settings::{initial_shell_status, library_path, read_setting};
+use super::timeline::{DEFAULT_ZOOM, ViewMode};
+use super::timeline_edit::TrackSliders;
 
 /// 定时刷新间隔。频谱要跳得顺，但也没必要每帧算 FFT。
 const TICK: Duration = Duration::from_millis(80);

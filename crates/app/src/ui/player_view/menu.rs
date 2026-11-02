@@ -370,13 +370,9 @@ impl PlayerView {
         let can_redo = self.can_redo();
         let edit_menu = top("menu-edit-button", "编辑").dropdown_menu(move |menu, _, _| {
             menu.item(
-                menu_item(&edit_view, MenuAction::Undo, "撤销", None, false)
-                    .disabled(!can_undo),
+                menu_item(&edit_view, MenuAction::Undo, "撤销", None, false).disabled(!can_undo),
             )
-            .item(
-                menu_item(&edit_view, MenuAction::Redo, "重做", None, false)
-                    .disabled(!can_redo),
-            )
+            .item(menu_item(&edit_view, MenuAction::Redo, "重做", None, false).disabled(!can_redo))
         });
 
         let play_view = view.clone();

@@ -55,9 +55,7 @@ pub(super) fn mix_loop(
                     Command::SetProject(next) => {
                         // 结构没变就只更新增益 / 声像系数：拖滑块会连续发很多次，
                         // 每次都重建解码器会让声音一顿一顿。
-                        let updated = mixer
-                            .as_mut()
-                            .is_some_and(|mixer| mixer.update_from(&next));
+                        let updated = mixer.as_mut().is_some_and(|mixer| mixer.update_from(&next));
                         if !updated {
                             // 工程变短时把播放头夹回范围内，否则会停在时间线之外。
                             position = position.min(next.length());

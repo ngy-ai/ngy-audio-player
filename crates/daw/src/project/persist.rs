@@ -18,8 +18,7 @@ pub fn save(project: &Project, path: &Path) -> anyhow::Result<()> {
     temp.push(".tmp");
     let temp = std::path::PathBuf::from(temp);
 
-    std::fs::write(&temp, &json)
-        .with_context(|| format!("写入工程失败：{}", temp.display()))?;
+    std::fs::write(&temp, &json).with_context(|| format!("写入工程失败：{}", temp.display()))?;
     std::fs::rename(&temp, path).with_context(|| {
         let _ = std::fs::remove_file(&temp);
         format!("保存工程失败：{}", path.display())
@@ -27,8 +26,7 @@ pub fn save(project: &Project, path: &Path) -> anyhow::Result<()> {
 }
 
 pub fn load(path: &Path) -> anyhow::Result<Project> {
-    let bytes =
-        std::fs::read(path).with_context(|| format!("读取工程失败：{}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("读取工程失败：{}", path.display()))?;
     let mut project: Project = serde_json::from_slice(&bytes)
         .with_context(|| format!("解析工程失败：{}", path.display()))?;
 
@@ -52,10 +50,7 @@ mod tests {
     use crate::project::Clip;
 
     fn temp_path(tag: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "ngy-daw-{}-{tag}.ngyproj",
-            std::process::id()
-        ))
+        std::env::temp_dir().join(format!("ngy-daw-{}-{tag}.ngyproj", std::process::id()))
     }
 
     fn sample_project() -> Project {

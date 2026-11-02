@@ -22,10 +22,7 @@ fn scratch_dir(tag: &str) -> PathBuf {
     // 否则一个用例的 remove_dir_all 会把另一个正在读的产物删掉。
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "ngy-convert-{}-{tag}-{seq}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("ngy-convert-{}-{tag}-{seq}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("建临时目录");
     dir

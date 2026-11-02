@@ -50,11 +50,7 @@ impl Mixer {
             if stream.id != track.id {
                 return false;
             }
-            let clips: Vec<&Clip> = track
-                .clips
-                .iter()
-                .filter(|clip| clip.length > 0)
-                .collect();
+            let clips: Vec<&Clip> = track.clips.iter().filter(|clip| clip.length > 0).collect();
             if stream.clips.len() != clips.len() {
                 return false;
             }
@@ -140,7 +136,13 @@ impl TrackStream {
             return Ok(());
         }
         for clip in &mut self.clips {
-            clip.mix_into(out, block_start, block_frames, self.left_gain, self.right_gain)?;
+            clip.mix_into(
+                out,
+                block_start,
+                block_frames,
+                self.left_gain,
+                self.right_gain,
+            )?;
         }
         Ok(())
     }
@@ -263,11 +265,7 @@ impl ClipStream {
             )))?;
         }
         if spec.rate != self.project_rate {
-            self.resampler = Some(StreamResampler::new(
-                spec.rate,
-                self.project_rate,
-                2,
-            )?);
+            self.resampler = Some(StreamResampler::new(spec.rate, self.project_rate, 2)?);
         }
         self.decoder = Some(decoder);
         Ok(())
@@ -349,7 +347,9 @@ mod tests {
         let mut mixer = Mixer::new(&project, 0);
         let mut out = Vec::new();
         mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
-        let peak = out.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        let peak = out
+            .iter()
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
         assert!(peak > 0.01, "片段起点处应该有声，实际峰值 {peak}");
     }
 
@@ -366,7 +366,9 @@ mod tests {
         let mut mixer = Mixer::new(&project, RATE as u64 / 2);
         let mut out = Vec::new();
         mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
-        let peak = out.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        let peak = out
+            .iter()
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
         assert!(peak > 0.01, "片段中段应该有声，实际峰值 {peak}");
     }
 
@@ -401,10 +403,7 @@ mod tests {
         let before = mixer.tracks[0].left_gain;
 
         project.track_mut(track).unwrap().gain_db = -6.0;
-        assert!(
-            mixer.update_from(&project),
-            "只改增益不该触发重建"
-        );
+        assert!(mixer.update_from(&project), "只改增益不该触发重建");
         assert!(mixer.tracks[0].left_gain < before, "增益应该变小");
     }
 
