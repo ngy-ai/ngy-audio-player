@@ -35,6 +35,54 @@ impl Mixer {
         self.position
     }
 
+    /// 结构没变时只更新参数，别重开解码器。
+    ///
+    /// 拖增益 / 声像滑块会连续发很多次 `SetProject`，每次都重建全部解码器的话
+    /// 声音会一顿一顿。这里检查「轨道身份 + 片段身份、位置、长度」，
+    /// 都没变就只改系数；只要有一项变了就返回 `false`，让调用方整份重建。
+    pub(super) fn update_from(&mut self, project: &Project) -> bool {
+        if project.tracks.len() != self.tracks.len() {
+            return false;
+        }
+        let any_solo = project.any_solo();
+
+        for (stream, track) in self.tracks.iter_mut().zip(&project.tracks) {
+            if stream.id != track.id {
+                return false;
+            }
+            let clips: Vec<&Clip> = track
+                .clips
+                .iter()
+                .filter(|clip| clip.length > 0)
+                .collect();
+            if stream.clips.len() != clips.len() {
+                return false;
+            }
+
+            for (current, next) in stream.clips.iter_mut().zip(clips) {
+                // 位置、素材偏移、长度决定了解码游标在哪，变一个就得重建。
+                if current.clip.id != next.id
+                    || current.clip.start != next.start
+                    || current.clip.offset != next.offset
+                    || current.clip.length != next.length
+                {
+                    return false;
+                }
+                // 淡入淡出和片段增益是纯系数，就地更新。
+                current.clip.fade_in = next.fade_in;
+                current.clip.fade_out = next.fade_out;
+                current.clip_gain = next.gain_factor();
+            }
+
+            let gain = track.gain_factor(any_solo);
+            let (left, right) = track.balance();
+            stream.left_gain = gain * left;
+            stream.right_gain = gain * right;
+        }
+
+        true
+    }
+
     /// 混一块到 `out`（会被清空并填成 `frames * 2` 个样本）。
     pub(super) fn mix(&mut self, out: &mut Vec<f32>, frames: usize) -> anyhow::Result<()> {
         out.clear();
@@ -57,6 +105,7 @@ impl Mixer {
 }
 
 struct TrackStream {
+    id: u64,
     clips: Vec<ClipStream>,
     /// 已经乘上轨道增益与声像平衡的左右系数。
     left_gain: f32,
@@ -68,6 +117,7 @@ impl TrackStream {
         let gain = track.gain_factor(any_solo);
         let (left, right) = track.balance();
         Self {
+            id: track.id,
             clips: track
                 .clips
                 .iter()
@@ -335,6 +385,57 @@ mod tests {
         let mut out = Vec::new();
         mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
         assert!(out.iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn update_from_reuses_streams_when_only_gain_changes() {
+        let Some(source) = sample("tone.wav") else {
+            eprintln!("跳过：缺少 testdata/tone.wav");
+            return;
+        };
+        let mut project = Project::new("测试", RATE);
+        let track = project.add_track("轨 1");
+        project.add_clip(track, Clip::new(source, 0, RATE as u64));
+
+        let mut mixer = Mixer::new(&project, 0);
+        let before = mixer.tracks[0].left_gain;
+
+        project.track_mut(track).unwrap().gain_db = -6.0;
+        assert!(
+            mixer.update_from(&project),
+            "只改增益不该触发重建"
+        );
+        assert!(mixer.tracks[0].left_gain < before, "增益应该变小");
+    }
+
+    #[test]
+    fn update_from_rejects_clip_moves() {
+        let Some(source) = sample("tone.wav") else {
+            eprintln!("跳过：缺少 testdata/tone.wav");
+            return;
+        };
+        let mut project = Project::new("测试", RATE);
+        let track = project.add_track("轨 1");
+        let clip_id = project
+            .add_clip(track, Clip::new(source, 0, RATE as u64))
+            .unwrap();
+
+        let mut mixer = Mixer::new(&project, 0);
+        project.move_clip(clip_id, 4_800);
+        assert!(
+            !mixer.update_from(&project),
+            "片段位置变了必须重建，否则解码游标会错位"
+        );
+    }
+
+    #[test]
+    fn update_from_rejects_track_count_changes() {
+        let project = Project::new("测试", RATE);
+        let mut mixer = Mixer::new(&project, 0);
+
+        let mut bigger = project.clone();
+        bigger.add_track("新轨");
+        assert!(!mixer.update_from(&bigger));
     }
 
     #[test]
