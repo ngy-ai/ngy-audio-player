@@ -10,6 +10,7 @@
 
 mod convert;
 mod dialogs;
+mod effects;
 mod file_assoc;
 mod file_picker;
 mod import;

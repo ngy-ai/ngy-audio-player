@@ -171,6 +171,11 @@ impl Player {
         self.shared.set_replay_gain_enabled(enabled);
     }
 
+    /// 效果链参数。UI 直接写原子量，音频回调每块同步一次。
+    pub fn fx(&self) -> &crate::dsp::FxParams {
+        &self.shared.fx
+    }
+
     pub fn stop(&self) {
         let _ = self.command_tx.send(Command::Stop);
     }

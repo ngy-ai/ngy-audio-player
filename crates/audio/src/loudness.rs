@@ -10,8 +10,9 @@
 //! * 瞬时（400 ms）/ 短时（3 s）按 100 ms 步长滑窗；
 //! * 积分响度按「400 ms 块、100 ms 重叠」收集，再做 -70 LUFS 绝对门限与
 //!   -10 LU 相对门限；
-//! * 真峰值用 4 倍 Catmull-Rom 插值估样本间峰值（BS.1770 的规范做法是
-//!   4 倍过采样 + 指定 FIR，这里用三次插值近似，误差在 0.1 dB 量级）。
+//! * 真峰值用 4 倍加窗 sinc 过采样（13 抽头）估样本间峰值。
+
+use crate::dsp::Biquad;
 
 /// 每 100 ms 产出一组读数。
 const STEP_MS: u32 = 100;
@@ -56,72 +57,8 @@ impl Reading {
     };
 }
 
-/// 二阶节（转置直接 II 型）。左右声道各持有一份状态。
-#[derive(Clone, Copy, Debug, Default)]
-struct Biquad {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    z1: f32,
-    z2: f32,
-}
-
-impl Biquad {
-    fn high_shelf(rate: f32, freq: f32, gain_db: f32, q: f32) -> Self {
-        let a = 10f32.powf(gain_db / 40.0);
-        let w = std::f32::consts::TAU * freq / rate;
-        let (sin, cos) = w.sin_cos();
-        let alpha = sin / (2.0 * q);
-        let sqrt_a = a.sqrt();
-
-        let b0 = a * ((a + 1.0) + (a - 1.0) * cos + 2.0 * sqrt_a * alpha);
-        let b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cos);
-        let b2 = a * ((a + 1.0) + (a - 1.0) * cos - 2.0 * sqrt_a * alpha);
-        let a0 = (a + 1.0) - (a - 1.0) * cos + 2.0 * sqrt_a * alpha;
-        let a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cos);
-        let a2 = (a + 1.0) - (a - 1.0) * cos - 2.0 * sqrt_a * alpha;
-
-        Self {
-            b0: b0 / a0,
-            b1: b1 / a0,
-            b2: b2 / a0,
-            a1: a1 / a0,
-            a2: a2 / a0,
-            z1: 0.0,
-            z2: 0.0,
-        }
-    }
-
-    fn high_pass(rate: f32, freq: f32, q: f32) -> Self {
-        let w = std::f32::consts::TAU * freq / rate;
-        let (sin, cos) = w.sin_cos();
-        let alpha = sin / (2.0 * q);
-        let a0 = 1.0 + alpha;
-        Self {
-            b0: (1.0 + cos) / 2.0 / a0,
-            b1: -(1.0 + cos) / a0,
-            b2: (1.0 + cos) / 2.0 / a0,
-            a1: -2.0 * cos / a0,
-            a2: (1.0 - alpha) / a0,
-            z1: 0.0,
-            z2: 0.0,
-        }
-    }
-
-    fn process(&mut self, x: f32) -> f32 {
-        let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
-        y
-    }
-
-    fn reset(&mut self) {
-        self.z1 = 0.0;
-        self.z2 = 0.0;
-    }
-}
+// 滤波器与 EQ 共用同一份实现（`crate::dsp::Biquad`）：
+// 两处各写一遍的话，改公式时很容易只改到一边。
 
 /// K 加权的两级滤波器，左右声道独立状态。
 struct KWeighting {

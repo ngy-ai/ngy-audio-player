@@ -14,6 +14,7 @@
 pub mod convert;
 pub mod cue;
 pub mod decode;
+pub mod dsp;
 pub mod engine;
 pub mod format;
 pub mod loudness;

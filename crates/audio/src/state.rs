@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use crate::decode::Backend;
+use crate::dsp::FxParams;
 use crate::loudness::Reading;
 use crate::meta::TrackMeta;
 
@@ -135,6 +136,8 @@ pub struct Shared {
     replay_factor: AtomicU32,
     /// 用户是否启用重放增益。
     replay_enabled: AtomicBool,
+    /// 效果链参数：UI 写、音频回调读，全是原子量。
+    pub fx: FxParams,
     /// 设备名，仅用于展示。
     device: Mutex<String>,
     /// 当前状态码，见 `state()`。
@@ -172,6 +175,7 @@ impl Shared {
             true_peak_dbtp: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             replay_factor: AtomicU32::new(1.0f32.to_bits()),
             replay_enabled: AtomicBool::new(true),
+            fx: FxParams::new(),
             device: Mutex::new(device),
             state: AtomicU8::new(0),
         }

@@ -18,6 +18,7 @@ use cpal::{FromSample, SizedSample};
 use ringbuf::HeapRb;
 use ringbuf::traits::Consumer as _;
 
+use crate::dsp::Chain;
 use crate::loudness::{Meter, Reading};
 use crate::state::Shared;
 
@@ -106,8 +107,10 @@ where
     let mut sink = [0f32; 2048];
     let mut played_frames: u64 = 0;
     let mut local_epoch = shared.seek_epoch.load(Ordering::Relaxed);
-    // 响度表：状态归回调所有，UI 只读原子量。构造时按设备采样率定系数。
+    // 响度表与效果链：状态都归回调所有，UI 只读原子量。
+    // 采样率在开流时才知道，所以系数在这里按设备采样率算。
     let mut meter = Meter::new(config.sample_rate);
+    let mut chain = Chain::new(config.sample_rate);
 
     let stream = device
         .build_output_stream(
@@ -135,8 +138,10 @@ where
                     }
                     played_frames = 0;
                     local_epoch = shared.seek_epoch.load(Ordering::Relaxed);
-                    // 旧位置的样本已经丢掉，响度表也得从零开始，否则积分会跨曲累加。
+                    // 旧位置的样本已经丢掉，响度表与效果链也得从零开始，
+                    // 否则积分会跨曲累加、压缩器的包络会带着上一处的状态。
                     meter.reset();
+                    chain.reset();
                     shared.publish_meter(Reading::SILENT);
                 }
 
@@ -151,6 +156,7 @@ where
                     local_epoch = epoch;
                     played_frames = 0;
                     meter.reset();
+                    chain.reset();
                 }
 
                 scratch.resize(frames * 2, 0.0);
@@ -160,17 +166,22 @@ where
                     scratch[got..frames * 2].fill(0.0);
                 }
 
-                // 用户音量 × 重放增益：前者是推子，后者是曲目自带的响度校正。
-                let gain = shared.gain() * shared.replay_gain();
+                // 每块同步一次效果参数；参数没变时 `sync` 直接返回。
+                chain.sync(&shared.fx);
+                // 重放增益属于「素材响度校正」，放在效果链之前；推子在效果之后。
+                let replay = shared.replay_gain();
+                let volume = shared.gain();
                 for frame in 0..frames {
-                    let raw_left = scratch[frame * 2];
-                    let raw_right = scratch[frame * 2 + 1];
-                    // 响度按内容测（推子之前）：用户拧音量不该改变这首曲子的读数。
-                    if let Some(reading) = meter.push(raw_left, raw_right) {
+                    let raw_left = scratch[frame * 2] * replay;
+                    let raw_right = scratch[frame * 2 + 1] * replay;
+                    let (left, right) = chain.process(raw_left, raw_right);
+                    // 响度测的是「听到的内容」：效果之后、推子之前。
+                    // 用户拧音量不该改变这首曲子的读数，所以推子不参与。
+                    if let Some(reading) = meter.push(left, right) {
                         shared.publish_meter(reading);
                     }
-                    let left = raw_left * gain;
-                    let right = raw_right * gain;
+                    let left = left * volume;
+                    let right = right * volume;
                     let base = frame * out_channels;
                     if out_channels == 1 {
                         data[base] = T::from_sample((left + right) * 0.5);

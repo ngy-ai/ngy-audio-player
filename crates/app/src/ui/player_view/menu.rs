@@ -34,6 +34,8 @@ pub(super) enum MenuAction {
     ToggleAutoMaintain,
     ToggleTheme,
     ToggleReplayGain,
+    /// 打开音频效果面板（EQ / 压缩 / 噪声门）。
+    AudioEffects,
     Quit,
     /// 列表行的右键菜单：删掉第 N 首（N 是列表里的真实下标）。
     RemoveTrack(usize),
@@ -159,6 +161,7 @@ impl PlayerView {
             MenuAction::ToggleAutoMaintain => self.toggle_auto_maintain(cx),
             MenuAction::ToggleTheme => self.toggle_theme(window, cx),
             MenuAction::ToggleReplayGain => self.toggle_replay_gain(cx),
+            MenuAction::AudioEffects => self.open_effects_dialog(window, cx),
             MenuAction::RemoveTrack(index) => self.remove_track(index, cx),
             MenuAction::RevealTrack(index) => self.reveal_track(index, cx),
             MenuAction::AddTrackTo { from, list } => self.add_track_to_playlist(from, list, cx),
@@ -279,6 +282,14 @@ impl PlayerView {
                 "重放增益（ReplayGain）",
                 None,
                 replay_gain,
+            ))
+            .separator()
+            .item(menu_item(
+                &play_view,
+                MenuAction::AudioEffects,
+                "音频效果…",
+                None,
+                false,
             ))
         });
 
