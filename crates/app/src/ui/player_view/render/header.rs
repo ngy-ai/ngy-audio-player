@@ -20,6 +20,12 @@ impl PlayerView {
         // 自绘标题栏：Windows / Linux 上系统标题栏是透明的，必须自己给窗口按钮，
         // 否则用户只能靠 Alt+F4 关窗。macOS 保留系统红绿灯。
         const SHOW_WINDOW_CONTROLS: bool = !cfg!(target_os = "macos");
+        // 拖动窗口要挂两套机制，平台各认一套：
+        // - Linux / macOS 靠 `start_window_move()` 通知合成器 / AppKit 接管拖动；
+        // - Windows 平台的 `start_window_move` 是空实现，必须在元素上登记
+        //   `WindowControlArea::Drag`，窗口的 NCHITTEST 才会把这块报成 HTCAPTION，
+        //   交给 DefWindowProc 拖动（顺带获得双击最大化）。
+        const DRAG: WindowControlArea = WindowControlArea::Drag;
         let control = |id: &'static str, icon: IconName, warning: bool| {
             let mut button = Button::new(id).ghost().small().icon(icon);
             if warning {
@@ -55,6 +61,7 @@ impl PlayerView {
                     .h_full()
                     .items_center()
                     .gap_3()
+                    .window_control_area(DRAG)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
                     .child(img("app-icon.png").size(px(28.0)).flex_shrink_0())
                     .child(
@@ -81,6 +88,7 @@ impl PlayerView {
                     .id("title-drag")
                     .flex_1()
                     .h_full()
+                    .window_control_area(DRAG)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
             .when(SHOW_WINDOW_CONTROLS, |this| {
