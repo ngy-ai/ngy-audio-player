@@ -53,6 +53,26 @@ impl PlayerView {
             .as_ref()
             .map(|track| track.album.clone())
             .unwrap_or_default();
+        // 广播 / 现场录音素材会带 bext、iXML：有就多说一句，没有就不显示。
+        let broadcast_line = current_track.as_ref().and_then(|track| {
+            let broadcast = track.broadcast.as_ref()?;
+            let mut parts = Vec::new();
+            if let Some(description) = &broadcast.description {
+                parts.push(description.clone());
+            }
+            if let Some(originator) = &broadcast.originator {
+                parts.push(originator.clone());
+            }
+            if let Some(seconds) =
+                broadcast.time_reference_seconds(track.sample_rate.unwrap_or(48_000))
+            {
+                parts.push(format!("时间参考 {seconds:.3} s"));
+            }
+            if broadcast.ixml.is_some() {
+                parts.push("iXML".into());
+            }
+            (!parts.is_empty()).then(|| parts.join(" · "))
+        });
 
         let cover_element: AnyElement = match &self.cover {
             Some(image) => img(image.clone())
@@ -172,7 +192,16 @@ impl PlayerView {
                     } else {
                         format!("{album} · {spec_line}")
                     }),
-            );
+            )
+            .children(broadcast_line.map(|line| {
+                div()
+                    .text_xs()
+                    .text_color(muted_foreground)
+                    .text_center()
+                    .max_w(px(420.0))
+                    .truncate()
+                    .child(line)
+            }));
 
         h_flex()
             .flex_1()

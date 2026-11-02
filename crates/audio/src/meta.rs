@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::broadcast::{self, BroadcastMeta};
 use crate::format;
 
 /// 内嵌封面（原始字节，交给 UI 去解码）。
@@ -64,6 +65,8 @@ pub struct TrackMeta {
     pub replay_gain_db: Option<f32>,
     /// ReplayGain 曲目峰值（线性幅度），用来避免增益把素材推过 0 dBFS。
     pub replay_peak: Option<f32>,
+    /// BWF / iXML 里的制作信息（只有 WAV 可能有）。
+    pub broadcast: Option<BroadcastMeta>,
 }
 
 impl TrackMeta {
@@ -92,6 +95,7 @@ impl TrackMeta {
             cover: None,
             replay_gain_db: None,
             replay_peak: None,
+            broadcast: None,
         }
     }
 
@@ -134,6 +138,9 @@ impl TrackMeta {
     /// 读标签与音频参数。任何一步失败都只是少一点信息，不视为错误。
     pub fn probe(path: &Path) -> Self {
         let mut meta = Self::placeholder(path);
+        // BWF / iXML 不在标签里，得自己翻 WAV 的附加块；非 WAV 会立刻返回 None。
+        // 放在标签读取之前：即便标签库认不出这个文件，制作信息也该显示出来。
+        meta.broadcast = broadcast::read(path);
 
         let Ok(tagged) = lofty::read_from_path(path) else {
             return meta;
@@ -263,10 +270,7 @@ fn parse_gain_db(text: &str) -> Option<f32> {
     let number = text
         .trim()
         .trim_end_matches(|c: char| c.is_ascii_alphabetic() || c.is_whitespace());
-    number
-        .parse::<f32>()
-        .ok()
-        .filter(|value| value.is_finite())
+    number.parse::<f32>().ok().filter(|value| value.is_finite())
 }
 
 /// `0.987` → 0.987。少数写入器会把单位也塞进来，所以只取第一段。
@@ -323,7 +327,10 @@ mod tests {
         let mut meta = TrackMeta::placeholder(Path::new("/music/a.flac"));
         meta.replay_gain_db = Some(6.0);
         let factor = meta.replay_gain_factor().unwrap();
-        assert!((factor - 1.9953).abs() < 0.001, "+6 dB 应约等于 2 倍：{factor}");
+        assert!(
+            (factor - 1.9953).abs() < 0.001,
+            "+6 dB 应约等于 2 倍：{factor}"
+        );
 
         // +12 dB 本来是 4 倍，峰值 0.5 只允许 2 倍：取小的一边，别推过 0 dBFS。
         meta.replay_gain_db = Some(12.0);

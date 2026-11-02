@@ -11,6 +11,7 @@
 //! 这个 crate **不依赖 GPUI**：它可以在没有任何界面的情况下被测试和复用
 //! （命令行播放器、集成测试都直接用它）。
 
+pub mod broadcast;
 pub mod convert;
 pub mod cue;
 pub mod decode;

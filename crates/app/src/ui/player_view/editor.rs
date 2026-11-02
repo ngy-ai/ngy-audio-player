@@ -25,6 +25,8 @@ const WAVE_COLUMNS: usize = 220;
 const WAVE_HEIGHT: f32 = 96.0;
 
 pub(super) struct EditorPanel {
+    /// 批量导出要拿到整个列表，所以留住视图。
+    view: WeakEntity<PlayerView>,
     track: Arc<TrackMeta>,
     waveform: Option<Waveform>,
     /// 扫描还在跑：波形区显示占位。
@@ -41,7 +43,7 @@ pub(super) struct EditorPanel {
 }
 
 impl EditorPanel {
-    fn new(track: Arc<TrackMeta>, cx: &mut Context<Self>) -> Self {
+    fn new(view: WeakEntity<PlayerView>, track: Arc<TrackMeta>, cx: &mut Context<Self>) -> Self {
         let duration = track
             .duration
             .map(|duration| duration.as_secs_f32())
@@ -66,6 +68,7 @@ impl EditorPanel {
         }
 
         Self {
+            view,
             track,
             waveform: None,
             scanning: true,
@@ -266,6 +269,82 @@ impl EditorPanel {
         .detach();
     }
 
+    /// 批量导出：整张列表按当前增益 / 归一化设置各导一份 WAV。
+    ///
+    /// 批量不做淡入淡出、也不套选区——整首整首地处理，结果才好预期。
+    fn export_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exporting {
+            return;
+        }
+        let Some(view) = self.view.upgrade() else {
+            return;
+        };
+        let tracks = view.update(cx, |view, _| view.active_tracks().to_vec());
+        if tracks.is_empty() {
+            self.notice = Some(("当前列表是空的".into(), Instant::now()));
+            cx.notify();
+            return;
+        }
+
+        let gain_db = value_of(&self.gain, cx);
+        let normalize = self.normalize;
+        self.exporting = true;
+        cx.notify();
+
+        let task = cx
+            .background_executor()
+            .spawn(async move { rfd::FileDialog::new().pick_folder() });
+
+        cx.spawn_in(window, async move |panel, cx| {
+            let Some(folder) = task.await else {
+                let _ = panel.update_in(cx, |panel, _, cx| {
+                    panel.exporting = false;
+                    cx.notify();
+                });
+                return;
+            };
+
+            let mut done = 0usize;
+            let mut failures = Vec::new();
+            for (index, track) in tracks.into_iter().enumerate() {
+                let plan = ExportPlan {
+                    source: track.path.clone(),
+                    window: track.window,
+                    duration: track.duration,
+                    gain_db,
+                    fade_in: 0.0,
+                    fade_out: 0.0,
+                    normalize,
+                    target_peak_db: -1.0,
+                    output: folder.join(format!("{:02} {}.wav", index + 1, safe_stem(&track))),
+                };
+                let write = cx.background_executor().spawn(async move {
+                    export::export_wav(&plan, &AtomicBool::new(false), |_| {})
+                });
+                match write.await {
+                    Ok(()) => done += 1,
+                    Err(error) => failures.push(format!("{}{error:#}", track.title)),
+                }
+            }
+
+            let _ = panel.update_in(cx, |panel, _, cx| {
+                panel.exporting = false;
+                let text = if failures.is_empty() {
+                    format!("已导出 {done} 首到 {}", folder.display())
+                } else {
+                    format!(
+                        "导出 {done} 首，失败 {} 首：{}",
+                        failures.len(),
+                        failures.join("；")
+                    )
+                };
+                panel.notice = Some((text, Instant::now()));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// 选区就是导出窗口；整首导出时不带窗口，省一层时间换算。
     fn window_for(&self, start: f32, end: f32) -> Option<TimeWindow> {
         let duration = self.duration();
@@ -353,6 +432,15 @@ impl Render for EditorPanel {
                             .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
                     )
                     .child(
+                        Button::new("editor-export-all")
+                            .ghost()
+                            .label("批量导出列表…")
+                            .disabled(exporting)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.export_all(window, cx)),
+                            ),
+                    )
+                    .child(
                         Button::new("editor-all")
                             .ghost()
                             .label("全选")
@@ -396,6 +484,29 @@ fn value_of(state: &Entity<SliderState>, cx: &App) -> f32 {
     }
 }
 
+/// 批量导出用的文件名：标题优先，去掉 Windows 不认的字符。
+fn safe_stem(track: &TrackMeta) -> String {
+    let raw = if track.title.is_empty() {
+        track
+            .path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("track")
+            .to_string()
+    } else {
+        track.title.clone()
+    };
+    raw.chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 /// 默认文件名：原文件名 + 选区时间，避免导完覆盖原曲。
 fn suggested_name(track: &TrackMeta, start: f32, end: f32) -> String {
     let stem = track
@@ -421,7 +532,8 @@ impl PlayerView {
             return;
         };
 
-        let panel = cx.new(|cx| EditorPanel::new(track.clone(), cx));
+        let view = cx.entity().downgrade();
+        let panel = cx.new(|cx| EditorPanel::new(view, track.clone(), cx));
 
         let task = {
             let path = track.path.clone();
