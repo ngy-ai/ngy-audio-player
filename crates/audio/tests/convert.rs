@@ -4,7 +4,7 @@
 //! 不让测试依赖某台机器的环境。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ngy_audio_engine::convert::{self, Source, TargetFormat};
 use ngy_audio_engine::decode;
@@ -17,7 +17,15 @@ fn testdata(name: &str) -> Option<PathBuf> {
 }
 
 fn scratch_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ngy-convert-{}-{tag}", std::process::id()));
+    // 同一个测试二进制里的用例是并行跑的，而 tag 在 Windows 上不区分大小写
+    //（"wav" 和 "WAV" 会落到同一个目录），所以再加一个进程内序号兜底，
+    // 否则一个用例的 remove_dir_all 会把另一个正在读的产物删掉。
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "ngy-convert-{}-{tag}-{seq}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("建临时目录");
     dir
