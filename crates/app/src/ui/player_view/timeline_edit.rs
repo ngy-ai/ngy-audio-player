@@ -386,6 +386,24 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// 把片段的淡入淡出清零。菜单里用，比拖把手回原位快。
+    pub(super) fn clear_clip_fades(&mut self, clip_id: u64, cx: &mut Context<Self>) {
+        let Some(clip) = self.project.clip(clip_id) else {
+            return;
+        };
+        if clip.fade_in == 0 && clip.fade_out == 0 {
+            return;
+        }
+        self.push_undo();
+        if let Some(clip) = self.project.clip_mut(clip_id) {
+            clip.fade_in = 0;
+            clip.fade_out = 0;
+        }
+        self.sync_project();
+        self.daw_notice = Some(("已清除淡入淡出".into(), Instant::now()));
+        cx.notify();
+    }
+
     pub(super) fn remove_timeline_clip(&mut self, clip_id: u64, cx: &mut Context<Self>) {
         if self.project.clip(clip_id).is_none() {
             return;

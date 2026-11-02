@@ -100,6 +100,7 @@ impl PlayerView {
             let fade_out_px = (frames_to_seconds(clip.fade_out, rate) as f32 * zoom).min(width);
             let clip_id = clip.id;
             let title = clip_label(clip);
+            let has_fades = clip.fade_in > 0 || clip.fade_out > 0;
 
             let mut element = div()
                 .id(format!("daw-clip:{clip_id}"))
@@ -134,6 +135,13 @@ impl PlayerView {
                             "在播放头处切分",
                             None,
                             false,
+                        ))
+                        .item(menu_item(
+                            &view,
+                            MenuAction::ClearClipFades(clip_id),
+                            "清除淡入淡出",
+                            None,
+                            !has_fades,
                         ))
                         .separator()
                         .item(menu_item(
