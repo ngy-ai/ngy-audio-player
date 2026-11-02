@@ -206,8 +206,10 @@ where
 
                 played_frames += frames as u64;
                 let baseline = shared.baseline_ms.load(Ordering::Relaxed);
-                let rate = shared.rate.load(Ordering::Relaxed).max(1) as u64;
-                let position_ms = baseline + played_frames * 1000 / rate;
+                let rate = shared.rate.load(Ordering::Relaxed).max(1) as f64;
+                // 变速播放时 1 秒真实时间走的是 `speed` 秒素材，位置时钟要跟着放大。
+                let speed = shared.speed() as f64;
+                let position_ms = baseline + (played_frames as f64 * 1000.0 / rate * speed) as u64;
                 shared.position_ms.store(position_ms, Ordering::Relaxed);
             },
             move |error| {

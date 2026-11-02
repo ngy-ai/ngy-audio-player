@@ -36,6 +36,8 @@ pub(super) enum MenuAction {
     ToggleReplayGain,
     /// 打开音频效果面板（EQ / 压缩 / 噪声门）。
     AudioEffects,
+    /// 变速播放（音调会跟着变）。
+    SetSpeed(f32),
     Quit,
     /// 列表行的右键菜单：删掉第 N 首（N 是列表里的真实下标）。
     RemoveTrack(usize),
@@ -53,6 +55,17 @@ pub(super) enum MenuAction {
         from: usize,
         list: u64,
     },
+}
+
+/// 可选的播放速度。不给连续推子：变速会连带变调，档位比「随便拖」好预期。
+const SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+fn speed_label(speed: f32) -> String {
+    if (speed - speed.round()).abs() < 0.001 {
+        format!("{speed:.0}×")
+    } else {
+        format!("{speed:.2}×")
+    }
 }
 
 /// 造一个菜单项。视图已经关掉时点击什么也不做。
@@ -162,6 +175,7 @@ impl PlayerView {
             MenuAction::ToggleTheme => self.toggle_theme(window, cx),
             MenuAction::ToggleReplayGain => self.toggle_replay_gain(cx),
             MenuAction::AudioEffects => self.open_effects_dialog(window, cx),
+            MenuAction::SetSpeed(speed) => self.set_speed(speed, cx),
             MenuAction::RemoveTrack(index) => self.remove_track(index, cx),
             MenuAction::RevealTrack(index) => self.reveal_track(index, cx),
             MenuAction::AddTrackTo { from, list } => self.add_track_to_playlist(from, list, cx),
@@ -190,6 +204,15 @@ impl PlayerView {
                 ("已登记为打开方式".to_string(), IconName::Settings, false)
             }
         }
+    }
+
+    /// 变速。引擎会重建重采样器并从当前位置重新对齐，界面只记住当前值。
+    pub(super) fn set_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
+        self.speed = speed.clamp(0.25, 4.0);
+        if let Some(player) = &self.player {
+            player.set_speed(self.speed);
+        }
+        cx.notify();
     }
 
     /// 重放增益开关。改变的是音频回调读的原子量，正在播的曲子立刻生效。
@@ -275,22 +298,36 @@ impl PlayerView {
 
         let play_view = view.clone();
         let replay_gain = self.replay_gain;
-        let play_menu = top("menu-play-button", "播放").dropdown_menu(move |menu, _, _| {
-            menu.item(menu_item(
-                &play_view,
-                MenuAction::ToggleReplayGain,
-                "重放增益（ReplayGain）",
-                None,
-                replay_gain,
-            ))
-            .separator()
-            .item(menu_item(
-                &play_view,
-                MenuAction::AudioEffects,
-                "音频效果…",
-                None,
-                false,
-            ))
+        let speed = self.speed;
+        let play_menu = top("menu-play-button", "播放").dropdown_menu(move |menu, window, cx| {
+            let menu = menu
+                .item(menu_item(
+                    &play_view,
+                    MenuAction::ToggleReplayGain,
+                    "重放增益（ReplayGain）",
+                    None,
+                    replay_gain,
+                ))
+                .separator()
+                .item(menu_item(
+                    &play_view,
+                    MenuAction::AudioEffects,
+                    "音频效果…",
+                    None,
+                    false,
+                ));
+            let speed_view = play_view.clone();
+            menu.submenu_with_icon(None, "播放速度", window, cx, move |menu, _, _| {
+                SPEEDS.iter().fold(menu, |menu, value| {
+                    menu.item(menu_item(
+                        &speed_view,
+                        MenuAction::SetSpeed(*value),
+                        speed_label(*value),
+                        None,
+                        (speed - value).abs() < 0.001,
+                    ))
+                })
+            })
         });
 
         let theme_view = view.clone();

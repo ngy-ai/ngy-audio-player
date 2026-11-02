@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use ringbuf::traits::{Observer as _, Producer as _};
 
-use crate::decode::{self, Decoder};
+use crate::decode::{self, Decoder, StreamSpec};
 use crate::meta::TrackMeta;
 use crate::output::{self, OutputConfig, OutputProducer};
 use crate::resample::StreamResampler;
@@ -37,6 +37,8 @@ enum Command {
     Next,
     Prev,
     SetMode(QueueMode),
+    /// 变速：重建重采样器，并从当前位置重新对齐。
+    SetSpeed(f32),
     /// 清空当前曲目。
     Stop,
 }
@@ -176,6 +178,11 @@ impl Player {
         &self.shared.fx
     }
 
+    /// 变速播放。改变的是重采样比例，音调会跟着变（不是时间伸缩）。
+    pub fn set_speed(&self, speed: f32) {
+        let _ = self.command_tx.send(Command::SetSpeed(speed));
+    }
+
     pub fn stop(&self) {
         let _ = self.command_tx.send(Command::Stop);
     }
@@ -188,6 +195,8 @@ impl Player {
 
 struct Session {
     decoder: Box<dyn Decoder>,
+    /// 源流参数：变速时要按它重建重采样器。
+    spec: StreamSpec,
     resampler: Option<StreamResampler>,
     /// 上次没塞进环形缓冲的样本（缓冲满时会出现）。
     pending: Vec<f32>,
@@ -205,6 +214,7 @@ struct Session {
 /// 用户听到的空隙。
 struct Prepared {
     decoder: Box<dyn Decoder>,
+    spec: StreamSpec,
     resampler: Option<StreamResampler>,
 }
 
@@ -381,6 +391,8 @@ fn decode_loop(
 ) {
     let mut session: Option<Session> = None;
     let mut queue = Queue::new();
+    // 速度只在解码线程里用：每次重采样器重建都要按它算目标比例。
+    let mut speed = shared.speed();
     // 已经读好、等着接上的下一首。
     let mut prefetched: Option<(Track, Prepared)> = None;
     shared.set_mode(queue.mode);
@@ -418,7 +430,7 @@ fn decode_loop(
                         flush_and_wait(&shared);
                         session = queue
                             .current()
-                            .and_then(|track| start_session(&shared, track, target_rate));
+                            .and_then(|track| start_session(&shared, track, target_rate, speed));
                     }
                     shared.set_queue_index(queue.current_index());
                 }
@@ -433,7 +445,7 @@ fn decode_loop(
                         flush_and_wait(&shared);
                         session = queue
                             .current()
-                            .and_then(|track| start_session(&shared, track, target_rate));
+                            .and_then(|track| start_session(&shared, track, target_rate, speed));
                     }
                     shared.set_queue_index(queue.current_index());
                 }
@@ -441,6 +453,34 @@ fn decode_loop(
                     queue.set_mode(mode);
                     shared.set_mode(mode);
                     shared.set_queue_index(queue.current_index());
+                }
+                Command::SetSpeed(value) => {
+                    speed = value.clamp(0.25, 4.0);
+                    shared.set_speed(speed);
+                    // 预读好的那首是按旧速度打开的，扔掉重来。
+                    prefetched = None;
+                    if let Some(active) = session.as_mut() {
+                        match build_resampler(active.spec, target_rate, speed) {
+                            Ok(resampler) => {
+                                active.resampler = resampler;
+                                // 缓冲里压着的还是旧速度的音频：倒掉并从当前位置重新对齐，
+                                // 否则改完速度要先听完那两秒才生效，进度条还会和声音脱节。
+                                let position = shared.position_seconds();
+                                if active
+                                    .decoder
+                                    .seek(Duration::from_secs_f64(position))
+                                    .is_ok()
+                                {
+                                    active.pending.clear();
+                                    active.finished = false;
+                                    active.drain_deadline = None;
+                                    shared.seek_to(position);
+                                    flush_and_wait(&shared);
+                                }
+                            }
+                            Err(error) => shared.set_error(format!("变速失败：{error:#}")),
+                        }
+                    }
                 }
                 Command::SetPaused(paused) => {
                     shared
@@ -453,7 +493,7 @@ fn decode_loop(
                             && let Some(track) =
                                 shared.track.lock().ok().and_then(|slot| slot.clone())
                         {
-                            session = start_session(&shared, track, target_rate);
+                            session = start_session(&shared, track, target_rate, speed);
                         }
                         if let Some(session) = session.as_mut() {
                             let _ = session.decoder.seek(Duration::ZERO);
@@ -480,7 +520,7 @@ fn decode_loop(
                         && shared.ended.load(std::sync::atomic::Ordering::Relaxed)
                         && let Some(track) = shared.track.lock().ok().and_then(|slot| slot.clone())
                     {
-                        session = start_session(&shared, track, target_rate);
+                        session = start_session(&shared, track, target_rate, speed);
                     }
                     if let Some(session) = session.as_mut() {
                         let to = Duration::from_secs_f64(seconds);
@@ -539,7 +579,7 @@ fn decode_loop(
             if !active.prefetch_attempted {
                 active.prefetch_attempted = true;
                 if let Some(track) = queue.advance_auto() {
-                    match prepare_session(&track, target_rate) {
+                    match prepare_session(&track, target_rate, speed) {
                         Ok(prepared) => prefetched = Some((track, prepared)),
                         Err(error) => shared.set_error(format!("{error:#}")),
                     }
@@ -628,25 +668,50 @@ fn decode_loop(
     }
 }
 
-/// 打开一条解码流，但不碰任何共享状态 —— 给「提前读下一首」用。
-fn prepare_session(track: &Track, target_rate: u32) -> anyhow::Result<Prepared> {
-    let decoder = decode::open_range(&track.path, target_rate, track.window)?;
-    let spec = decoder.spec();
-    let resampler = if spec.rate != target_rate {
-        Some(StreamResampler::new(
-            spec.rate,
-            target_rate,
-            spec.channels.max(1) as usize,
-        )?)
-    } else {
-        None
-    };
-    Ok(Prepared { decoder, resampler })
+/// 按播放速度算重采样目标。
+///
+/// 变速就是改这个比例：设备仍按 `target_rate` 消费，重采样器多吐或少吐，
+/// 素材就快放或慢放。代价是音调跟着变（磁带效应），不是时间伸缩。
+fn resample_target(target_rate: u32, speed: f32) -> u32 {
+    ((target_rate as f32 * speed).round() as u32).clamp(8_000, 384_000)
 }
 
-fn start_session(shared: &Arc<Shared>, track: Track, target_rate: u32) -> Option<Session> {
+fn build_resampler(
+    spec: StreamSpec,
+    target_rate: u32,
+    speed: f32,
+) -> anyhow::Result<Option<StreamResampler>> {
+    let target = resample_target(target_rate, speed);
+    if spec.rate == target {
+        return Ok(None);
+    }
+    Ok(Some(StreamResampler::new(
+        spec.rate,
+        target,
+        spec.channels.max(1) as usize,
+    )?))
+}
+
+/// 打开一条解码流，但不碰任何共享状态 —— 给「提前读下一首」用。
+fn prepare_session(track: &Track, target_rate: u32, speed: f32) -> anyhow::Result<Prepared> {
+    let decoder = decode::open_range(&track.path, target_rate, track.window)?;
+    let spec = decoder.spec();
+    let resampler = build_resampler(spec, target_rate, speed)?;
+    Ok(Prepared {
+        decoder,
+        spec,
+        resampler,
+    })
+}
+
+fn start_session(
+    shared: &Arc<Shared>,
+    track: Track,
+    target_rate: u32,
+    speed: f32,
+) -> Option<Session> {
     shared.begin_load(track.clone());
-    match prepare_session(&track, target_rate) {
+    match prepare_session(&track, target_rate, speed) {
         Ok(prepared) => Some(activate(shared, &track, prepared)),
         Err(error) => {
             shared.set_error(format!("{error:#}"));
@@ -666,11 +731,37 @@ fn activate(shared: &Arc<Shared>, track: &Track, prepared: Prepared) -> Session 
     shared.mark_ready(prepared.decoder.backend(), duration_ms);
     Session {
         decoder: prepared.decoder,
+        spec: prepared.spec,
         resampler: prepared.resampler,
         pending: Vec::new(),
         finished: false,
         drain_deadline: None,
         prefetch_attempted: false,
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+
+    #[test]
+    fn speed_scales_the_resample_target() {
+        assert_eq!(resample_target(48_000, 1.0), 48_000);
+        assert_eq!(resample_target(48_000, 2.0), 96_000);
+        assert_eq!(resample_target(48_000, 0.5), 24_000);
+        // 极端值也不能算出 0 Hz 或离谱的比率。
+        assert_eq!(resample_target(8_000, 0.25), 8_000);
+        assert_eq!(resample_target(192_000, 4.0), 384_000);
+    }
+
+    #[test]
+    fn unchanged_speed_needs_no_resampler() {
+        let spec = StreamSpec {
+            rate: 48_000,
+            channels: 2,
+        };
+        assert!(build_resampler(spec, 48_000, 1.0).unwrap().is_none());
+        assert!(build_resampler(spec, 48_000, 1.5).unwrap().is_some());
     }
 }
 

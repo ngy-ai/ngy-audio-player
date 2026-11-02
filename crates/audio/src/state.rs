@@ -110,6 +110,8 @@ pub struct Shared {
     pub duration_ms: AtomicU64,
     /// 音量，存的是 f32 的位模式。
     pub volume_bits: AtomicU32,
+    /// 播放速度（1.0 = 原速），f32 位模式。位置时钟按它缩放。
+    speed_bits: AtomicU32,
     /// 曲目播完的序号。
     pub finished_serial: AtomicU64,
     /// 当前曲目在队列里的下标；`u64::MAX` 表示没有。
@@ -160,6 +162,7 @@ impl Shared {
             position_ms: AtomicU64::new(0),
             duration_ms: AtomicU64::new(0),
             volume_bits: AtomicU32::new(0.8f32.to_bits()),
+            speed_bits: AtomicU32::new(1.0f32.to_bits()),
             finished_serial: AtomicU64::new(0),
             queue_index: AtomicU64::new(u64::MAX),
             repeat: AtomicU8::new(0),
@@ -283,6 +286,20 @@ impl Shared {
             return 0.0;
         }
         (volume * volume).clamp(0.0, 1.0)
+    }
+
+    pub fn speed(&self) -> f32 {
+        f32::from_bits(self.speed_bits.load(Ordering::Relaxed)).clamp(0.25, 4.0)
+    }
+
+    pub fn set_speed(&self, speed: f32) {
+        self.speed_bits
+            .store(speed.clamp(0.25, 4.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// 当前位置（秒）。解码线程改速度时要拿它重新对齐。
+    pub fn position_seconds(&self) -> f64 {
+        self.position_ms.load(Ordering::Relaxed) as f64 / 1000.0
     }
 
     pub fn seek_to(&self, seconds: f64) {

@@ -4,6 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use ngy_audio_engine::PlaybackState;
@@ -15,6 +16,7 @@ impl PlayerView {
     pub(super) fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let border = theme.border;
+        let muted = theme.muted;
         let muted_foreground = theme.muted_foreground;
 
         let position = self
@@ -81,7 +83,18 @@ impl PlayerView {
                     .w(px(220.0))
                     .gap_2()
                     .items_center()
-                    .child(div().text_xs().text_color(muted_foreground).child(count)),
+                    .child(div().text_xs().text_color(muted_foreground).child(count))
+                    // 变速时留一个角标：菜单关掉之后界面还得看得出当前不是原速。
+                    .when((self.speed - 1.0).abs() > 0.001, |this| {
+                        this.child(
+                            div()
+                                .px_1()
+                                .rounded_md()
+                                .bg(muted)
+                                .text_xs()
+                                .child(format!("{:.2}×", self.speed)),
+                        )
+                    }),
             )
             .child(self.render_transport(cx))
             .child(
