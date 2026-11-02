@@ -88,14 +88,24 @@ impl PlayerView {
             );
         }
 
+        // 纵向滚动放在最外层，左右两列是它的子元素：滚一次两边一起动，
+        // 不需要拿两个句柄去手动对齐。横向滚动仍然只在右列内部。
         root.child(
-            h_flex()
+            div()
+                .id("daw-timeline-body")
                 .flex_1()
                 .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.timeline_vscroll)
                 .border_t_1()
                 .border_color(border)
-                .child(self.render_track_heads(cx))
-                .child(self.render_timeline_canvas(cx)),
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_start()
+                        .child(self.render_track_heads(cx))
+                        .child(self.render_timeline_canvas(cx)),
+                ),
         )
         .into_any_element()
     }
@@ -212,7 +222,8 @@ impl PlayerView {
         let foreground = theme.foreground;
         let muted_foreground = theme.muted_foreground;
 
-        let mut column = v_flex().w(px(TRACK_HEAD_WIDTH)).flex_none().h_full();
+        // 高度由轨道数量撑开；外层纵向滚动负责显示超出视口的部分。
+        let mut column = v_flex().w(px(TRACK_HEAD_WIDTH)).flex_none();
         // 和右侧标尺同高，保证第一行轨道对齐。
         column = column.child(
             div()
@@ -343,9 +354,9 @@ impl PlayerView {
         if self.project.tracks.is_empty() {
             column = column.child(
                 div()
-                    .flex_1()
+                    .h(px(TRACK_HEIGHT))
                     .px_3()
-                    .py_4()
+                    .py_3()
                     .text_xs()
                     .text_color(muted_foreground)
                     .child("还没有轨道。点上面的「添加轨道…」。"),
@@ -376,7 +387,7 @@ impl PlayerView {
             .map(|engine| engine.position_seconds())
             .unwrap_or(0.0);
 
-        let mut canvas = v_flex().w(px(width)).h_full().relative();
+        let mut canvas = v_flex().w(px(width)).relative();
 
         // —— 标尺 ——
         let mut ruler = div()
@@ -433,8 +444,7 @@ impl PlayerView {
         div()
             .id("daw-timeline-canvas")
             .flex_1()
-            .min_h_0()
-            .h_full()
+            .min_w_0()
             .overflow_x_scroll()
             .track_scroll(&self.timeline_scroll)
             .child(canvas)

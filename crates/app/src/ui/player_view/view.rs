@@ -106,6 +106,8 @@ pub struct PlayerView {
     pub(super) redo: Vec<Project>,
     /// 时间线的横向滚动位置。
     pub(super) timeline_scroll: ScrollHandle,
+    /// 时间线的纵向滚动位置。左右两列放在同一个滚动容器里，所以一个句柄就够。
+    pub(super) timeline_vscroll: ScrollHandle,
 }
 
 impl PlayerView {
@@ -264,6 +266,7 @@ impl PlayerView {
             undo: Vec::new(),
             redo: Vec::new(),
             timeline_scroll: ScrollHandle::new(),
+            timeline_vscroll: ScrollHandle::new(),
         };
 
         // 设置是在构造完之后才读到的，这里把开关同步给引擎。
