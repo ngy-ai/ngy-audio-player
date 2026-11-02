@@ -101,6 +101,9 @@ pub struct PlayerView {
     pub(super) timeline_zoom: f32,
     /// 时间线里的一次性提示（保存结果、加轨失败等）。
     pub(super) daw_notice: Option<(String, Instant)>,
+    /// 撤销 / 重做栈：存整份工程快照。工程只有几 KB，比维护编辑命令表省事得多。
+    pub(super) undo: Vec<Project>,
+    pub(super) redo: Vec<Project>,
 }
 
 impl PlayerView {
@@ -256,6 +259,8 @@ impl PlayerView {
             project_path: None,
             timeline_zoom: DEFAULT_ZOOM,
             daw_notice: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
         };
 
         // 设置是在构造完之后才读到的，这里把开关同步给引擎。

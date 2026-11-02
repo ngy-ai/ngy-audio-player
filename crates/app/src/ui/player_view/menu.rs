@@ -39,6 +39,10 @@ pub(super) enum MenuAction {
     ResetTrackGain(u64),
     /// 时间线：删掉整条轨道。
     RemoveTimelineTrack(u64),
+    /// 时间线：撤销上一步编辑。
+    Undo,
+    /// 时间线：重做刚撤销的一步。
+    Redo,
     /// 给当前曲目挑一份 `.lrc`。
     LoadLyrics,
     /// 打开格式转换对话框。
@@ -198,6 +202,8 @@ impl PlayerView {
             MenuAction::RemoveClip(clip) => self.remove_timeline_clip(clip, cx),
             MenuAction::ResetTrackGain(track) => self.reset_track_gain(track, cx),
             MenuAction::RemoveTimelineTrack(track) => self.remove_timeline_track(track, cx),
+            MenuAction::Undo => self.undo(cx),
+            MenuAction::Redo => self.redo(cx),
             MenuAction::LoadLyrics => self.pick_lyrics(window, cx),
             MenuAction::ConvertFormats => self.open_convert_dialog(window, cx),
             MenuAction::DefaultPlayer => self.open_default_dialog(window, cx),
@@ -359,6 +365,20 @@ impl PlayerView {
             .item(menu_item(&file_view, MenuAction::Quit, "退出", None, false))
         });
 
+        let edit_view = view.clone();
+        let can_undo = self.can_undo();
+        let can_redo = self.can_redo();
+        let edit_menu = top("menu-edit-button", "编辑").dropdown_menu(move |menu, _, _| {
+            menu.item(
+                menu_item(&edit_view, MenuAction::Undo, "撤销", None, false)
+                    .disabled(!can_undo),
+            )
+            .item(
+                menu_item(&edit_view, MenuAction::Redo, "重做", None, false)
+                    .disabled(!can_redo),
+            )
+        });
+
         let play_view = view.clone();
         let replay_gain = self.replay_gain;
         let speed = self.speed;
@@ -457,6 +477,7 @@ impl PlayerView {
             .gap_1()
             .items_center()
             .child(slot("menu-file", file_menu.into_any_element()))
+            .child(slot("menu-edit", edit_menu.into_any_element()))
             .child(slot("menu-play", play_menu.into_any_element()))
             .child(slot("menu-view", view_menu.into_any_element()))
             .when(supports_shell, |this| {

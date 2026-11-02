@@ -34,6 +34,23 @@ impl Render for PlayerView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
+                    // 撤销只在时间线里有意义：播放列表的增删是另一套状态。
+                    "z" if this.mode == ViewMode::Timeline
+                        && (event.keystroke.modifiers.control
+                            || event.keystroke.modifiers.platform) =>
+                    {
+                        if event.keystroke.modifiers.shift {
+                            this.redo(cx);
+                        } else {
+                            this.undo(cx);
+                        }
+                    }
+                    "y" if this.mode == ViewMode::Timeline
+                        && (event.keystroke.modifiers.control
+                            || event.keystroke.modifiers.platform) =>
+                    {
+                        this.redo(cx);
+                    }
                     // 两套视图各有自己的传输控制，空格键跟着当前视图走。
                     "space" => {
                         if this.mode == ViewMode::Timeline {

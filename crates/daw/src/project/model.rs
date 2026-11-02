@@ -20,6 +20,12 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const MIN_GAIN_DB: f32 = -60.0;
 pub const MAX_GAIN_DB: f32 = 24.0;
 
+/// 切分时在切点两侧各留的淡化长度（帧）。
+///
+/// 硬切是个阶跃，会在频谱上铺开一片「咔嗒」；5 ms 的斜坡听不出来，
+/// 又足够把阶跃磨掉。按固定帧数而不是秒，是为了让模型不依赖采样率。
+const SPLIT_FADE: Frames = 240;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Project {
     pub version: u32,
@@ -154,11 +160,11 @@ impl Project {
         // 右半段要从素材里「切点对应」的位置接着读，不是从头。
         right.offset = clip.offset + left_length;
         right.length = clip.length - left_length;
-        right.fade_in = 0;
+        right.fade_in = SPLIT_FADE.min(right.length / 2);
 
         let left = &mut self.tracks[track_index].clips[clip_index];
         left.length = left_length;
-        left.fade_out = 0;
+        left.fade_out = SPLIT_FADE.min(left_length / 2);
 
         self.tracks[track_index].clips.insert(clip_index + 1, right);
         Some(new_id)
@@ -166,6 +172,13 @@ impl Project {
 
     pub fn track(&self, track_id: u64) -> Option<&Track> {
         self.tracks.iter().find(|track| track.id == track_id)
+    }
+
+    pub fn clip(&self, clip_id: u64) -> Option<&Clip> {
+        self.tracks
+            .iter()
+            .flat_map(|track| track.clips.iter())
+            .find(|clip| clip.id == clip_id)
     }
 
     pub fn track_mut(&mut self, track_id: u64) -> Option<&mut Track> {
@@ -503,12 +516,27 @@ mod tests {
         assert_eq!(right.start, 2500);
         assert_eq!(right.id, right_id);
 
-        // 切点两侧不该凭空长出淡化。
-        assert_eq!(left.fade_out, 0);
-        assert_eq!(right.fade_in, 0);
+        // 切点两侧各留一小段斜坡，避免硬切的咔嗒声。
+        assert_eq!(left.fade_out, SPLIT_FADE);
+        assert_eq!(right.fade_in, SPLIT_FADE);
         // 外侧的淡化保留。
         assert_eq!(left.fade_in, 100);
         assert_eq!(right.fade_out, 100);
+    }
+
+    #[test]
+    fn split_fade_never_exceeds_the_shorter_half() {
+        let mut project = project();
+        let track = project.add_track("轨 1");
+        let clip_id = project
+            .add_clip(track, Clip::new("a.wav".into(), 0, 100))
+            .unwrap();
+        project.split_clip(clip_id, 50).unwrap();
+
+        let clips = &project.track(track).unwrap().clips;
+        // 50 帧的一半是 25，比 240 短，淡化必须跟着缩。
+        assert_eq!(clips[0].fade_out, 25);
+        assert_eq!(clips[1].fade_in, 25);
     }
 
     #[test]

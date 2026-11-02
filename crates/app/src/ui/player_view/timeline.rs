@@ -33,6 +33,9 @@ pub(super) enum ViewMode {
 struct ClipDrag {
     clip_id: u64,
     title: String,
+    /// 鼠标在片段内的抓取位置（像素）。拖拽预览构造时才拿得到，靠共享单元回填，
+    /// 落点减去它，片段左边缘才不会跳到鼠标下面。
+    grab: Rc<Cell<f32>>,
 }
 
 impl Render for ClipDrag {
@@ -450,7 +453,7 @@ impl PlayerView {
             .on_drop({
                 let drop_x = drop_x.clone();
                 cx.listener(move |this, drag: &ClipDrag, _, cx| {
-                    this.drop_clip(drag.clip_id, track_id, drop_x.get(), cx);
+                    this.drop_clip(drag.clip_id, track_id, drop_x.get(), drag.grab.get(), cx);
                 })
             });
 
@@ -478,8 +481,12 @@ impl PlayerView {
                     ClipDrag {
                         clip_id,
                         title: title.clone(),
+                        grab: Rc::new(Cell::new(0.0)),
                     },
-                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                    |drag, position, _, cx| {
+                        drag.grab.set(f32::from(position.x));
+                        cx.new(|_| drag.clone())
+                    },
                 )
                 .context_menu({
                     let view = cx.entity().downgrade();

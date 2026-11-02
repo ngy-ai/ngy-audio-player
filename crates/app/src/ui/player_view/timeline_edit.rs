@@ -19,7 +19,52 @@ use super::view::PlayerView;
 const MIN_ZOOM: f32 = 4.0;
 const MAX_ZOOM: f32 = 400.0;
 
+/// 撤销栈最多留多少步。工程快照只有几 KB，但也不该无限长。
+const UNDO_LIMIT: usize = 100;
+
 impl PlayerView {
+    /// 任何会改工程的操作，都在动手之前压一份快照。
+    ///
+    /// 快照式比命令式省事：不用给每种编辑写 revert，也不会因为漏写 revert
+    /// 让撤销把状态改坏。代价是每步几百 KB 内存，100 步封顶。
+    fn push_undo(&mut self) {
+        self.undo.push(self.project.clone());
+        if self.undo.len() > UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub(super) fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub(super) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
+        let Some(previous) = self.undo.pop() else {
+            return;
+        };
+        let current = std::mem::replace(&mut self.project, previous);
+        self.redo.push(current);
+        self.sync_project();
+        self.daw_notice = Some(("已撤销".into(), Instant::now()));
+        cx.notify();
+    }
+
+    pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
+        let Some(next) = self.redo.pop() else {
+            return;
+        };
+        let current = std::mem::replace(&mut self.project, next);
+        self.undo.push(current);
+        self.sync_project();
+        self.daw_notice = Some(("已重做".into(), Instant::now()));
+        cx.notify();
+    }
+
     pub(super) fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
         if self.mode == mode {
             return;
@@ -63,6 +108,9 @@ impl PlayerView {
         let rate = self.project.sample_rate;
         self.project = Project::new("未命名工程", rate);
         self.project_path = None;
+        // 新工程不是「上一份工程的一步编辑」，撤销不该退回去。
+        self.undo.clear();
+        self.redo.clear();
         if let Some(engine) = &self.daw {
             engine.set_project(self.project.clone());
         }
@@ -102,31 +150,40 @@ impl PlayerView {
 
     /// 片段被拖到 `track_id` 轨的 `x` 像素处：换算成帧再改起点（跨轨也可以）。
     ///
-    /// 现在按「左边缘跟随落点」处理，不记抓取偏移；拖动长片段时开头会跳一下。
+    /// `grab` 是抓取点在片段内的像素位置，减掉它片段才不会跳到鼠标下面。
     pub(super) fn drop_clip(
         &mut self,
         clip_id: u64,
         track_id: u64,
         x: f32,
+        grab: f32,
         cx: &mut Context<Self>,
     ) {
-        let seconds = (x / self.timeline_zoom).max(0.0) as f64;
-        let start = seconds_to_frames(seconds, self.project.sample_rate);
-        if self
-            .project
-            .move_clip_to_track(clip_id, track_id, start)
+        // 先确认片段和目标轨都还在，避免往撤销栈里塞一步空操作。
+        if self.project.clip(clip_id).is_none()
+            || !self.project.tracks.iter().any(|track| track.id == track_id)
         {
+            return;
+        }
+        self.push_undo();
+
+        let seconds = ((x - grab).max(0.0) / self.timeline_zoom) as f64;
+        let start = seconds_to_frames(seconds, self.project.sample_rate);
+        if self.project.move_clip_to_track(clip_id, track_id, start) {
             self.sync_project();
             cx.notify();
         }
     }
 
     pub(super) fn remove_timeline_clip(&mut self, clip_id: u64, cx: &mut Context<Self>) {
-        if self.project.remove_clip(clip_id).is_some() {
-            self.sync_project();
-            self.daw_notice = Some(("片段已删除".into(), Instant::now()));
-            cx.notify();
+        if self.project.clip(clip_id).is_none() {
+            return;
         }
+        self.push_undo();
+        self.project.remove_clip(clip_id);
+        self.sync_project();
+        self.daw_notice = Some(("片段已删除".into(), Instant::now()));
+        cx.notify();
     }
 
     pub(super) fn split_clip_at_playhead(&mut self, clip_id: u64, cx: &mut Context<Self>) {
@@ -137,64 +194,77 @@ impl PlayerView {
                 seconds_to_frames(engine.position_seconds(), self.project.sample_rate)
             })
             .unwrap_or(0);
-        if self.project.split_clip(clip_id, position).is_some() {
-            self.sync_project();
-            self.daw_notice = Some(("已在播放头处切分".into(), Instant::now()));
-        } else {
+
+        let inside = self
+            .project
+            .clip(clip_id)
+            .is_some_and(|clip| position > clip.start && position < clip.end());
+        if !inside {
             self.daw_notice = Some(("把播放头移到片段中间再切".into(), Instant::now()));
+            cx.notify();
+            return;
         }
+
+        self.push_undo();
+        self.project.split_clip(clip_id, position);
+        self.sync_project();
+        self.daw_notice = Some(("已在播放头处切分".into(), Instant::now()));
         cx.notify();
     }
 
     pub(super) fn nudge_track_gain(&mut self, track_id: u64, delta: f32, cx: &mut Context<Self>) {
-        let mut changed = false;
+        if self.project.track(track_id).is_none() {
+            return;
+        }
+        self.push_undo();
         if let Some(track) = self.project.track_mut(track_id) {
             track.gain_db = (track.gain_db + delta).clamp(MIN_GAIN_DB, MAX_GAIN_DB);
-            changed = true;
         }
-        if changed {
-            self.sync_project();
-            cx.notify();
-        }
+        self.sync_project();
+        cx.notify();
     }
 
     pub(super) fn reset_track_gain(&mut self, track_id: u64, cx: &mut Context<Self>) {
-        let mut changed = false;
+        if self.project.track(track_id).is_none() {
+            return;
+        }
+        self.push_undo();
         if let Some(track) = self.project.track_mut(track_id) {
             track.gain_db = 0.0;
-            changed = true;
         }
-        if changed {
-            self.sync_project();
-            cx.notify();
-        }
+        self.sync_project();
+        cx.notify();
     }
 
     pub(super) fn toggle_track_mute(&mut self, track_id: u64, cx: &mut Context<Self>) {
-        let mut changed = false;
+        if self.project.track(track_id).is_none() {
+            return;
+        }
+        self.push_undo();
         if let Some(track) = self.project.track_mut(track_id) {
             track.mute = !track.mute;
-            changed = true;
         }
-        if changed {
-            self.sync_project();
-            cx.notify();
-        }
+        self.sync_project();
+        cx.notify();
     }
 
     pub(super) fn toggle_track_solo(&mut self, track_id: u64, cx: &mut Context<Self>) {
-        let mut changed = false;
+        if self.project.track(track_id).is_none() {
+            return;
+        }
+        self.push_undo();
         if let Some(track) = self.project.track_mut(track_id) {
             track.solo = !track.solo;
-            changed = true;
         }
-        if changed {
-            self.sync_project();
-            cx.notify();
-        }
+        self.sync_project();
+        cx.notify();
     }
 
     pub(super) fn remove_timeline_track(&mut self, track_id: u64, cx: &mut Context<Self>) {
+        if self.project.track(track_id).is_none() {
+            return;
+        }
+        self.push_undo();
         self.project.tracks.retain(|track| track.id != track_id);
         self.sync_project();
         cx.notify();
@@ -253,6 +323,7 @@ impl PlayerView {
             meta.title.clone()
         };
 
+        self.push_undo();
         let track_id = self.project.add_track(name);
         self.project
             .add_clip(track_id, Clip::new(path, 0, length));
@@ -335,6 +406,9 @@ impl PlayerView {
                         let rate_changed = project.sample_rate != this.project.sample_rate;
                         this.project = project;
                         this.project_path = Some(path);
+                        // 打开的是另一份工程，之前那份的撤销历史不该跟过来。
+                        this.undo.clear();
+                        this.redo.clear();
                         if this.mode == ViewMode::Timeline {
                             if rate_changed {
                                 this.daw = None;
