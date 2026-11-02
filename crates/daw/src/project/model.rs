@@ -131,8 +131,8 @@ impl Project {
     /// 在绝对帧 `at` 把片段切成两段，返回右半段的新 id。
     ///
     /// `at` 必须严格落在片段内部，边界上切没有意义。
-    /// 切点两侧的淡入淡出直接归零：要交叉淡化得先知道切点附近有没有信号，
-    /// 那是后面的事；现在至少不会凭空给片段加上淡出。
+    /// 切点两侧各留一小段斜坡（[`SPLIT_FADE`]），避免硬切的咔嗒声；
+    /// 外侧原有的淡入淡出保留，但不能超过分到的那半段本身。
     pub fn split_clip(&mut self, clip_id: u64, at: Frames) -> Option<u64> {
         let (track_index, clip_index) =
             self.tracks
@@ -161,9 +161,12 @@ impl Project {
         right.offset = clip.offset + left_length;
         right.length = clip.length - left_length;
         right.fade_in = SPLIT_FADE.min(right.length / 2);
+        // 外侧淡化跟着半段缩：900 帧的淡出不能挂在只剩 700 帧的右段上。
+        right.fade_out = right.fade_out.min(right.length);
 
         let left = &mut self.tracks[track_index].clips[clip_index];
         left.length = left_length;
+        left.fade_in = left.fade_in.min(left_length);
         left.fade_out = SPLIT_FADE.min(left_length / 2);
 
         self.tracks[track_index].clips.insert(clip_index + 1, right);
@@ -544,6 +547,23 @@ mod tests {
         // 50 帧的一半是 25，比 240 短，淡化必须跟着缩。
         assert_eq!(clips[0].fade_out, 25);
         assert_eq!(clips[1].fade_in, 25);
+    }
+
+    #[test]
+    fn split_clamps_outer_fades_to_each_half() {
+        let mut project = project();
+        let track = project.add_track("轨 1");
+        let mut original = Clip::new("a.wav".into(), 0, 1000);
+        // 两端的淡化都盖住了整个片段，切完后各自只能落在自己那半段里。
+        original.fade_in = 900;
+        original.fade_out = 900;
+        let clip_id = project.add_clip(track, original).unwrap();
+
+        project.split_clip(clip_id, 300).unwrap();
+
+        let clips = &project.track(track).unwrap().clips;
+        assert_eq!(clips[0].fade_in, 300);
+        assert_eq!(clips[1].fade_out, 700);
     }
 
     #[test]
