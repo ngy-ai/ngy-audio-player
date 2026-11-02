@@ -24,6 +24,7 @@ pub mod meta;
 pub mod output;
 pub mod resample;
 pub mod state;
+pub mod stretch;
 pub mod waveform;
 
 pub use decode::{Backend, Decoder, StreamSpec};

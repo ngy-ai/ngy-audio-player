@@ -14,7 +14,7 @@ use crate::state::Shared;
 
 use super::queue::Queue;
 use super::session::{
-    Prepared, Session, build_resampler, prepare_session, start_session, start_session_seamless,
+    Prepared, Session, build_stretch, prepare_session, start_session, start_session_seamless,
 };
 use super::{Command, Track};
 
@@ -110,25 +110,24 @@ pub(super) fn decode_loop(
                     // 预读好的那首是按旧速度打开的，扔掉重来。
                     prefetched = None;
                     if let Some(active) = session.as_mut() {
-                        match build_resampler(active.spec, target_rate, speed) {
-                            Ok(resampler) => {
-                                active.resampler = resampler;
-                                // 缓冲里压着的还是旧速度的音频：倒掉并从当前位置重新对齐，
-                                // 否则改完速度要先听完那两秒才生效，进度条还会和声音脱节。
-                                let position = shared.position_seconds();
-                                if active
-                                    .decoder
-                                    .seek(Duration::from_secs_f64(position))
-                                    .is_ok()
-                                {
-                                    active.pending.clear();
-                                    active.finished = false;
-                                    active.drain_deadline = None;
-                                    shared.seek_to(position);
-                                    flush_and_wait(&shared);
-                                }
+                        // 换速度只重建伸缩器：重采样比例与速度无关，音调不会跟着变。
+                        active.stretch = build_stretch(active.spec, speed);
+                        // 缓冲里压着的还是旧速度的音频：倒掉并从当前位置重新对齐，
+                        // 否则改完速度要先听完那两秒才生效，进度条还会和声音脱节。
+                        let position = shared.position_seconds();
+                        if active
+                            .decoder
+                            .seek(Duration::from_secs_f64(position))
+                            .is_ok()
+                        {
+                            if let Some(stretch) = active.stretch.as_mut() {
+                                stretch.reset();
                             }
-                            Err(error) => shared.set_error(format!("变速失败：{error:#}")),
+                            active.pending.clear();
+                            active.finished = false;
+                            active.drain_deadline = None;
+                            shared.seek_to(position);
+                            flush_and_wait(&shared);
                         }
                     }
                 }
@@ -149,6 +148,9 @@ pub(super) fn decode_loop(
                             let _ = session.decoder.seek(Duration::ZERO);
                             if let Some(resampler) = session.resampler.as_mut() {
                                 resampler.reset();
+                            }
+                            if let Some(stretch) = session.stretch.as_mut() {
+                                stretch.reset();
                             }
                             session.finished = false;
                             session.drain_deadline = None;
@@ -178,6 +180,9 @@ pub(super) fn decode_loop(
                             Ok(()) => {
                                 if let Some(resampler) = session.resampler.as_mut() {
                                     resampler.reset();
+                                }
+                                if let Some(stretch) = session.stretch.as_mut() {
+                                    stretch.reset();
                                 }
                                 session.finished = false;
                                 session.drain_deadline = None;
@@ -286,10 +291,24 @@ pub(super) fn decode_loop(
         // —— 5. 解一块 ——
         match active.decoder.next_chunk() {
             Ok(Some(chunk)) => {
-                let mut out = Vec::with_capacity(chunk.len());
+                // 先做时间伸缩（变速不变调），再重采样到设备采样率。
+                let mut stretched = Vec::new();
+                let input: &[f32] = match active.stretch.as_mut() {
+                    Some(stretch) => {
+                        stretch.push(&chunk, &mut stretched);
+                        &stretched
+                    }
+                    None => &chunk,
+                };
+                if input.is_empty() {
+                    // 伸缩器还在攒第一帧，这一轮没有可写的内容。
+                    continue;
+                }
+
+                let mut out = Vec::with_capacity(input.len());
                 match active.resampler.as_mut() {
-                    Some(resampler) => resampler.process(&chunk, &mut out),
-                    None => out = chunk,
+                    Some(resampler) => resampler.process(input, &mut out),
+                    None => out.extend_from_slice(input),
                 }
                 let written = producer.push_slice(&out);
                 if written < out.len() {
@@ -297,15 +316,25 @@ pub(super) fn decode_loop(
                 }
             }
             Ok(None) => {
-                // 把重采样器里剩的尾巴也送出去。
-                if let Some(resampler) = active.resampler.as_mut() {
-                    let mut tail = Vec::new();
-                    resampler.finish(&mut tail);
-                    if !tail.is_empty() {
-                        let written = producer.push_slice(&tail);
-                        if written < tail.len() {
-                            active.pending.extend_from_slice(&tail[written..]);
+                // 伸缩器和重采样器里都可能还压着尾巴，按顺序都挤干净。
+                let mut feed = Vec::new();
+                if let Some(stretch) = active.stretch.as_mut() {
+                    stretch.finish(&mut feed);
+                }
+                let mut out = Vec::new();
+                match active.resampler.as_mut() {
+                    Some(resampler) => {
+                        if !feed.is_empty() {
+                            resampler.process(&feed, &mut out);
                         }
+                        resampler.finish(&mut out);
+                    }
+                    None => out = feed,
+                }
+                if !out.is_empty() {
+                    let written = producer.push_slice(&out);
+                    if written < out.len() {
+                        active.pending.extend_from_slice(&out[written..]);
                     }
                 }
                 active.finished = true;

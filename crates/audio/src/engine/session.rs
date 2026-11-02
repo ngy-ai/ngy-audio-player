@@ -9,6 +9,7 @@ use std::time::Instant;
 use crate::decode::{self, Decoder, StreamSpec};
 use crate::resample::StreamResampler;
 use crate::state::Shared;
+use crate::stretch::TimeStretch;
 
 use super::Track;
 
@@ -17,6 +18,8 @@ pub(super) struct Session {
     /// 源流参数：变速时要按它重建重采样器。
     pub(super) spec: StreamSpec,
     pub(super) resampler: Option<StreamResampler>,
+    /// 变速用的时间伸缩器。1 倍速时为 `None`，完全不占 CPU。
+    pub(super) stretch: Option<TimeStretch>,
     /// 上次没塞进环形缓冲的样本（缓冲满时会出现）。
     pub(super) pending: Vec<f32>,
     pub(super) finished: bool,
@@ -35,30 +38,30 @@ pub(super) struct Prepared {
     decoder: Box<dyn Decoder>,
     spec: StreamSpec,
     resampler: Option<StreamResampler>,
+    stretch: Option<TimeStretch>,
 }
 
-/// 按播放速度算重采样目标。
+/// 重采样器只负责「源采样率 → 设备采样率」，和速度无关。
 ///
-/// 变速就是改这个比例：设备仍按 `target_rate` 消费，重采样器多吐或少吐，
-/// 素材就快放或慢放。代价是音调跟着变（磁带效应），不是时间伸缩。
-pub(super) fn resample_target(target_rate: u32, speed: f32) -> u32 {
-    ((target_rate as f32 * speed).round() as u32).clamp(8_000, 384_000)
-}
-
+/// 速度交给 [`crate::stretch::TimeStretch`]：改重采样比例会让音调跟着变，
+/// 那是磁带机效果，不是播放器该有的。
 pub(super) fn build_resampler(
     spec: StreamSpec,
     target_rate: u32,
-    speed: f32,
 ) -> anyhow::Result<Option<StreamResampler>> {
-    let target = resample_target(target_rate, speed);
-    if spec.rate == target {
+    if spec.rate == target_rate {
         return Ok(None);
     }
     Ok(Some(StreamResampler::new(
         spec.rate,
-        target,
+        target_rate,
         spec.channels.max(1) as usize,
     )?))
+}
+
+/// 速度不是 1 才建伸缩器：1 倍速时完全旁路，连一次拷贝都不做。
+pub(super) fn build_stretch(spec: StreamSpec, speed: f32) -> Option<TimeStretch> {
+    ((speed - 1.0).abs() > 0.001).then(|| TimeStretch::new(spec.rate, spec.channels, speed))
 }
 
 /// 打开一条解码流，但不碰任何共享状态 —— 给「提前读下一首」用。
@@ -69,11 +72,13 @@ pub(super) fn prepare_session(
 ) -> anyhow::Result<Prepared> {
     let decoder = decode::open_range(&track.path, target_rate, track.window)?;
     let spec = decoder.spec();
-    let resampler = build_resampler(spec, target_rate, speed)?;
+    let resampler = build_resampler(spec, target_rate)?;
+    let stretch = build_stretch(spec, speed);
     Ok(Prepared {
         decoder,
         spec,
         resampler,
+        stretch,
     })
 }
 
@@ -110,6 +115,7 @@ fn activate(shared: &Arc<Shared>, track: &Track, prepared: Prepared) -> Session 
         decoder: prepared.decoder,
         spec: prepared.spec,
         resampler: prepared.resampler,
+        stretch: prepared.stretch,
         pending: Vec::new(),
         finished: false,
         drain_deadline: None,
@@ -122,22 +128,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn speed_scales_the_resample_target() {
-        assert_eq!(resample_target(48_000, 1.0), 48_000);
-        assert_eq!(resample_target(48_000, 2.0), 96_000);
-        assert_eq!(resample_target(48_000, 0.5), 24_000);
-        // 极端值也不能算出 0 Hz 或离谱的比率。
-        assert_eq!(resample_target(8_000, 0.25), 8_000);
-        assert_eq!(resample_target(192_000, 4.0), 384_000);
-    }
-
-    #[test]
-    fn unchanged_speed_needs_no_resampler() {
+    fn same_rate_needs_no_resampler() {
         let spec = StreamSpec {
             rate: 48_000,
             channels: 2,
         };
-        assert!(build_resampler(spec, 48_000, 1.0).unwrap().is_none());
-        assert!(build_resampler(spec, 48_000, 1.5).unwrap().is_some());
+        assert!(build_resampler(spec, 48_000).unwrap().is_none());
+        assert!(build_resampler(spec, 44_100).unwrap().is_some());
+    }
+
+    #[test]
+    fn only_non_default_speed_needs_a_stretcher() {
+        let spec = StreamSpec {
+            rate: 48_000,
+            channels: 2,
+        };
+        assert!(build_stretch(spec, 1.0).is_none());
+        assert!(build_stretch(spec, 1.5).is_some());
+        assert!(build_stretch(spec, 0.5).is_some());
     }
 }
