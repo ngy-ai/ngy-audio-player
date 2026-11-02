@@ -16,6 +16,7 @@ pub mod cue;
 pub mod decode;
 pub mod engine;
 pub mod format;
+pub mod loudness;
 pub mod meta;
 pub mod output;
 pub mod resample;
@@ -23,6 +24,7 @@ pub mod state;
 
 pub use decode::{Backend, Decoder, StreamSpec};
 pub use engine::{Player, Track, placeholder_track};
+pub use loudness::Reading;
 pub use meta::{CoverArt, TimeWindow, TrackMeta};
 pub use state::{PlaybackState, QueueMode, Repeat, Snapshot};
 

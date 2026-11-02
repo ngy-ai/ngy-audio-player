@@ -7,6 +7,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
+use ngy_audio_engine::Reading;
+
 use super::super::view::PlayerView;
 
 /// 频谱条区域高度。
@@ -83,15 +85,62 @@ impl PlayerView {
             .max_w(px(420.0))
             .items_end()
             .gap(px(2.0))
-            .children(self.levels.iter().map(|level| {
+            .children(self.levels.iter().enumerate().map(|(band, level)| {
                 // 静音时留一条 2px 的基线：看起来像「待机」，而不是界面画错了。
                 let height = (level * SPECTRUM_HEIGHT).max(2.0);
-                div()
+                let peak = self.peaks.get(band).copied().unwrap_or(*level).max(*level);
+                // 峰值线不能比柱子还低，也不能顶出画布。
+                let peak_top = (peak * SPECTRUM_HEIGHT)
+                    .max(height + 2.0)
+                    .min(SPECTRUM_HEIGHT);
+                // 四段竖着堆：顶部留白 → 峰值线 → 峰值与柱顶之间的空隙 → 柱子。
+                // 这样不用绝对定位就能画出「保持线」。
+                v_flex()
                     .flex_1()
-                    .h(px(height))
-                    .rounded(px(2.0))
-                    .bg(primary.opacity(0.30 + 0.70 * level))
+                    .h_full()
+                    .justify_end()
+                    .child(div().h(px((SPECTRUM_HEIGHT - peak_top).max(0.0))))
+                    .child(
+                        div()
+                            .h(px(1.5))
+                            .w_full()
+                            .rounded(px(1.0))
+                            .bg(primary.opacity(0.55)),
+                    )
+                    .child(div().h(px((peak_top - height).max(0.0))).w_full())
+                    .child(
+                        div()
+                            .h(px(height))
+                            .w_full()
+                            .rounded(px(2.0))
+                            .bg(primary.opacity(0.30 + 0.70 * level)),
+                    )
             }));
+
+        // 响度表：积分 / 短时 / 瞬时 + 真峰值。静音时显示「—」，不显示 -inf。
+        let loudness = self
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.loudness)
+            .unwrap_or(Reading::SILENT);
+        let scale_row = h_flex()
+            .w_full()
+            .max_w(px(420.0))
+            .gap_3()
+            .items_center()
+            .text_xs()
+            .text_color(muted_foreground)
+            .child(div().child(format!("积分 {}", db_text(loudness.integrated))))
+            .child(div().child(format!("短时 {}", db_text(loudness.short_term))))
+            .child(div().child(format!("瞬时 {}", db_text(loudness.momentary))))
+            .child(div().child(format!("真峰 {} dBTP", db_text(loudness.true_peak))));
+
+        let spectrum_block = v_flex()
+            .w_full()
+            .items_center()
+            .gap_1()
+            .child(spectrum_element)
+            .child(scale_row);
 
         let title_block = v_flex()
             .w_full()
@@ -146,8 +195,17 @@ impl PlayerView {
                     // 标题在顶部、频谱在底部，中间整块留给歌词。
                     .child(title_block)
                     .child(self.render_lyrics(cx))
-                    .child(spectrum_element),
+                    .child(spectrum_block),
             )
             .into_any_element()
+    }
+}
+
+/// 读数转文本：-inf（静音）显示成「—」，其它保留一位小数。
+fn db_text(value: f32) -> String {
+    if value.is_finite() {
+        format!("{value:.1}")
+    } else {
+        "—".into()
     }
 }

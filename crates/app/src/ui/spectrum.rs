@@ -20,6 +20,8 @@ pub struct Spectrum {
     window: Vec<f32>,
     buffer: Vec<Complex<f32>>,
     levels: Vec<f32>,
+    /// 峰值保持：只缓慢回落，方便看出每一段的最高点。
+    peaks: Vec<f32>,
     /// 每根柱子的频率上界（bin 下标）。
     edges: Vec<usize>,
 }
@@ -51,8 +53,14 @@ impl Spectrum {
             window,
             buffer: vec![Complex::default(); FFT_SIZE],
             levels: vec![0.0; bands],
+            peaks: vec![0.0; bands],
             edges,
         }
+    }
+
+    /// 每根柱子的峰值（0..1），画成柱子上方的一条细线。
+    pub fn peaks(&self) -> &[f32] {
+        &self.peaks
     }
 
     /// 用最新的一段样本刷新柱子，返回 0..1 的电平。
@@ -87,6 +95,8 @@ impl Spectrum {
             } else {
                 previous * 0.72 + normalized * 0.28
             };
+            // 峰值比柱子落得更慢：柱子一落，峰值线还能停在高处让人看清高点。
+            self.peaks[band] = (self.peaks[band] * 0.985).max(self.levels[band]);
         }
         &self.levels
     }
@@ -94,6 +104,9 @@ impl Spectrum {
     pub fn silence(&mut self) -> &[f32] {
         for level in &mut self.levels {
             *level *= 0.6;
+        }
+        for peak in &mut self.peaks {
+            *peak *= 0.9;
         }
         &self.levels
     }

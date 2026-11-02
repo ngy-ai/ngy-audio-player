@@ -18,6 +18,7 @@ use cpal::{FromSample, SizedSample};
 use ringbuf::HeapRb;
 use ringbuf::traits::Consumer as _;
 
+use crate::loudness::{Meter, Reading};
 use crate::state::Shared;
 
 /// 环形缓冲能存多少秒。2 秒足够吸收解码抖动，又不会让 seek 之后拖太久。
@@ -105,6 +106,8 @@ where
     let mut sink = [0f32; 2048];
     let mut played_frames: u64 = 0;
     let mut local_epoch = shared.seek_epoch.load(Ordering::Relaxed);
+    // 响度表：状态归回调所有，UI 只读原子量。构造时按设备采样率定系数。
+    let mut meter = Meter::new(config.sample_rate);
 
     let stream = device
         .build_output_stream(
@@ -132,6 +135,9 @@ where
                     }
                     played_frames = 0;
                     local_epoch = shared.seek_epoch.load(Ordering::Relaxed);
+                    // 旧位置的样本已经丢掉，响度表也得从零开始，否则积分会跨曲累加。
+                    meter.reset();
+                    shared.publish_meter(Reading::SILENT);
                 }
 
                 if !shared.should_render() {
@@ -144,6 +150,7 @@ where
                 if epoch != local_epoch {
                     local_epoch = epoch;
                     played_frames = 0;
+                    meter.reset();
                 }
 
                 scratch.resize(frames * 2, 0.0);
@@ -155,8 +162,14 @@ where
 
                 let gain = shared.gain();
                 for frame in 0..frames {
-                    let left = scratch[frame * 2] * gain;
-                    let right = scratch[frame * 2 + 1] * gain;
+                    let raw_left = scratch[frame * 2];
+                    let raw_right = scratch[frame * 2 + 1];
+                    // 响度按内容测（推子之前）：用户拧音量不该改变这首曲子的读数。
+                    if let Some(reading) = meter.push(raw_left, raw_right) {
+                        shared.publish_meter(reading);
+                    }
+                    let left = raw_left * gain;
+                    let right = raw_right * gain;
                     let base = frame * out_channels;
                     if out_channels == 1 {
                         data[base] = T::from_sample((left + right) * 0.5);

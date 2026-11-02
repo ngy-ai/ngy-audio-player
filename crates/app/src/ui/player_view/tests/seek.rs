@@ -1,6 +1,6 @@
 //! 进度条与 seek 的纯函数。
 
-use ngy_audio_engine::{PlaybackState, QueueMode, Snapshot};
+use ngy_audio_engine::{PlaybackState, QueueMode, Reading, Snapshot};
 
 use super::super::seek::{seek_target, seek_target_seconds, snapshot_can_seek};
 
@@ -18,6 +18,7 @@ fn progress_is_only_seekable_while_something_is_loaded() {
         device: String::new(),
         queue_index: None,
         mode: QueueMode::default(),
+        loudness: Reading::SILENT,
     };
 
     assert!(!snapshot_can_seek(None), "还没装载曲目时不能拖进度");

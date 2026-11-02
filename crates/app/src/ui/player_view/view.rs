@@ -46,6 +46,8 @@ pub struct PlayerView {
 
     pub(super) spectrum: Spectrum,
     pub(super) levels: Vec<f32>,
+    /// 与 `levels` 同长度：每根柱子的峰值保持线。
+    pub(super) peaks: Vec<f32>,
 
     pub(super) cover: Option<Arc<RenderImage>>,
     pub(super) cover_for: Option<PathBuf>,
@@ -205,6 +207,7 @@ impl PlayerView {
             seek_pending: None,
             spectrum: Spectrum::new(SPECTRUM_BANDS),
             levels: vec![0.0; SPECTRUM_BANDS],
+            peaks: vec![0.0; SPECTRUM_BANDS],
             cover: None,
             cover_for: None,
             lyrics: None,
@@ -327,6 +330,7 @@ impl PlayerView {
         } else {
             self.levels = self.spectrum.update(&samples).to_vec();
         }
+        self.peaks = self.spectrum.peaks().to_vec();
         let levels_changed = previous_levels != self.levels;
 
         // 歌词高亮跟着播放位置走；只有换了行才需要重绘与滚动。

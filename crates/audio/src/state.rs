@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use crate::decode::Backend;
+use crate::loudness::Reading;
 use crate::meta::TrackMeta;
 
 /// 队列播到末尾之后怎么办。
@@ -85,6 +86,8 @@ pub struct Snapshot {
     /// 当前曲目在队列里的下标（队列的原始顺序，不是播放顺序）。
     pub queue_index: Option<usize>,
     pub mode: QueueMode,
+    /// 响度表读数。没在播时各字段是 -inf。
+    pub loudness: Reading,
 }
 
 pub struct Shared {
@@ -122,6 +125,12 @@ pub struct Shared {
 
     /// 最近一段单声道样本，给频谱图用。音频线程只 `try_lock`，绝不在这里等。
     pub viz: Mutex<Vec<f32>>,
+    /// 响度表读数（f32 位模式）。音频线程每 100 ms 写一次，UI 每帧读。
+    momentary_lufs: AtomicU32,
+    short_term_lufs: AtomicU32,
+    integrated_lufs: AtomicU32,
+    peak_dbfs: AtomicU32,
+    true_peak_dbtp: AtomicU32,
     /// 设备名，仅用于展示。
     device: Mutex<String>,
     /// 当前状态码，见 `state()`。
@@ -152,6 +161,11 @@ impl Shared {
             rate: AtomicU32::new(48_000),
             out_channels: AtomicU16::new(2),
             viz: Mutex::new(Vec::new()),
+            momentary_lufs: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+            short_term_lufs: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+            integrated_lufs: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+            peak_dbfs: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+            true_peak_dbtp: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             device: Mutex::new(device),
             state: AtomicU8::new(0),
         }
@@ -177,6 +191,30 @@ impl Shared {
         self.active.load(Ordering::Relaxed)
             && !self.paused.load(Ordering::Relaxed)
             && !self.loading.load(Ordering::Relaxed)
+    }
+
+    /// 音频回调每 100 ms 发布一次读数。
+    pub fn publish_meter(&self, reading: Reading) {
+        self.momentary_lufs
+            .store(reading.momentary.to_bits(), Ordering::Relaxed);
+        self.short_term_lufs
+            .store(reading.short_term.to_bits(), Ordering::Relaxed);
+        self.integrated_lufs
+            .store(reading.integrated.to_bits(), Ordering::Relaxed);
+        self.peak_dbfs
+            .store(reading.peak.to_bits(), Ordering::Relaxed);
+        self.true_peak_dbtp
+            .store(reading.true_peak.to_bits(), Ordering::Relaxed);
+    }
+
+    fn loudness(&self) -> Reading {
+        Reading {
+            momentary: f32::from_bits(self.momentary_lufs.load(Ordering::Relaxed)),
+            short_term: f32::from_bits(self.short_term_lufs.load(Ordering::Relaxed)),
+            integrated: f32::from_bits(self.integrated_lufs.load(Ordering::Relaxed)),
+            peak: f32::from_bits(self.peak_dbfs.load(Ordering::Relaxed)),
+            true_peak: f32::from_bits(self.true_peak_dbtp.load(Ordering::Relaxed)),
+        }
     }
 
     pub fn set_mode(&self, mode: QueueMode) {
@@ -285,6 +323,7 @@ impl Shared {
             device: self.device_name(),
             queue_index: self.queue_index(),
             mode: self.mode(),
+            loudness: self.loudness(),
         }
     }
 
@@ -322,6 +361,7 @@ impl Shared {
         if let Ok(mut viz) = self.viz.lock() {
             viz.clear();
         }
+        self.publish_meter(Reading::SILENT);
     }
 
     /// 标签探测完成：把真实元数据补进「当前正在播的这首」。
@@ -384,6 +424,7 @@ impl Shared {
         if let Ok(mut viz) = self.viz.lock() {
             viz.clear();
         }
+        self.publish_meter(Reading::SILENT);
     }
 
     pub(crate) fn mark_ready(&self, backend: Backend, duration_ms: u64) {
