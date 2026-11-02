@@ -5,12 +5,14 @@
 
 mod canvas;
 mod clip_row;
+mod fade;
 mod head;
 mod layout;
 mod metrics;
 mod toolbar;
 mod types;
 
+pub(super) use fade::fade_frames_at;
 pub(super) use metrics::DEFAULT_ZOOM;
 pub(super) use types::{FadeEdge, ViewMode};
 

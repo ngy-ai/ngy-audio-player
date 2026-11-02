@@ -15,7 +15,7 @@ use ngy_daw::engine::DawEngine;
 use ngy_daw::project::{Clip, MAX_GAIN_DB, MIN_GAIN_DB, Project};
 use ngy_daw::time::{frames_to_seconds, seconds_to_frames};
 
-use super::timeline::{FadeEdge, ViewMode};
+use super::timeline::{FadeEdge, ViewMode, fade_frames_at};
 use super::view::PlayerView;
 
 /// 缩放范围。太密看不清刻度，太疏一屏只有一秒。
@@ -355,22 +355,7 @@ impl PlayerView {
         let Some(clip) = self.project.clip(clip_id) else {
             return;
         };
-        let start_px = frames_to_seconds(clip.start, rate) as f32 * zoom;
-        let end_px = frames_to_seconds(clip.end(), rate) as f32 * zoom;
-        let length = clip.length;
-
-        let span = (end_px - start_px).max(1.0);
-        let frames = match edge {
-            FadeEdge::In => {
-                let px = (x - start_px).clamp(0.0, span);
-                seconds_to_frames((px / zoom) as f64, rate)
-            }
-            FadeEdge::Out => {
-                let px = (end_px - x).clamp(0.0, span);
-                seconds_to_frames((px / zoom) as f64, rate)
-            }
-        }
-        .min(length);
+        let frames = fade_frames_at(edge, x, clip.start, clip.end(), zoom, rate, clip.length);
 
         // 拖回原位不该产生一步空撤销，也不该白刷一遍混音参数。
         let current = match edge {
