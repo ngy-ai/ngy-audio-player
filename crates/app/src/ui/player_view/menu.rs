@@ -215,6 +215,7 @@ impl PlayerView {
         if let Some(player) = &self.player {
             player.set_speed(self.speed);
         }
+        write_setting("speed", &format!("{:.2}", self.speed));
         cx.notify();
     }
 

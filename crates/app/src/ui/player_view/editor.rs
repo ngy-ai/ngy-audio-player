@@ -8,16 +8,18 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use ngy_audio_engine::export::{self, ExportPlan};
+use ngy_audio_engine::export::{self, ExportFormat, ExportPlan};
 use ngy_audio_engine::meta::{TimeWindow, TrackMeta};
 use ngy_audio_engine::waveform::Waveform;
 
+use super::settings::{read_setting, write_setting};
 use super::view::PlayerView;
 
 /// 波形画多少根竖条。够看出轮廓，又不至于一帧建几千个元素。
@@ -37,6 +39,7 @@ pub(super) struct EditorPanel {
     fade_in: Entity<SliderState>,
     fade_out: Entity<SliderState>,
     normalize: bool,
+    format: ExportFormat,
     /// 导出中 / 导出结果。
     exporting: bool,
     notice: Option<(String, Instant)>,
@@ -78,6 +81,7 @@ impl EditorPanel {
             fade_in,
             fade_out,
             normalize: true,
+            format: saved_format(),
             exporting: false,
             notice: None,
         }
@@ -227,9 +231,11 @@ impl EditorPanel {
             fade_out: value_of(&self.fade_out, cx),
             normalize: self.normalize,
             target_peak_db: -1.0,
+            format: self.format,
             output: PathBuf::new(),
         };
-        let suggested = suggested_name(&self.track, start, end);
+        let suggested = suggested_name(&self.track, start, end, self.format);
+        let format = self.format;
 
         self.exporting = true;
         cx.notify();
@@ -237,7 +243,7 @@ impl EditorPanel {
         let task = cx.background_executor().spawn(async move {
             rfd::FileDialog::new()
                 .set_file_name(suggested)
-                .add_filter("WAV", &["wav"])
+                .add_filter(format.label(), &[format.extension()])
                 .save_file()
         });
 
@@ -255,7 +261,7 @@ impl EditorPanel {
             };
             let write = cx
                 .background_executor()
-                .spawn(async move { export::export_wav(&plan, &AtomicBool::new(false), |_| {}) });
+                .spawn(async move { export::export(&plan, &AtomicBool::new(false), |_| {}) });
             let result = write.await;
             let _ = panel.update_in(cx, |panel, _, cx| {
                 panel.exporting = false;
@@ -288,6 +294,7 @@ impl EditorPanel {
 
         let gain_db = value_of(&self.gain, cx);
         let normalize = self.normalize;
+        let format = self.format;
         self.exporting = true;
         cx.notify();
 
@@ -316,11 +323,17 @@ impl EditorPanel {
                     fade_out: 0.0,
                     normalize,
                     target_peak_db: -1.0,
-                    output: folder.join(format!("{:02} {}.wav", index + 1, safe_stem(&track))),
+                    format,
+                    output: folder.join(format!(
+                        "{:02} {}.{}",
+                        index + 1,
+                        safe_stem(&track),
+                        format.extension()
+                    )),
                 };
-                let write = cx.background_executor().spawn(async move {
-                    export::export_wav(&plan, &AtomicBool::new(false), |_| {})
-                });
+                let write = cx
+                    .background_executor()
+                    .spawn(async move { export::export(&plan, &AtomicBool::new(false), |_| {}) });
                 match write.await {
                     Ok(()) => done += 1,
                     Err(error) => failures.push(format!("{}{error:#}", track.title)),
@@ -377,6 +390,10 @@ impl Render for EditorPanel {
 
         let normalize = self.normalize;
         let exporting = self.exporting;
+        let format = self.format;
+        let ffmpeg_missing = ExportFormat::ALL
+            .iter()
+            .any(|item| item.encoder().is_some() && !item.available());
         let notice = self.notice.as_ref().map(|(text, _)| text.clone());
 
         v_flex()
@@ -417,6 +434,35 @@ impl Render for EditorPanel {
                 h_flex()
                     .gap_2()
                     .items_center()
+                    .child(div().text_xs().text_color(muted).child("导出格式"))
+                    .children(ExportFormat::ALL.into_iter().map(|item| {
+                        chip(
+                            format!("editor-format-{}", item.extension()),
+                            item.label(),
+                            item == format,
+                            item.available() && !exporting,
+                        )
+                        .when(item == format, |button| {
+                            button.with_variant(ButtonVariant::Primary)
+                        })
+                        .when(item != format, |button| button.outline())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.format = item;
+                            write_setting("export.format", item.extension());
+                            cx.notify();
+                        }))
+                    }))
+                    .children(ffmpeg_missing.then(|| {
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("非 WAV 需要系统 ffmpeg")
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
                     .pt_2()
                     .border_t_1()
                     .border_color(border)
@@ -424,9 +470,9 @@ impl Render for EditorPanel {
                         Button::new("editor-export")
                             .primary()
                             .label(if exporting {
-                                "导出中…"
+                                "导出中…".to_string()
                             } else {
-                                "导出选区 WAV…"
+                                format!("导出选区 {}…", format.label())
                             })
                             .disabled(exporting)
                             .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
@@ -465,6 +511,17 @@ impl Render for EditorPanel {
                     })),
             )
     }
+}
+
+/// 格式小按钮：和格式转换面板的样式保持一致。
+fn chip(id: String, label: &'static str, selected: bool, enabled: bool) -> Button {
+    Button::new(id)
+        .small()
+        .label(label)
+        .when(selected, |button| {
+            button.with_variant(ButtonVariant::Primary)
+        })
+        .disabled(!enabled)
 }
 
 fn seconds_slider(cx: &mut Context<EditorPanel>, value: f32, max: f32) -> Entity<SliderState> {
@@ -508,13 +565,22 @@ fn safe_stem(track: &TrackMeta) -> String {
 }
 
 /// 默认文件名：原文件名 + 选区时间，避免导完覆盖原曲。
-fn suggested_name(track: &TrackMeta, start: f32, end: f32) -> String {
+fn suggested_name(track: &TrackMeta, start: f32, end: f32, format: ExportFormat) -> String {
     let stem = track
         .path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("export");
-    format!("{stem} {start:.2}-{end:.2}.wav")
+    format!("{stem} {start:.2}-{end:.2}.{}", format.extension())
+}
+
+/// 上次选的导出格式。认不出来的值退回 WAV。
+fn saved_format() -> ExportFormat {
+    let extension = read_setting("export.format").unwrap_or_default();
+    ExportFormat::ALL
+        .into_iter()
+        .find(|format| format.extension() == extension)
+        .unwrap_or_default()
 }
 
 impl PlayerView {

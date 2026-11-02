@@ -16,11 +16,75 @@ use anyhow::{Context, bail};
 
 use crate::convert::write_header;
 use crate::decode;
+use crate::decode::ffmpeg;
 use crate::meta::TimeWindow;
 
 const CHANNELS: u16 = 2;
 const BITS: u16 = 16;
 const FRAME_BYTES: u64 = (CHANNELS as u64) * (BITS as u64) / 8;
+
+/// 导出目标格式。
+///
+/// WAV 由本程序直接写；其余格式交给系统 ffmpeg 编码——自己实现 FLAC / MP3
+/// 编码器是另一个量级的工程，而 ffmpeg 已经是本项目的可选依赖。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportFormat {
+    #[default]
+    Wav,
+    Flac,
+    Mp3,
+    Ogg,
+}
+
+impl ExportFormat {
+    pub const ALL: [Self; 4] = [Self::Wav, Self::Flac, Self::Mp3, Self::Ogg];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Wav => "WAV",
+            Self::Flac => "FLAC",
+            Self::Mp3 => "MP3",
+            Self::Ogg => "OGG",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Wav => "wav",
+            Self::Flac => "flac",
+            Self::Mp3 => "mp3",
+            Self::Ogg => "ogg",
+        }
+    }
+
+    /// 需要的 ffmpeg 编码器。WAV 不需要外部编码器。
+    pub fn encoder(self) -> Option<&'static str> {
+        match self {
+            Self::Wav => None,
+            Self::Flac => Some("flac"),
+            Self::Mp3 => Some("libmp3lame"),
+            Self::Ogg => Some("libvorbis"),
+        }
+    }
+
+    /// 这台机器现在能不能导出这个格式。
+    pub fn available(self) -> bool {
+        match self.encoder() {
+            None => true,
+            Some(encoder) => ffmpeg::available() && ffmpeg::has_encoder(encoder),
+        }
+    }
+
+    fn codec_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Wav => &[],
+            Self::Flac => &["-c:a", "flac", "-compression_level", "5"],
+            // VBR 质量档：比固定码率省事，音质也更稳。
+            Self::Mp3 => &["-c:a", "libmp3lame", "-q:a", "2"],
+            Self::Ogg => &["-c:a", "libvorbis", "-q:a", "6"],
+        }
+    }
+}
 
 /// 一次导出的参数。
 #[derive(Clone, Debug)]
@@ -38,10 +102,67 @@ pub struct ExportPlan {
     /// 把峰值归一化到 `target_peak_db`。
     pub normalize: bool,
     pub target_peak_db: f32,
+    pub format: ExportFormat,
     pub output: PathBuf,
 }
 
-/// 导出。`progress` 收到 0..1 的比例。
+/// 导出到 `plan.output`。非 WAV 先写成临时 WAV，再交给 ffmpeg 编码。
+/// `progress` 收到 0..1 的比例（只覆盖写 WAV 那一段）。
+pub fn export(
+    plan: &ExportPlan,
+    cancel: &AtomicBool,
+    progress: impl Fn(f32),
+) -> anyhow::Result<()> {
+    if plan.format == ExportFormat::Wav {
+        return export_wav(plan, cancel, progress);
+    }
+
+    if !plan.format.available() {
+        let encoder = plan.format.encoder().unwrap_or("编码器");
+        bail!(
+            "导出 {} 需要 ffmpeg 带 {encoder} 编码器；没装 ffmpeg 时只能用 WAV",
+            plan.format.label()
+        );
+    }
+    let exe = ffmpeg::ffmpeg_path().context("未找到系统 ffmpeg")?;
+
+    // 中间文件放临时目录：导出失败、被取消都要删掉，别在用户目录里留垃圾。
+    let temp = std::env::temp_dir().join(format!(
+        "ngy-export-{}-{}.wav",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0)
+    ));
+    let wav_plan = ExportPlan {
+        format: ExportFormat::Wav,
+        output: temp.clone(),
+        ..plan.clone()
+    };
+    let written = export_wav(&wav_plan, cancel, progress);
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+
+    let mut command = ffmpeg::command(exe);
+    command
+        .args(["-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(&temp)
+        .args(plan.format.codec_args())
+        .arg(&plan.output);
+    let status = command.status().context("启动 ffmpeg 失败");
+    let _ = std::fs::remove_file(&temp);
+    let status = status?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&plan.output);
+        bail!("ffmpeg 编码失败（退出码 {status}）");
+    }
+    Ok(())
+}
+
+/// 写 16 bit WAV。`progress` 收到 0..1 的比例。
 pub fn export_wav(
     plan: &ExportPlan,
     cancel: &AtomicBool,
@@ -109,7 +230,8 @@ pub fn export_wav(
         if frames * FRAME_BYTES > u32::MAX as u64 {
             drop(writer);
             let _ = std::fs::remove_file(&plan.output);
-            bail!("结果超过 4 GB，WAV 装不下；改用 FLAC 或 MP3");
+            // 中间容器也是 WAV，所以非 WAV 导出同样卡在这个上限。
+            bail!("结果超过 4 GB，超出 WAV 能表示的长度");
         }
         progress((frames as f32 / total_frames as f32).clamp(0.0, 1.0));
     }
@@ -223,6 +345,7 @@ mod tests {
             fade_out: 0.2,
             normalize: true,
             target_peak_db: -3.0,
+            format: ExportFormat::Wav,
             output: output.clone(),
         };
         export_wav(&plan, &AtomicBool::new(false), |_| {}).unwrap();
@@ -259,10 +382,43 @@ mod tests {
             fade_out: 0.0,
             normalize: false,
             target_peak_db: -1.0,
+            format: ExportFormat::Wav,
             output: output.clone(),
         };
         let cancel = AtomicBool::new(true);
         assert!(export_wav(&plan, &cancel, |_| {}).is_err());
         assert!(!output.exists(), "取消后不该留下半截文件");
+    }
+
+    #[test]
+    fn flac_export_goes_through_ffmpeg() {
+        if !ExportFormat::Flac.available() {
+            eprintln!("跳过：本机 ffmpeg 没有 flac 编码器");
+            return;
+        }
+        let Some(source) = sample("tone.wav") else {
+            eprintln!("跳过：缺少 testdata/tone.wav");
+            return;
+        };
+        let output =
+            std::env::temp_dir().join(format!("ngy-export-{}-{}.flac", std::process::id(), "flac"));
+        let plan = ExportPlan {
+            source,
+            window: None,
+            duration: Some(Duration::from_millis(1200)),
+            gain_db: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            normalize: false,
+            target_peak_db: -1.0,
+            format: ExportFormat::Flac,
+            output: output.clone(),
+        };
+        export(&plan, &AtomicBool::new(false), |_| {}).unwrap();
+
+        let bytes = std::fs::read(&output).unwrap();
+        assert!(bytes.len() > 1_000, "导出的 FLAC 太小");
+        assert_eq!(&bytes[..4], b"fLaC", "不是 FLAC 文件");
+        let _ = std::fs::remove_file(&output);
     }
 }

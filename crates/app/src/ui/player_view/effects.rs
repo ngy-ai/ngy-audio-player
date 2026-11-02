@@ -11,6 +11,7 @@ use gpui_kit::*;
 use ngy_audio_engine::Player;
 use ngy_audio_engine::dsp::{EQ_BANDS, EQ_FREQUENCIES, EQ_RANGE_DB, FxSettings};
 
+use super::settings::{read_settings, write_settings};
 use super::view::PlayerView;
 
 pub(super) struct EffectsPanel {
@@ -143,7 +144,10 @@ impl EffectsPanel {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let next = !checked;
                         set(this, next);
-                        this.with_player(cx, |player| apply(player, next));
+                        this.with_player(cx, |player| {
+                            apply(player, next);
+                            save_fx(player);
+                        });
                         cx.notify();
                     })),
             )
@@ -197,6 +201,112 @@ impl EffectsPanel {
     }
 }
 
+/// 启动时把上次的效果参数装回引擎。
+///
+/// 参数存在设置文件里而不是单独文件：这些东西和「重放增益」「变速」一样，
+/// 属于播放器的持久偏好，用户不该在两个地方各调一次。
+pub(super) fn restore_fx(player: &Player) {
+    let entries = read_settings();
+    let value = |key: &str| {
+        entries
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    };
+    let flag = |key: &str| value(key).map(|text| text != "0");
+    let number = |key: &str| value(key).and_then(|text| text.parse::<f32>().ok());
+
+    if let Some(on) = flag("fx.enabled") {
+        player.fx().set_enabled(on);
+    }
+    if let Some(on) = flag("fx.mono") {
+        player.fx().set_mono(on);
+    }
+    if let Some(gains) = value("fx.eq") {
+        let gains = gains
+            .split(',')
+            .filter_map(|gain| gain.parse().ok())
+            .take(EQ_BANDS);
+        for (band, gain) in gains.enumerate() {
+            player.fx().set_eq_gain(band, gain);
+        }
+    }
+    if let Some(on) = flag("fx.comp.enabled") {
+        player.fx().set_compressor_enabled(on);
+    }
+    if let Some(db) = number("fx.comp.threshold") {
+        player.fx().set_compressor_threshold(db);
+    }
+    if let Some(ratio) = number("fx.comp.ratio") {
+        player.fx().set_compressor_ratio(ratio);
+    }
+    if let Some(db) = number("fx.comp.makeup") {
+        player.fx().set_compressor_makeup(db);
+    }
+    if let Some(on) = flag("fx.comp.limiter") {
+        player.fx().set_limiter(on);
+    }
+    if let Some(on) = flag("fx.gate.enabled") {
+        player.fx().set_gate_enabled(on);
+    }
+    if let Some(db) = number("fx.gate.threshold") {
+        player.fx().set_gate_threshold(db);
+    }
+    if let Some(db) = number("fx.gate.range") {
+        player.fx().set_gate_range(db);
+    }
+}
+
+/// 把当前效果参数写进设置文件。拖动推子时只在松手那一下写盘。
+pub(super) fn save_fx(player: &Player) {
+    let settings = player.fx().settings();
+    let eq = settings
+        .eq
+        .iter()
+        .map(|gain| format!("{gain:.2}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let entries = vec![
+        ("fx.enabled".to_string(), flag(settings.enabled)),
+        ("fx.mono".to_string(), flag(settings.mono)),
+        ("fx.eq".to_string(), eq),
+        (
+            "fx.comp.enabled".to_string(),
+            flag(settings.compressor.enabled),
+        ),
+        (
+            "fx.comp.threshold".to_string(),
+            format!("{:.1}", settings.compressor.threshold_db),
+        ),
+        (
+            "fx.comp.ratio".to_string(),
+            format!("{:.2}", settings.compressor.ratio),
+        ),
+        (
+            "fx.comp.makeup".to_string(),
+            format!("{:.1}", settings.compressor.makeup_db),
+        ),
+        (
+            "fx.comp.limiter".to_string(),
+            flag(settings.compressor.limiter),
+        ),
+        ("fx.gate.enabled".to_string(), flag(settings.gate.enabled)),
+        (
+            "fx.gate.threshold".to_string(),
+            format!("{:.1}", settings.gate.threshold_db),
+        ),
+        (
+            "fx.gate.range".to_string(),
+            format!("{:.1}", settings.gate.range_db),
+        ),
+    ];
+    write_settings(&entries);
+}
+
+fn flag(value: bool) -> String {
+    if value { "1" } else { "0" }.to_string()
+}
+
 /// 界面上的频点标注：1 kHz 以上用 kHz，省地方。
 fn frequency_label(frequency: f32) -> String {
     if frequency >= 1_000.0 {
@@ -231,10 +341,15 @@ fn slider(
             }
         };
         let Some(value) = value else { return };
+        // 拖动时只改引擎；松手才写盘，避免一次拖动写几百遍设置文件。
+        let released = matches!(event, SliderEvent::Release(_));
         let Some(view) = view.upgrade() else { return };
         view.update(cx, |view, _| {
             if let Some(player) = &view.player {
                 apply(player, value);
+                if released {
+                    save_fx(player);
+                }
             }
         });
         cx.notify();

@@ -232,13 +232,18 @@ impl PlayerView {
             shell_status: initial_shell_status(),
             auto_maintain: read_setting("auto-maintain").is_none_or(|value| value != "0"),
             replay_gain: read_setting("replay-gain").is_none_or(|value| value != "0"),
-            speed: 1.0,
+            speed: read_setting("speed")
+                .and_then(|value| value.parse::<f32>().ok())
+                .map(|speed| speed.clamp(0.25, 4.0))
+                .unwrap_or(1.0),
             focus,
         };
 
         // 设置是在构造完之后才读到的，这里把开关同步给引擎。
         if let Some(player) = &this.player {
             player.set_replay_gain(this.replay_gain);
+            player.set_speed(this.speed);
+            super::effects::restore_fx(player);
         }
 
         // 程序被挪过位置（换了构建产物目录）之后，注册表里写的还是旧路径：
