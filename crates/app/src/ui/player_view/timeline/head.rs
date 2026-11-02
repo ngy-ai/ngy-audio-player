@@ -1,0 +1,172 @@
+//! 左侧固定列：轨道名、静音 / 独奏按钮，以及增益与声像推子。
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::slider::Slider;
+use gpui_kit::component::*;
+use gpui_kit::*;
+
+use super::super::menu::{MenuAction, menu_item};
+use super::super::timeline_edit::pan_label;
+use super::super::view::PlayerView;
+use super::metrics::{RULER_HEIGHT, TRACK_HEAD_WIDTH, TRACK_HEIGHT};
+
+impl PlayerView {
+    /// 横向滚动时轨道头不跟着动，否则滚远了就认不出轨。
+    pub(super) fn render_track_heads(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let muted = theme.muted;
+        let foreground = theme.foreground;
+        let muted_foreground = theme.muted_foreground;
+
+        // 高度由轨道数量撑开；外层纵向滚动负责显示超出视口的部分。
+        let mut column = v_flex().w(px(TRACK_HEAD_WIDTH)).flex_none();
+        // 和右侧标尺同高，保证第一行轨道对齐。
+        column = column.child(
+            div()
+                .h(px(RULER_HEIGHT))
+                .border_b_1()
+                .border_color(border)
+                .bg(muted.opacity(0.2)),
+        );
+
+        for track in &self.project.tracks {
+            let track_id = track.id;
+            let gain_text = format!("{:+.1}", track.gain_db);
+            let pan_text = pan_label(track.pan);
+            let mute_active = track.mute;
+            let solo_active = track.solo;
+
+            // 推子是按轨道创建的 `Entity`；条目还没补齐时先放空占位，
+            // 等 `sync_track_sliders` 跑过就有了。
+            let sliders = self.track_sliders.get(&track_id);
+            let gain_slider = sliders
+                .map(|sliders| Slider::new(&sliders.gain).into_any_element())
+                .unwrap_or_else(|| div().into_any_element());
+            let pan_slider = sliders
+                .map(|sliders| Slider::new(&sliders.pan).into_any_element())
+                .unwrap_or_else(|| div().into_any_element());
+
+            let mute = {
+                let button = Button::new(format!("daw-mute:{track_id}"))
+                    .small()
+                    .compact()
+                    .label("M")
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_track_mute(track_id, cx)),
+                    );
+                if mute_active {
+                    button.primary()
+                } else {
+                    button.ghost()
+                }
+            };
+            let solo = {
+                let button = Button::new(format!("daw-solo:{track_id}"))
+                    .small()
+                    .compact()
+                    .label("S")
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_track_solo(track_id, cx)),
+                    );
+                if solo_active {
+                    button.primary()
+                } else {
+                    button.ghost()
+                }
+            };
+
+            column = column.child(
+                v_flex()
+                    .id(format!("daw-track-head:{track_id}"))
+                    .h(px(TRACK_HEIGHT))
+                    .px_2()
+                    .py_1()
+                    .justify_center()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(border)
+                    .bg(muted.opacity(0.18))
+                    .context_menu({
+                        let view = cx.entity().downgrade();
+                        move |menu, _, _| {
+                            menu.item(menu_item(
+                                &view,
+                                MenuAction::ResetTrackGain(track_id),
+                                "增益归零",
+                                None,
+                                false,
+                            ))
+                            .separator()
+                            .item(menu_item(
+                                &view,
+                                MenuAction::RemoveTimelineTrack(track_id),
+                                "删除轨道",
+                                Some(IconName::Trash),
+                                false,
+                            ))
+                        }
+                    })
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(foreground)
+                                    .child(track.name.clone()),
+                            )
+                            .child(mute)
+                            .child(solo),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .w(px(40.0))
+                                    .text_xs()
+                                    .text_color(muted_foreground)
+                                    .child(gain_text),
+                            )
+                            .child(div().flex_1().min_w_0().child(gain_slider)),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .w(px(40.0))
+                                    .text_xs()
+                                    .text_color(muted_foreground)
+                                    .child(pan_text),
+                            )
+                            .child(div().flex_1().min_w_0().child(pan_slider)),
+                    ),
+            );
+        }
+
+        // 没有轨道时给一句提示，而不是一片空白。
+        if self.project.tracks.is_empty() {
+            column = column.child(
+                div()
+                    .h(px(TRACK_HEIGHT))
+                    .px_3()
+                    .py_3()
+                    .text_xs()
+                    .text_color(muted_foreground)
+                    .child("还没有轨道。点上面的「添加轨道…」。"),
+            );
+        }
+
+        column.into_any_element()
+    }
+}

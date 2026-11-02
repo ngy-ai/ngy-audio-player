@@ -1,0 +1,238 @@
+//! 一条轨道：接受片段与淡化把手的拖放，并把片段画成带斜边的方块。
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::*;
+use gpui_kit::*;
+
+use ngy_daw::project::{Clip, Track};
+use ngy_daw::time::frames_to_seconds;
+
+use super::super::menu::{MenuAction, menu_item};
+use super::super::view::PlayerView;
+use super::metrics::TRACK_HEIGHT;
+use super::types::{FadeDrag, FadeEdge};
+
+/// 拖动片段时带的数据。落点由轨道行的 `on_drag_move` 记下来。
+#[derive(Clone)]
+struct ClipDrag {
+    clip_id: u64,
+    title: String,
+    /// 鼠标在片段内的抓取位置（像素）。拖拽预览构造时才拿得到，靠共享单元回填，
+    /// 落点减去它，片段左边缘才不会跳到鼠标下面。
+    grab: Rc<Cell<f32>>,
+}
+
+impl Render for ClipDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .child(self.title.clone())
+    }
+}
+
+impl PlayerView {
+    pub(super) fn render_track_row(
+        &self,
+        track: &Track,
+        rate: u32,
+        zoom: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let primary = theme.primary;
+        let foreground = theme.foreground;
+        let background = theme.background;
+
+        // 落点横坐标：`on_drag_move` 每动一下写一次，`on_drop` 里读。
+        // 两个回调拿不到同一个 `Context`，所以用 `Rc<Cell>` 在旁边传。
+        let drop_x = Rc::new(Cell::new(0.0f32));
+        let track_id = track.id;
+
+        let mut row = div()
+            .id(format!("daw-track:{track_id}"))
+            .h(px(TRACK_HEIGHT))
+            .w_full()
+            .relative()
+            .border_b_1()
+            .border_color(border)
+            .on_drag_move::<ClipDrag>({
+                let drop_x = drop_x.clone();
+                move |event, _, _| {
+                    let x: f32 = (event.event.position.x - event.bounds.origin.x).into();
+                    drop_x.set(x);
+                }
+            })
+            .on_drag_move::<FadeDrag>({
+                let drop_x = drop_x.clone();
+                move |event, _, _| {
+                    let x: f32 = (event.event.position.x - event.bounds.origin.x).into();
+                    drop_x.set(x);
+                }
+            })
+            .on_drop({
+                let drop_x = drop_x.clone();
+                cx.listener(move |this, drag: &ClipDrag, _, cx| {
+                    this.drop_clip(drag.clip_id, track_id, drop_x.get(), drag.grab.get(), cx);
+                })
+            })
+            .on_drop({
+                let drop_x = drop_x.clone();
+                cx.listener(move |this, drag: &FadeDrag, _, cx| {
+                    this.drop_fade(drag.clip_id, drag.edge, drop_x.get(), cx);
+                })
+            });
+
+        for clip in &track.clips {
+            let start = frames_to_seconds(clip.start, rate) as f32 * zoom;
+            let width = (frames_to_seconds(clip.length, rate) as f32 * zoom).max(2.0);
+            let fade_in_px = (frames_to_seconds(clip.fade_in, rate) as f32 * zoom).min(width);
+            let fade_out_px = (frames_to_seconds(clip.fade_out, rate) as f32 * zoom).min(width);
+            let clip_id = clip.id;
+            let title = clip_label(clip);
+
+            let mut element = div()
+                .id(format!("daw-clip:{clip_id}"))
+                .absolute()
+                .left(px(start))
+                .top(px(8.0))
+                .w(px(width))
+                .h(px(TRACK_HEIGHT - 20.0))
+                .rounded_md()
+                .bg(primary.opacity(0.28))
+                .border_1()
+                .border_color(primary.opacity(0.55))
+                .overflow_hidden()
+                .cursor_pointer()
+                .on_drag(
+                    ClipDrag {
+                        clip_id,
+                        title: title.clone(),
+                        grab: Rc::new(Cell::new(0.0)),
+                    },
+                    |drag, position, _, cx| {
+                        drag.grab.set(f32::from(position.x));
+                        cx.new(|_| drag.clone())
+                    },
+                )
+                .context_menu({
+                    let view = cx.entity().downgrade();
+                    move |menu, _, _| {
+                        menu.item(menu_item(
+                            &view,
+                            MenuAction::SplitClip(clip_id),
+                            "在播放头处切分",
+                            None,
+                            false,
+                        ))
+                        .separator()
+                        .item(menu_item(
+                            &view,
+                            MenuAction::RemoveClip(clip_id),
+                            "删除片段",
+                            Some(IconName::Trash),
+                            false,
+                        ))
+                    }
+                });
+
+            // 用主背景色盖住两端：左边不透明 → 右边透明，看起来就是一条斜边。
+            if fade_in_px > 0.5 {
+                element = element.child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .w(px(fade_in_px))
+                        .h_full()
+                        .bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(background, 1.0),
+                            linear_color_stop(background, 0.0),
+                        )),
+                );
+            }
+            if fade_out_px > 0.5 {
+                element = element.child(
+                    div()
+                        .absolute()
+                        .right(px(0.0))
+                        .top(px(0.0))
+                        .w(px(fade_out_px))
+                        .h_full()
+                        .bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(background, 0.0),
+                            linear_color_stop(background, 1.0),
+                        )),
+                );
+            }
+
+            // 把手落在淡入结束点 / 淡出开始点，9px 宽，够点得中。
+            let in_left = (fade_in_px - 4.5).clamp(0.0, (width - 9.0).max(0.0));
+            let out_left = (width - fade_out_px - 4.5).clamp(0.0, (width - 9.0).max(0.0));
+
+            element = element
+                .child(
+                    div()
+                        .id(format!("daw-fade-in:{clip_id}"))
+                        .absolute()
+                        .left(px(in_left))
+                        .top(px(0.0))
+                        .w(px(9.0))
+                        .h(px(12.0))
+                        .rounded_md()
+                        .bg(primary)
+                        .cursor_pointer()
+                        .on_drag(
+                            FadeDrag {
+                                clip_id,
+                                edge: FadeEdge::In,
+                            },
+                            |drag, _, _, cx| cx.new(|_| drag.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(format!("daw-fade-out:{clip_id}"))
+                        .absolute()
+                        .left(px(out_left))
+                        .top(px(0.0))
+                        .w(px(9.0))
+                        .h(px(12.0))
+                        .rounded_md()
+                        .bg(primary)
+                        .cursor_pointer()
+                        .on_drag(
+                            FadeDrag {
+                                clip_id,
+                                edge: FadeEdge::Out,
+                            },
+                            |drag, _, _, cx| cx.new(|_| drag.clone()),
+                        ),
+                )
+                .child(div().px_2().text_xs().text_color(foreground).child(title));
+
+            row = row.child(element);
+        }
+
+        row.into_any_element()
+    }
+}
+
+fn clip_label(clip: &Clip) -> String {
+    clip.source
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| clip.source.display().to_string())
+}

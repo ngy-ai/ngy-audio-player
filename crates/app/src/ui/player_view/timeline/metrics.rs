@@ -1,0 +1,12 @@
+//! 时间线的固定尺寸。改这些要同时看轨道头、轨道行和标尺，否则第一行就错位。
+
+/// 时间线每秒占多少像素。
+pub(crate) const DEFAULT_ZOOM: f32 = 24.0;
+/// 左侧轨道头宽度。要放下两个推子和数值，比只有名字时宽一些。
+pub(super) const TRACK_HEAD_WIDTH: f32 = 210.0;
+/// 一行轨道的高度：名字 + 增益滑块 + 声像滑块。
+pub(super) const TRACK_HEIGHT: f32 = 84.0;
+/// 标尺高度。轨道头第一行要跟它对齐。
+pub(super) const RULER_HEIGHT: f32 = 26.0;
+/// 每个刻度之间至少留这么多像素，免得标签挤成一团。
+pub(super) const MIN_TICK_GAP: f32 = 64.0;
