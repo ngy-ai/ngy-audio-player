@@ -138,6 +138,32 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// 左右平移时间线，`fraction` 是视口宽度的比例（负数向左）。
+    ///
+    /// 滚轮在 gpui 的 `Overflow::Scroll` 里怎么分发不确定，所以给一对按钮做兜底，
+    /// 不依赖触控板或 shift+滚轮。
+    pub(super) fn pan_timeline(&mut self, fraction: f32, cx: &mut Context<Self>) {
+        let viewport = f32::from(self.timeline_scroll.bounds().size.width);
+        let step = viewport.max(200.0) * fraction;
+        let current = self.timeline_scroll.offset();
+        let next = (f32::from(current.x) + step).max(0.0);
+        self.timeline_scroll.set_offset(point(px(next), current.y));
+        cx.notify();
+    }
+
+    /// 把视口滚到播放头附近。留 120px 左边距，播放头不会贴在视口边缘。
+    pub(super) fn follow_playhead(&mut self, cx: &mut Context<Self>) {
+        let seconds = self
+            .daw
+            .as_ref()
+            .map(|engine| engine.position_seconds())
+            .unwrap_or(0.0);
+        let x = (seconds as f32 * self.timeline_zoom - 120.0).max(0.0);
+        self.timeline_scroll
+            .set_offset(point(px(x), px(0.0)));
+        cx.notify();
+    }
+
     /// 工程改动后整份同步给混音线程。
     ///
     /// 切片二还是「重发整份 + 重建解码器」：拖动松手时会有一下极短的停顿，

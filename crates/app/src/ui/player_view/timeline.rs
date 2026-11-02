@@ -132,6 +132,12 @@ impl PlayerView {
                     .on_click(cx.listener(|this, _, _, cx| this.daw_rewind(cx))),
             )
             .child(
+                Button::new("daw-follow")
+                    .ghost()
+                    .label("定位播放头")
+                    .on_click(cx.listener(|this, _, _, cx| this.follow_playhead(cx))),
+            )
+            .child(
                 Button::new("daw-add-track")
                     .ghost()
                     .label("添加轨道…")
@@ -154,6 +160,22 @@ impl PlayerView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.save_project_dialog(window, cx)
                     })),
+            )
+            .child(
+                Button::new("daw-pan-left")
+                    .small()
+                    .compact()
+                    .ghost()
+                    .label("◀")
+                    .on_click(cx.listener(|this, _, _, cx| this.pan_timeline(-0.5, cx))),
+            )
+            .child(
+                Button::new("daw-pan-right")
+                    .small()
+                    .compact()
+                    .ghost()
+                    .label("▶")
+                    .on_click(cx.listener(|this, _, _, cx| this.pan_timeline(0.5, cx))),
             )
             .child(
                 Button::new("daw-zoom-out")
@@ -408,13 +430,13 @@ impl PlayerView {
                 .bg(primary),
         );
 
-        // 切片一先裁剪而不是滚动：`StatefulInteractiveElement` 的横向滚动
-        // 在这个版本的 gpui-kit 上取不到，而缩放按钮已经能覆盖「看全长」的需求。
         div()
+            .id("daw-timeline-canvas")
             .flex_1()
             .min_h_0()
             .h_full()
-            .overflow_hidden()
+            .overflow_x_scroll()
+            .track_scroll(&self.timeline_scroll)
             .child(canvas)
             .into_any_element()
     }
