@@ -1,4 +1,6 @@
-//! 曲目列表：一行一首，可拖动换序，右键菜单管删除与定位。
+//! 曲目列表：一行一首，可拖动换序，右键菜单管删除、定位与跨列表归类。
+
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::ContextMenuExt as _;
@@ -8,7 +10,7 @@ use gpui_kit::*;
 
 use ngy_audio_engine::PlaybackState;
 
-use super::super::menu::{MenuAction, menu_item};
+use super::super::menu::{MenuAction, TrackTransfer, menu_item, playlist_submenu};
 use super::super::seek::format_time;
 use super::super::view::PlayerView;
 
@@ -47,6 +49,9 @@ impl PlayerView {
         );
         let tracks = self.active_tracks();
         let current_index = self.current_index();
+        // 「添加到列表 / 移动到列表」的目标在渲染时定下来：菜单闭包每行克隆一份太浪费，
+        // 共用同一个 `Rc`，右键时再展开成子菜单项。
+        let choices = Rc::new(self.other_playlists());
 
         let mut list = v_flex()
             .id("playlist")
@@ -175,24 +180,45 @@ impl PlayerView {
                             .text_color(muted_foreground)
                             .child(duration_text),
                     )
-                    // 行的操作都收进右键菜单：排序靠拖动，删除和定位文件不需要常驻按钮。
+                    // 行的操作都收进右键菜单：排序靠拖动，删除、定位和归类不需要常驻按钮。
                     .context_menu({
                         let view = cx.entity().downgrade();
-                        move |menu, _, _| {
-                            menu.item(menu_item(
+                        let choices = choices.clone();
+                        move |menu, window, cx| {
+                            let menu = menu
+                                .item(menu_item(
+                                    &view,
+                                    MenuAction::RemoveTrack(index),
+                                    "从列表移除",
+                                    Some(IconName::Trash),
+                                    false,
+                                ))
+                                .item(menu_item(
+                                    &view,
+                                    MenuAction::RevealTrack(index),
+                                    "定位文件",
+                                    Some(IconName::FolderOpen),
+                                    false,
+                                ))
+                                .separator();
+                            let menu = playlist_submenu(
+                                menu,
                                 &view,
-                                MenuAction::RemoveTrack(index),
-                                "从列表移除",
-                                Some(IconName::Trash),
-                                false,
-                            ))
-                            .item(menu_item(
+                                &choices,
+                                TrackTransfer::Add,
+                                index,
+                                window,
+                                cx,
+                            );
+                            playlist_submenu(
+                                menu,
                                 &view,
-                                MenuAction::RevealTrack(index),
-                                "定位文件",
-                                Some(IconName::FolderOpen),
-                                false,
-                            ))
+                                &choices,
+                                TrackTransfer::Move,
+                                index,
+                                window,
+                                cx,
+                            )
                         }
                     }),
             );

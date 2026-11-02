@@ -6,7 +6,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -37,6 +37,18 @@ pub(super) enum MenuAction {
     RemoveTrack(usize),
     /// 列表行的右键菜单：在文件管理器里定位第 N 首。
     RevealTrack(usize),
+    /// 列表行的右键菜单：把第 N 首再放一份到 `list` 里。
+    ///
+    /// 目标用列表 id 而不是下标：菜单弹出来到点下去之间，用户可能删了别的列表。
+    AddTrackTo {
+        from: usize,
+        list: u64,
+    },
+    /// 列表行的右键菜单：把第 N 首挪到 `list`，并从当前列表删掉。
+    MoveTrackTo {
+        from: usize,
+        list: u64,
+    },
 }
 
 /// 造一个菜单项。视图已经关掉时点击什么也不做。
@@ -59,6 +71,73 @@ pub(super) fn menu_item(
     })
 }
 
+/// 把曲目送去另一个列表的两种方式：复制一份，或者挪走。
+#[derive(Clone, Copy)]
+pub(super) enum TrackTransfer {
+    Add,
+    Move,
+}
+
+impl TrackTransfer {
+    fn label(self) -> &'static str {
+        match self {
+            TrackTransfer::Add => "添加到列表",
+            TrackTransfer::Move => "移动到列表",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            TrackTransfer::Add => IconName::ListPlus,
+            TrackTransfer::Move => IconName::ListEnd,
+        }
+    }
+
+    fn action(self, from: usize, list: u64) -> MenuAction {
+        match self {
+            TrackTransfer::Add => MenuAction::AddTrackTo { from, list },
+            TrackTransfer::Move => MenuAction::MoveTrackTo { from, list },
+        }
+    }
+}
+
+/// 「添加到列表 / 移动到列表」的子菜单：列出所有能接收第 `from` 首的列表。
+///
+/// 没有去处时摆一个灰项，而不是让整项消失——用户至少能看出功能在哪、为什么不能用。
+pub(super) fn playlist_submenu(
+    menu: PopupMenu,
+    view: &WeakEntity<PlayerView>,
+    lists: &[(u64, String)],
+    transfer: TrackTransfer,
+    from: usize,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let label = transfer.label();
+    if lists.is_empty() {
+        return menu.item(
+            PopupMenuItem::new(label)
+                .icon(transfer.icon())
+                .disabled(true),
+        );
+    }
+
+    let view = view.clone();
+    let lists = lists.to_vec();
+    menu.submenu_with_icon(
+        Some(transfer.icon().into()),
+        label,
+        window,
+        cx,
+        move |menu, _, _| {
+            lists.iter().fold(menu, |menu, (id, name)| {
+                let action = transfer.action(from, *id);
+                menu.item(menu_item(&view, action, name.clone(), None, false))
+            })
+        },
+    )
+}
+
 impl PlayerView {
     /// 菜单项统一入口：每一项最终都落到已有的按钮处理函数上。
     pub(super) fn run_menu_action(
@@ -79,6 +158,8 @@ impl PlayerView {
             MenuAction::ToggleTheme => self.toggle_theme(window, cx),
             MenuAction::RemoveTrack(index) => self.remove_track(index, cx),
             MenuAction::RevealTrack(index) => self.reveal_track(index, cx),
+            MenuAction::AddTrackTo { from, list } => self.add_track_to_playlist(from, list, cx),
+            MenuAction::MoveTrackTo { from, list } => self.move_track_to_playlist(from, list, cx),
             MenuAction::Quit => window.remove_window(),
         }
     }

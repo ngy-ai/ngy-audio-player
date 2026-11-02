@@ -233,6 +233,120 @@ fn row_context_menu_removes_the_clicked_track(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn tracks_can_be_added_to_and_moved_between_playlists(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
+    let _window = {
+        let slot = slot.clone();
+        cx.add_window(move |window, cx| {
+            let view = cx.new(|cx| PlayerView::new(window, cx));
+            view.update(cx, |view, cx| {
+                view.playlists[0].tracks = vec![
+                    tagged("a.mp3", "晴天", "周杰伦", ""),
+                    tagged("b.mp3", "Lemon", "米津玄師", ""),
+                ];
+                view.sync_queue();
+                view.create_playlist("第二张".into(), cx);
+                view.switch_playlist(0, cx);
+            });
+            *slot.borrow_mut() = Some(view.clone());
+            Harness { view }
+        })
+    };
+
+    let view = slot.borrow().clone().expect("视图没有建出来");
+    let titles = |app: &mut gpui_kit::App, index: usize| -> Vec<String> {
+        view.read(app).playlists[index]
+            .tracks
+            .iter()
+            .map(|track| track.title.clone())
+            .collect()
+    };
+    let second = cx.update(|app| view.read(app).playlists[1].id);
+
+    // 添加到列表：复制一份，当前列表不动。
+    cx.update(|app| view.update(app, |view, cx| view.add_track_to_playlist(0, second, cx)));
+    assert_eq!(cx.update(|app| titles(app, 0)), vec!["晴天", "Lemon"]);
+    assert_eq!(cx.update(|app| titles(app, 1)), vec!["晴天"]);
+
+    // 同一首再加一次不该变成两行。
+    cx.update(|app| view.update(app, |view, cx| view.add_track_to_playlist(0, second, cx)));
+    assert_eq!(
+        cx.update(|app| titles(app, 1)),
+        vec!["晴天"],
+        "目标列表已有的曲目应当被挡住"
+    );
+
+    // 移动：目标列表本来就有这首，只从当前列表删掉，不再加一遍。
+    cx.update(|app| view.update(app, |view, cx| view.move_track_to_playlist(0, second, cx)));
+    assert_eq!(cx.update(|app| titles(app, 0)), vec!["Lemon"]);
+    assert_eq!(cx.update(|app| titles(app, 1)), vec!["晴天"]);
+
+    // 目标列表没有的曲目：两边内容一起变。
+    cx.update(|app| view.update(app, |view, cx| view.move_track_to_playlist(0, second, cx)));
+    assert!(cx.update(|app| titles(app, 0)).is_empty());
+    assert_eq!(cx.update(|app| titles(app, 1)), vec!["晴天", "Lemon"]);
+}
+
+#[gpui_kit::test]
+fn row_menu_moves_a_track_into_another_list(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
+    let handle = {
+        let slot = slot.clone();
+        cx.add_window(move |window, cx| {
+            let view = cx.new(|cx| PlayerView::new(window, cx));
+            view.update(cx, |view, cx| {
+                view.playlists[0].tracks = vec![
+                    tagged("a.mp3", "晴天", "周杰伦", ""),
+                    tagged("b.mp3", "Lemon", "米津玄師", ""),
+                ];
+                view.sync_queue();
+                view.create_playlist("第二张".into(), cx);
+                view.switch_playlist(0, cx);
+            });
+            *slot.borrow_mut() = Some(view.clone());
+            Harness { view }
+        })
+    };
+    let view = slot.borrow().clone().expect("视图没有建出来");
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click("track:0", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // 菜单第三项是「添加到列表」：向右展开，子菜单里就是另一个列表。
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("submenu").is_some(),
+            "「添加到列表」应当展开子菜单"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let counts = cx.update(|app| {
+        view.read(app)
+            .playlists
+            .iter()
+            .map(|list| list.tracks.len())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(counts, vec![2, 1], "添加只复制，当前列表不该少一行");
+}
+
 #[test]
 fn search_matches_title_artist_and_album_ignoring_case() {
     let track = tagged("a.mp3", "Lemon", "米津玄師", "STRAY SHEEP");

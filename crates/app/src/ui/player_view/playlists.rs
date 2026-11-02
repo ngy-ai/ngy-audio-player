@@ -56,6 +56,19 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// 右键菜单「添加到列表 / 移动到列表」的去处。
+    ///
+    /// 排除当前列表（原地挪动没有意义）和「外部打开」：那张表退出即丢，
+    /// 往里加歌等于把曲目扔进一个会被扔掉的地方。
+    pub(super) fn other_playlists(&self) -> Vec<(u64, String)> {
+        let current = self.playlists.get(self.active).map(|list| list.id);
+        self.playlists
+            .iter()
+            .filter(|list| !list.transient && Some(list.id) != current)
+            .map(|list| (list.id, list.name.clone()))
+            .collect()
+    }
+
     pub(super) fn switch_playlist(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.playlists.len() || index == self.active {
             return;
