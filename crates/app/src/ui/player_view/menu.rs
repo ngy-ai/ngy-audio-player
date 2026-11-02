@@ -38,6 +38,8 @@ pub(super) enum MenuAction {
     AudioEffects,
     /// 变速播放（音调会跟着变）。
     SetSpeed(f32),
+    /// 打开波形与导出面板。
+    WaveformEditor,
     Quit,
     /// 列表行的右键菜单：删掉第 N 首（N 是列表里的真实下标）。
     RemoveTrack(usize),
@@ -176,6 +178,7 @@ impl PlayerView {
             MenuAction::ToggleReplayGain => self.toggle_replay_gain(cx),
             MenuAction::AudioEffects => self.open_effects_dialog(window, cx),
             MenuAction::SetSpeed(speed) => self.set_speed(speed, cx),
+            MenuAction::WaveformEditor => self.open_editor_dialog(window, cx),
             MenuAction::RemoveTrack(index) => self.remove_track(index, cx),
             MenuAction::RevealTrack(index) => self.reveal_track(index, cx),
             MenuAction::AddTrackTo { from, list } => self.add_track_to_playlist(from, list, cx),
@@ -290,6 +293,13 @@ impl PlayerView {
                 MenuAction::ConvertFormats,
                 "格式转换…",
                 Some(IconName::ArrowRightLeft),
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::WaveformEditor,
+                "波形与导出…",
+                None,
                 false,
             ))
             .separator()

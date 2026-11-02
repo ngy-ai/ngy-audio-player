@@ -71,7 +71,13 @@ pub(super) fn encode(
 }
 
 /// 标准 44 字节 PCM 头。`data_len` 为 0 时是占位，由调用方最后回填。
-fn write_header(writer: &mut impl Write, rate: u32, data_len: u32) -> std::io::Result<()> {
+///
+/// 导出模块（`crate::export`）也用这个头：两处写的 WAV 必须完全一致。
+pub(crate) fn write_header(
+    writer: &mut impl Write,
+    rate: u32,
+    data_len: u32,
+) -> std::io::Result<()> {
     let block_align = CHANNELS * BITS / 8;
     let byte_rate = rate * block_align as u32;
 

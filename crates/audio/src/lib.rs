@@ -16,12 +16,14 @@ pub mod cue;
 pub mod decode;
 pub mod dsp;
 pub mod engine;
+pub mod export;
 pub mod format;
 pub mod loudness;
 pub mod meta;
 pub mod output;
 pub mod resample;
 pub mod state;
+pub mod waveform;
 
 pub use decode::{Backend, Decoder, StreamSpec};
 pub use engine::{Player, Track, placeholder_track};

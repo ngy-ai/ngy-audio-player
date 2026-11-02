@@ -12,6 +12,8 @@
 mod ffmpeg;
 mod wav;
 
+pub(crate) use wav::write_header;
+
 #[cfg(test)]
 mod tests;
 
