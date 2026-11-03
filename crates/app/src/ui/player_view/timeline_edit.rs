@@ -342,6 +342,14 @@ impl PlayerView {
         let start = seconds_to_frames(seconds, self.project.sample_rate);
         if self.project.move_clip_to_track(clip_id, track_id, start) {
             self.sync_project();
+            // 给条提示，用户才分得清刚才拖的是片段还是淡化把手。
+            self.daw_notice = Some((
+                format!(
+                    "片段移到 {:.2} 秒",
+                    frames_to_seconds(start, self.project.sample_rate)
+                ),
+                Instant::now(),
+            ));
             cx.notify();
         }
     }

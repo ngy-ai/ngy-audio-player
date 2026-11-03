@@ -54,12 +54,12 @@ impl PlayerView {
         let foreground = theme.foreground;
         let background = theme.background;
 
-        // 落点横坐标：`on_drag_move` 每动一下写一次，`on_drop` 里读。
-        // 两个回调拿不到同一个 `Context`，所以用 `Rc<Cell>` 在旁边传。
-        let drop_x = Rc::new(Cell::new(0.0f32));
+        // 落点存在视图上：这个函数每次重绘都会重跑，局部 `Rc<Cell>` 存不住拖拽中的
+        // 坐标，松手时只会读到初始值。
+        let drop_x = self.timeline_drop_x.clone();
         // 淡化落点存 `Option`：一次移动事件都没收到时不知道鼠标在哪，
         // 宁可什么都不做，也别把淡化误设成 0。
-        let fade_x = Rc::new(Cell::new(None::<f32>));
+        let fade_x = self.timeline_fade_x.clone();
         let track_id = track.id;
 
         let mut row = div()
@@ -191,9 +191,10 @@ impl PlayerView {
                 );
             }
 
-            // 把手落在淡入结束点 / 淡出开始点，9px 宽，够点得中。
-            let in_left = (fade_in_px - 4.5).clamp(0.0, (width - 9.0).max(0.0));
-            let out_left = (width - fade_out_px - 4.5).clamp(0.0, (width - 9.0).max(0.0));
+            // 把手落在淡入结束点 / 淡出开始点。12×16 才够点得中：
+            // 太小时用户按住的是片段本身，一拖就把片段挪走了。
+            let in_left = (fade_in_px - 6.0).clamp(0.0, (width - 12.0).max(0.0));
+            let out_left = (width - fade_out_px - 6.0).clamp(0.0, (width - 12.0).max(0.0));
 
             element = element
                 .child(
@@ -202,8 +203,8 @@ impl PlayerView {
                         .absolute()
                         .left(px(in_left))
                         .top(px(0.0))
-                        .w(px(9.0))
-                        .h(px(12.0))
+                        .w(px(12.0))
+                        .h(px(16.0))
                         .rounded_md()
                         .bg(primary)
                         .cursor_pointer()
@@ -221,8 +222,8 @@ impl PlayerView {
                         .absolute()
                         .left(px(out_left))
                         .top(px(0.0))
-                        .w(px(9.0))
-                        .h(px(12.0))
+                        .w(px(12.0))
+                        .h(px(16.0))
                         .rounded_md()
                         .bg(primary)
                         .cursor_pointer()

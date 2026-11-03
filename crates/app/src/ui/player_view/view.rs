@@ -1,7 +1,9 @@
 //! 视图的状态与生命周期：构造一次，之后靠 [`PlayerView::tick`] 跟着引擎走。
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -107,6 +109,13 @@ pub struct PlayerView {
     pub(super) project: Project,
     pub(super) project_path: Option<PathBuf>,
     pub(super) timeline_zoom: f32,
+    /// 时间线拖拽的落点（轨道行内像素）。
+    ///
+    /// 必须存在视图上：时间线每 80ms 重绘一次，放在 `render_track_row` 里的局部
+    /// `Rc<Cell>` 会被重建，松手时读到的是初始值，拖动就白拖了。
+    pub(super) timeline_drop_x: Rc<Cell<f32>>,
+    /// 淡化落点。`None` 表示这次拖拽还没收到过移动事件。
+    pub(super) timeline_fade_x: Rc<Cell<Option<f32>>>,
     /// 时间线里的一次性提示（保存结果、加轨失败等）。
     pub(super) daw_notice: Option<(String, Instant)>,
     /// 撤销 / 重做栈：存整份工程快照。工程只有几 KB，比维护编辑命令表省事得多。
@@ -286,6 +295,8 @@ impl PlayerView {
             project: Project::new("未命名工程", Project::default_rate()),
             project_path: None,
             timeline_zoom: DEFAULT_ZOOM,
+            timeline_drop_x: Rc::new(Cell::new(0.0)),
+            timeline_fade_x: Rc::new(Cell::new(None)),
             daw_notice: None,
             undo: Vec::new(),
             redo: Vec::new(),
