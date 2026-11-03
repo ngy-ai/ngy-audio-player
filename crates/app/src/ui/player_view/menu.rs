@@ -14,7 +14,7 @@ use gpui_kit::*;
 use crate::shell;
 
 use super::settings::write_setting;
-use super::timeline::ViewMode;
+use super::timeline::{FadeEdge, ViewMode};
 use super::view::PlayerView;
 
 /// 菜单栏里能触发的事情。
@@ -37,6 +37,10 @@ pub(super) enum MenuAction {
     RemoveClip(u64),
     /// 时间线：把片段的淡入淡出清零。
     ClearClipFades(u64),
+    /// 时间线：精确输入淡入长度（秒）。
+    SetFadeIn(u64),
+    /// 时间线：精确输入淡出长度（秒）。
+    SetFadeOut(u64),
     /// 时间线：轨道增益归零。
     ResetTrackGain(u64),
     /// 时间线：删掉整条轨道。
@@ -205,6 +209,8 @@ impl PlayerView {
             MenuAction::SplitClip(clip) => self.split_clip_at_playhead(clip, cx),
             MenuAction::RemoveClip(clip) => self.remove_timeline_clip(clip, cx),
             MenuAction::ClearClipFades(clip) => self.clear_clip_fades(clip, cx),
+            MenuAction::SetFadeIn(clip) => self.open_fade_dialog(clip, FadeEdge::In, window, cx),
+            MenuAction::SetFadeOut(clip) => self.open_fade_dialog(clip, FadeEdge::Out, window, cx),
             MenuAction::ResetTrackGain(track) => self.reset_track_gain(track, window, cx),
             MenuAction::RemoveTimelineTrack(track) => self.remove_timeline_track(track, cx),
             MenuAction::Undo => self.undo(window, cx),

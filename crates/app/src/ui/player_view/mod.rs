@@ -27,6 +27,7 @@ mod settings;
 mod spectral;
 mod timeline;
 mod timeline_edit;
+mod timeline_fade;
 mod tracks;
 mod view;
 

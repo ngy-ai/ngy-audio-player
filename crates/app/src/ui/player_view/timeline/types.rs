@@ -35,6 +35,10 @@ impl FadeEdge {
 pub(crate) struct FadeDrag {
     pub(super) clip_id: u64,
     pub(super) edge: FadeEdge,
+    /// 按下时的鼠标横坐标（窗口坐标）。按住 `Shift` 细调时用它做锚点。
+    pub(super) start_x: std::rc::Rc<std::cell::Cell<Option<f32>>>,
+    /// 本次拖拽是否处于细调。松手时按这个决定还要不要吸附。
+    pub(super) fine: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 impl Render for FadeDrag {

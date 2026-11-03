@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui_kit::ScrollWheelEvent;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::*;
@@ -81,14 +82,31 @@ impl PlayerView {
                 let view = cx.entity().downgrade();
                 move |event, _, cx| {
                     let x: f32 = (event.event.position.x - event.bounds.origin.x).into();
+                    let (clip_id, edge, shift, start) = {
+                        let drag = event.drag(cx);
+                        (
+                            drag.clip_id,
+                            drag.edge,
+                            event.event.modifiers.shift,
+                            drag.start_x.get(),
+                        )
+                    };
+                    // 按住 `Shift` 细调：位移缩到 1/10，锚在按下的位置。
+                    let x = if shift {
+                        start.map_or(x, |anchor| anchor + (x - anchor) * 0.1)
+                    } else {
+                        x
+                    };
+                    {
+                        let drag = event.drag(cx);
+                        drag.fine.set(shift);
+                    }
                     fade_x.set(Some(x));
                     // 拖动中就把长度写在工具条下方，松手前也知道会是多少。
-                    let (clip_id, edge) = {
-                        let drag = event.drag(cx);
-                        (drag.clip_id, drag.edge)
-                    };
-                    view.update(cx, |this, cx| this.preview_fade(clip_id, edge, x, cx))
-                        .ok();
+                    view.update(cx, |this, cx| {
+                        this.preview_fade(clip_id, edge, x, shift, cx)
+                    })
+                    .ok();
                 }
             })
             .on_drop({
@@ -101,7 +119,7 @@ impl PlayerView {
                 let fade_x = fade_x.clone();
                 cx.listener(move |this, drag: &FadeDrag, _, cx| {
                     if let Some(x) = fade_x.get() {
-                        this.drop_fade(drag.clip_id, drag.edge, x, cx);
+                        this.drop_fade(drag.clip_id, drag.edge, x, drag.fine.get(), cx);
                     }
                 })
             });
@@ -146,6 +164,20 @@ impl PlayerView {
                             &view,
                             MenuAction::SplitClip(clip_id),
                             "在播放头处切分",
+                            None,
+                            false,
+                        ))
+                        .item(menu_item(
+                            &view,
+                            MenuAction::SetFadeIn(clip_id),
+                            "设置淡入…",
+                            None,
+                            false,
+                        ))
+                        .item(menu_item(
+                            &view,
+                            MenuAction::SetFadeOut(clip_id),
+                            "设置淡出…",
                             None,
                             false,
                         ))
@@ -220,9 +252,33 @@ impl PlayerView {
                             FadeDrag {
                                 clip_id,
                                 edge: FadeEdge::In,
+                                start_x: Rc::new(Cell::new(None)),
+                                fine: Rc::new(Cell::new(false)),
                             },
-                            |drag, _, _, cx| cx.new(|_| drag.clone()),
-                        ),
+                            {
+                                // position 是相对父元素（片段）的偏移，加上片段左边
+                                // 才是轨道行坐标。
+                                let clip_left = start;
+                                move |drag, position, _, cx| {
+                                    drag.start_x.set(Some(clip_left + f32::from(position.x)));
+                                    cx.new(|_| drag.clone())
+                                }
+                            },
+                        )
+                        .on_scroll_wheel({
+                            let view = cx.entity().downgrade();
+                            move |event, _, cx| {
+                                let steps = scroll_steps(event);
+                                if steps != 0 {
+                                    // 别让外层画布跟着滚，滚轮在这里只调长度。
+                                    cx.stop_propagation();
+                                    view.update(cx, |this, cx| {
+                                        this.nudge_fade(clip_id, FadeEdge::In, steps, cx)
+                                    })
+                                    .ok();
+                                }
+                            }
+                        }),
                 )
                 .child(
                     div()
@@ -239,9 +295,32 @@ impl PlayerView {
                             FadeDrag {
                                 clip_id,
                                 edge: FadeEdge::Out,
+                                start_x: Rc::new(Cell::new(None)),
+                                fine: Rc::new(Cell::new(false)),
                             },
-                            |drag, _, _, cx| cx.new(|_| drag.clone()),
-                        ),
+                            {
+                                // position 是相对父元素（片段）的偏移，加上片段左边
+                                // 才是轨道行坐标。
+                                let clip_left = start;
+                                move |drag, position, _, cx| {
+                                    drag.start_x.set(Some(clip_left + f32::from(position.x)));
+                                    cx.new(|_| drag.clone())
+                                }
+                            },
+                        )
+                        .on_scroll_wheel({
+                            let view = cx.entity().downgrade();
+                            move |event, _, cx| {
+                                let steps = scroll_steps(event);
+                                if steps != 0 {
+                                    cx.stop_propagation();
+                                    view.update(cx, |this, cx| {
+                                        this.nudge_fade(clip_id, FadeEdge::Out, steps, cx)
+                                    })
+                                    .ok();
+                                }
+                            }
+                        }),
                 )
                 .child(div().px_2().text_xs().text_color(foreground).child(title));
 
@@ -257,4 +336,19 @@ fn clip_label(clip: &Clip) -> String {
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| clip.source.display().to_string())
+}
+
+/// 滚轮一格算几步：上滚加长，下滚缩短。
+fn scroll_steps(event: &ScrollWheelEvent) -> i32 {
+    let dy = match event.delta {
+        ScrollDelta::Pixels(delta) => f32::from(delta.y),
+        ScrollDelta::Lines(delta) => delta.y * 20.0,
+    };
+    if dy > 0.0 {
+        1
+    } else if dy < 0.0 {
+        -1
+    } else {
+        0
+    }
 }

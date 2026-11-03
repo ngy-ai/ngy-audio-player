@@ -15,7 +15,7 @@ use ngy_daw::engine::DawEngine;
 use ngy_daw::project::{Clip, MAX_GAIN_DB, MIN_GAIN_DB, Project};
 use ngy_daw::time::{frames_to_seconds, seconds_to_frames};
 
-use super::timeline::{FadeEdge, ViewMode, fade_frames_at};
+use super::timeline::ViewMode;
 use super::view::PlayerView;
 
 /// 缩放范围。太密看不清刻度，太疏一屏只有一秒。
@@ -57,7 +57,7 @@ impl PlayerView {
     ///
     /// 快照式比命令式省事：不用给每种编辑写 revert，也不会因为漏写 revert
     /// 让撤销把状态改坏。代价是每步几百 KB 内存，100 步封顶。
-    fn push_undo(&mut self) {
+    pub(super) fn push_undo(&mut self) {
         self.undo.push(self.project.clone());
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
@@ -220,7 +220,7 @@ impl PlayerView {
     ///
     /// 切片二还是「重发整份 + 重建解码器」：拖动松手时会有一下极短的停顿，
     /// 但不会出现界面和声音各说各话。增量更新留给后面。
-    fn sync_project(&self) {
+    pub(super) fn sync_project(&self) {
         if let Some(engine) = &self.daw {
             engine.set_project(self.project.clone());
         }
@@ -352,79 +352,6 @@ impl PlayerView {
             ));
             cx.notify();
         }
-    }
-
-    /// 拖动淡入 / 淡出把手时的实时长度。
-    ///
-    /// 只更新提示，不写工程：拖动中每动一下就压一次撤销栈，历史会被撑爆。
-    pub(super) fn preview_fade(
-        &mut self,
-        clip_id: u64,
-        edge: FadeEdge,
-        x: f32,
-        cx: &mut Context<Self>,
-    ) {
-        let rate = self.project.sample_rate;
-        let zoom = self.timeline_zoom;
-        let Some(clip) = self.project.clip(clip_id) else {
-            return;
-        };
-        let frames = fade_frames_at(edge, x, clip.start, clip.end(), zoom, rate, clip.length);
-        self.daw_notice = Some((
-            format!(
-                "{}：{:.2} 秒（松手生效）",
-                edge.label(),
-                frames_to_seconds(frames, rate)
-            ),
-            Instant::now(),
-        ));
-        cx.notify();
-    }
-
-    /// 把淡入 / 淡出把手拖到轨道行的 `x` 像素处。
-    ///
-    /// 淡入量 = 鼠标到片段左边的距离，淡出量 = 鼠标到右边的距离，都夹在片段长度内。
-    pub(super) fn drop_fade(
-        &mut self,
-        clip_id: u64,
-        edge: FadeEdge,
-        x: f32,
-        cx: &mut Context<Self>,
-    ) {
-        let rate = self.project.sample_rate;
-        let zoom = self.timeline_zoom;
-        let Some(clip) = self.project.clip(clip_id) else {
-            return;
-        };
-        let frames = fade_frames_at(edge, x, clip.start, clip.end(), zoom, rate, clip.length);
-
-        // 拖回原位不该产生一步空撤销，也不该白刷一遍混音参数。
-        let current = match edge {
-            FadeEdge::In => clip.fade_in,
-            FadeEdge::Out => clip.fade_out,
-        };
-        if frames == current {
-            return;
-        }
-
-        self.push_undo();
-        if let Some(clip) = self.project.clip_mut(clip_id) {
-            match edge {
-                FadeEdge::In => clip.fade_in = frames,
-                FadeEdge::Out => clip.fade_out = frames,
-            }
-        }
-        // 只改淡化长度，混音器会走「结构没变」的快路径，不重建解码器。
-        self.sync_project();
-        self.daw_notice = Some((
-            format!(
-                "{}：{:.2} 秒",
-                edge.label(),
-                frames_to_seconds(frames, rate)
-            ),
-            Instant::now(),
-        ));
-        cx.notify();
     }
 
     /// 把片段的淡入淡出清零。菜单里用，比拖把手回原位快。
