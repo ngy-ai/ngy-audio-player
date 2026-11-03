@@ -194,7 +194,7 @@ fn dragging_the_ruler_sets_an_export_range(cx: &mut TestAppContext) {
             .try_find("daw-ruler")
             .expect("标尺没有渲染出来")
             .bounds();
-        // 默认 24 px/秒：从第 2 像素拖到第 242 像素，就是 0.08 – 10.08 秒。
+        // 默认 24 px/秒：两端都落在整秒附近 2 像素处，应当吸到 0 – 10 秒。
         let from = point(ruler.origin.x + px(2.0), ruler.center().y);
         let to = point(ruler.origin.x + px(242.0), ruler.center().y);
         window.drag(from, to, cx);
@@ -205,17 +205,11 @@ fn dragging_the_ruler_sets_an_export_range(cx: &mut TestAppContext) {
     cx.update(|app| {
         let view = view.read(app);
         let (start, end) = view.export_range.expect("拖动之后应当有选区");
-        let rate = f64::from(view.project.sample_rate);
-        let seconds = |frames: u64| frames as f64 / rate;
-        assert!(
-            (seconds(start) - 0.08).abs() < 0.1,
-            "起点应当是 0.08 秒左右，实际 {}",
-            seconds(start)
-        );
-        assert!(
-            (seconds(end) - 10.08).abs() < 0.2,
-            "终点应当是 10.08 秒左右，实际 {}",
-            seconds(end)
+        assert_eq!(start, 0, "起点应当吸附到 0 秒");
+        assert_eq!(
+            end,
+            10 * u64::from(view.project.sample_rate),
+            "终点应当吸附到 10 秒"
         );
     });
 }

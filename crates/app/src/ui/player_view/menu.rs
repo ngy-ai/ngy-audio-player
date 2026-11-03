@@ -36,8 +36,10 @@ pub(super) enum MenuAction {
     NewProject,
     OpenProject,
     SaveProject,
-    /// 时间线：把整份工程离线混成一个 WAV。
+    /// 时间线：把整份工程或选区离线混成音频文件。
     RenderProject,
+    /// 精确输入导出区间的起点与终点。
+    SetExportRange,
     /// 在「关闭 → 峰值 → 响度」之间轮换导出归一化方式。
     CycleExportNormalize,
     /// 在 16 bit 与 24 bit 之间切换 WAV 导出的位深。
@@ -218,6 +220,7 @@ impl PlayerView {
             MenuAction::OpenProject => self.open_project_dialog(window, cx),
             MenuAction::SaveProject => self.save_project_dialog(window, cx),
             MenuAction::RenderProject => self.render_project_dialog(window, cx),
+            MenuAction::SetExportRange => self.open_export_range_dialog(window, cx),
             MenuAction::CycleExportNormalize => {
                 self.export_normalize = next_normalize(self.export_normalize);
                 write_setting(
@@ -385,6 +388,13 @@ impl PlayerView {
                 &file_view,
                 MenuAction::RenderProject,
                 "导出工程…",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::SetExportRange,
+                "设置导出区间…",
                 None,
                 false,
             ))

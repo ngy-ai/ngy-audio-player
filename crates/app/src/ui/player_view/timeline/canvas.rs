@@ -45,8 +45,9 @@ impl PlayerView {
                     // 按下点和当前位置都在窗口坐标系里，减掉画布左边缘才是画布内像素。
                     let canvas_left: f32 = event.bounds.origin.x.into();
                     let current: f32 = event.event.position.x.into();
+                    let fine = event.event.modifiers.shift;
                     view.update(cx, |this, cx| {
-                        this.drag_export_range(canvas_left, current, cx)
+                        this.drag_export_range(canvas_left, current, fine, cx)
                     })
                     .ok();
                 }

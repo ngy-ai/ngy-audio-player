@@ -7,11 +7,14 @@
 //! 进度与取消靠两个原子量：后台线程只管往里写，界面每帧去读，
 //! 不为一个百分比加锁。
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::*;
 use gpui_kit::*;
 
 use ngy_audio_engine::export::{BitDepth, ExportFormat};
@@ -113,22 +116,39 @@ impl PlayerView {
         &mut self,
         canvas_left: f32,
         current: f32,
+        fine: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(anchor) = self.range_anchor else {
             return;
         };
-        self.set_export_range(anchor - canvas_left, current - canvas_left, cx);
+        self.set_export_range(anchor - canvas_left, current - canvas_left, !fine, cx);
     }
 
     /// 标尺上的两个横坐标（画布内像素）→ 工程帧区间。拖动中每一帧都会调用。
-    pub(super) fn set_export_range(&mut self, from: f32, to: f32, cx: &mut Context<Self>) {
+    pub(super) fn set_export_range(
+        &mut self,
+        from: f32,
+        to: f32,
+        snap: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // 吸附点只收集片段首尾；整秒网格由换算函数补上，不必逐秒存一份。
+        let boundaries: Vec<Frames> = self
+            .project
+            .tracks
+            .iter()
+            .flat_map(|track| track.clips.iter())
+            .flat_map(|clip| [clip.start, clip.end()])
+            .collect();
         self.export_range = range_from_pixels(
             from,
             to,
             self.timeline_zoom,
             self.project.sample_rate,
             self.project.length(),
+            &boundaries,
+            snap,
         );
         cx.notify();
     }
@@ -138,6 +158,82 @@ impl PlayerView {
             self.export_notice("已清除导出区间".into());
             cx.notify();
         }
+    }
+
+    /// 用秒数精确设置两端；没框选时默认填整份工程。
+    pub(super) fn open_export_range_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rate = self.project.sample_rate;
+        let length = self.project.length();
+        if length == 0 {
+            self.export_notice("工程里还没有片段，无法设置导出区间".into());
+            cx.notify();
+            return;
+        }
+        let (start, end) = self.export_range.unwrap_or((0, length));
+        let start_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(format!("{:.6}", frames_to_seconds(start, rate)))
+                .placeholder("起点，例如 1.25")
+        });
+        let end_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(format!("{:.6}", frames_to_seconds(end, rate)))
+                .placeholder("终点，例如 12.50")
+        });
+        let focused = Cell::new(false);
+        let view = cx.entity().downgrade();
+
+        window.open_alert_dialog(cx, move |alert, window, cx| {
+            if !focused.replace(true) {
+                start_input.update(cx, |state, cx| {
+                    state.select_all(window, cx);
+                    state.focus_handle(cx).focus(window, cx);
+                });
+            }
+            alert
+                .confirm()
+                .close_button(true)
+                .title("设置导出区间")
+                .description(format!(
+                    "输入起点和终点（秒），范围 0 – {:.3}，终点必须晚于起点。",
+                    frames_to_seconds(length, rate)
+                ))
+                .ok_text("应用")
+                .cancel_text("取消")
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(div().text_sm().child("起点（秒）"))
+                        .child(Input::new(&start_input))
+                        .child(div().text_sm().child("终点（秒）"))
+                        .child(Input::new(&end_input)),
+                )
+                .on_ok({
+                    let start_input = start_input.clone();
+                    let end_input = end_input.clone();
+                    let view = view.clone();
+                    move |_, _, cx| {
+                        let start = start_input.read(cx).value().trim().to_string();
+                        let end = end_input.read(cx).value().trim().to_string();
+                        let Some(range) = range_from_seconds(&start, &end, rate, length) else {
+                            // 输入无效时保留对话框和原文，用户接着改即可。
+                            return false;
+                        };
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |this, cx| {
+                                this.export_range = Some(range);
+                                this.export_notice(format!(
+                                    "导出区间：{:.3} – {:.3} 秒",
+                                    frames_to_seconds(range.0, rate),
+                                    frames_to_seconds(range.1, rate)
+                                ));
+                                cx.notify();
+                            });
+                        }
+                        true
+                    }
+                })
+        });
     }
 
     /// 取消正在跑的导出。渲染会在下一块停下并删掉半截文件。
@@ -274,6 +370,9 @@ impl PlayerView {
     }
 }
 
+/// 指针离吸附点在这个像素距离内才吸过去；换算成时间后随缩放变化。
+const RANGE_SNAP_PIXELS: f32 = 8.0;
+
 /// 标尺上的两个横坐标 → 工程帧区间。
 ///
 /// 先换算成帧再夹住工程长度：夹在像素上会让放大后的选区对不上刻度。
@@ -284,13 +383,49 @@ fn range_from_pixels(
     zoom: f32,
     rate: u32,
     length: Frames,
+    boundaries: &[Frames],
+    snap: bool,
 ) -> Option<(Frames, Frames)> {
     let zoom = zoom.max(1.0);
-    let start = seconds_to_frames((from.min(to).max(0.0) / zoom) as f64, rate);
-    let end = seconds_to_frames((from.max(to).max(0.0) / zoom) as f64, rate);
+    let mut start = seconds_to_frames((from.min(to).max(0.0) / zoom) as f64, rate);
+    let mut end = seconds_to_frames((from.max(to).max(0.0) / zoom) as f64, rate);
+    if snap {
+        start = snap_frame(start, zoom, rate, boundaries);
+        end = snap_frame(end, zoom, rate, boundaries);
+    }
     let end = end.min(length);
     let start = start.min(end);
     (end.saturating_sub(start) >= rate as u64 / 20).then_some((start, end))
+}
+
+/// 在最近整秒与片段边界里找吸附点，距离相同则保持迭代顺序也没关系。
+fn snap_frame(frames: Frames, zoom: f32, rate: u32, boundaries: &[Frames]) -> Frames {
+    let tolerance = seconds_to_frames((RANGE_SNAP_PIXELS / zoom.max(1.0)) as f64, rate);
+    let whole_second = seconds_to_frames(frames_to_seconds(frames, rate).round(), rate);
+    boundaries
+        .iter()
+        .copied()
+        .chain(std::iter::once(whole_second))
+        .filter(|point| point.abs_diff(frames) <= tolerance)
+        .min_by_key(|point| point.abs_diff(frames))
+        .unwrap_or(frames)
+}
+
+/// 精确输入先按帧量化，再检查顺序和工程边界；无效输入由调用方留在对话框里改。
+fn range_from_seconds(
+    start: &str,
+    end: &str,
+    rate: u32,
+    length: Frames,
+) -> Option<(Frames, Frames)> {
+    let start = start.trim().parse::<f64>().ok()?;
+    let end = end.trim().parse::<f64>().ok()?;
+    if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
+        return None;
+    }
+    let start = seconds_to_frames(start, rate);
+    let end = seconds_to_frames(end, rate);
+    (start < end && end <= length).then_some((start, end))
 }
 
 /// 归一化方式轮换：关闭 → 峰值 → 响度 → 关闭。
@@ -430,7 +565,7 @@ mod tests {
     fn dragged_pixels_become_a_frame_range() {
         // 24 px/秒、48 kHz：240 像素 = 10 秒，480 像素 = 20 秒。
         assert_eq!(
-            range_from_pixels(240.0, 480.0, 24.0, 48_000, 48_000 * 30),
+            range_from_pixels(240.0, 480.0, 24.0, 48_000, 48_000 * 30, &[], false),
             Some((480_000, 960_000))
         );
     }
@@ -438,24 +573,87 @@ mod tests {
     #[test]
     fn backwards_drag_is_normalized() {
         assert_eq!(
-            range_from_pixels(480.0, 240.0, 24.0, 48_000, 48_000 * 30),
+            range_from_pixels(480.0, 240.0, 24.0, 48_000, 48_000 * 30, &[], false),
             Some((480_000, 960_000))
         );
     }
 
     #[test]
     fn tiny_drags_select_nothing() {
-        assert_eq!(range_from_pixels(10.0, 10.5, 24.0, 48_000, 48_000), None);
-        assert_eq!(range_from_pixels(240.0, 480.0, 24.0, 48_000, 0), None);
+        assert_eq!(
+            range_from_pixels(10.0, 10.5, 24.0, 48_000, 48_000, &[], false),
+            None
+        );
+        assert_eq!(
+            range_from_pixels(240.0, 480.0, 24.0, 48_000, 0, &[], false),
+            None
+        );
     }
 
     #[test]
     fn range_is_clamped_to_the_project() {
         let length = 48_000;
         assert_eq!(
-            range_from_pixels(0.0, 2400.0, 24.0, 48_000, length),
+            range_from_pixels(0.0, 2400.0, 24.0, 48_000, length, &[], false),
             Some((0, length)),
             "拖到工程末尾之外要截住"
         );
+    }
+
+    #[test]
+    fn drag_endpoints_snap_to_whole_seconds() {
+        assert_eq!(
+            range_from_pixels(50.0, 242.0, 24.0, 48_000, 48_000 * 30, &[], true),
+            Some((96_000, 480_000)),
+            "两个落点距整秒都只有 2 像素"
+        );
+    }
+
+    #[test]
+    fn drag_endpoints_snap_to_clip_boundaries() {
+        let boundaries = [60_000, 504_000]; // 1.25 秒与 10.5 秒。
+        assert_eq!(
+            range_from_pixels(33.0, 249.0, 24.0, 48_000, 48_000 * 30, &boundaries, true,),
+            Some((60_000, 504_000)),
+            "片段边界比整秒更近时应当吸附到片段"
+        );
+    }
+
+    #[test]
+    fn fine_drag_keeps_subsecond_positions() {
+        let boundaries = [60_000, 504_000];
+        assert_eq!(
+            range_from_pixels(33.0, 249.0, 24.0, 48_000, 48_000 * 30, &boundaries, false,),
+            Some((66_000, 498_000))
+        );
+    }
+
+    #[test]
+    fn exact_seconds_become_a_frame_range() {
+        assert_eq!(
+            range_from_seconds(" 1.25 ", "12.5", 48_000, 48_000 * 30),
+            Some((60_000, 600_000))
+        );
+    }
+
+    #[test]
+    fn invalid_exact_ranges_are_rejected() {
+        let length = 48_000 * 30;
+        for (start, end) in [
+            ("", "1"),
+            ("nope", "1"),
+            ("NaN", "1"),
+            ("-1", "1"),
+            ("2", "2"),
+            ("3", "2"),
+            ("0", "31"),
+            ("0", "0.000001"),
+        ] {
+            assert_eq!(
+                range_from_seconds(start, end, 48_000, length),
+                None,
+                "不该接受区间 {start} – {end}"
+            );
+        }
     }
 }
