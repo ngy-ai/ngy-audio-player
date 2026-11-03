@@ -138,12 +138,16 @@ impl EditSet {
 
     /// 撤销最后一次插入的修复。返回值让调用方知道该重算哪一段。
     pub fn pop_last(&mut self) -> Option<SpectralEdit> {
-        let index = self
-            .edits
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, edit)| edit.order)?
-            .0;
+        let order = self.edits.iter().map(|edit| edit.order).max()?;
+        self.remove_order(order)
+    }
+
+    /// 按插入序号摘掉一处。返回值让调用方知道该重算哪一段。
+    ///
+    /// 序号不和位置绑定：`insert` 会把重叠的旧编辑裁成两截，但序号跟着旧的那段走，
+    /// 所以「撤销我三分钟前修的那一处」始终指得准。
+    pub fn remove_order(&mut self, order: u64) -> Option<SpectralEdit> {
+        let index = self.edits.iter().position(|edit| edit.order == order)?;
         Some(self.edits.remove(index))
     }
 
@@ -216,6 +220,25 @@ mod tests {
         assert_eq!(set.shift(Duration::from_secs(4)), 48_000);
         assert_eq!(set.shift(Duration::from_secs(3)), 0);
         assert_eq!(set.shift(Duration::from_millis(2500)), -24_000);
+    }
+
+    #[test]
+    fn remove_order_can_take_anything_not_just_the_last() {
+        let mut set = EditSet::new(Duration::ZERO, 48_000);
+        set.insert(edit(10, 4, 1.0));
+        set.insert(edit(50, 4, 2.0));
+        set.insert(edit(90, 4, 3.0));
+
+        // 中间那一处（时间序第二段，插入序也是第二）。
+        let removed = set.remove_order(1).expect("按序号摘得掉");
+        assert_eq!(removed.start, 50);
+        assert_eq!(set.len(), 2);
+        assert_eq!(set.edits()[0].start, 10);
+        assert_eq!(set.edits()[1].start, 90);
+
+        // 摘过的序号不再存在，再摘是 None，不会误伤别的。
+        assert!(set.remove_order(1).is_none());
+        assert_eq!(set.len(), 2);
     }
 
     #[test]
