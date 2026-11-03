@@ -97,6 +97,24 @@ impl EditSet {
         if edit.is_empty() {
             return;
         }
+        let mut edit = edit;
+        edit.order = self.next_order;
+        self.next_order += 1;
+        self.place(edit);
+    }
+
+    /// 把一段按**原序号**放回去（重做用）。
+    ///
+    /// 序号跟着编辑走，重做之后撤销栈里的那一步仍然指得准。
+    pub fn restore(&mut self, edit: SpectralEdit) {
+        if edit.is_empty() {
+            return;
+        }
+        self.next_order = self.next_order.max(edit.order + 1);
+        self.place(edit);
+    }
+
+    fn place(&mut self, edit: SpectralEdit) {
         let (start, end) = (edit.start, edit.end());
         let mut kept = Vec::with_capacity(self.edits.len() + 1);
 
@@ -128,9 +146,6 @@ impl EditSet {
             }
         }
 
-        let mut edit = edit;
-        edit.order = self.next_order;
-        self.next_order += 1;
         kept.push(edit);
         kept.sort_by_key(|edit| edit.start);
         self.edits = kept;
@@ -220,6 +235,25 @@ mod tests {
         assert_eq!(set.shift(Duration::from_secs(4)), 48_000);
         assert_eq!(set.shift(Duration::from_secs(3)), 0);
         assert_eq!(set.shift(Duration::from_millis(2500)), -24_000);
+    }
+
+    #[test]
+    fn restore_puts_an_edit_back_with_its_own_order() {
+        let mut set = EditSet::new(Duration::ZERO, 48_000);
+        set.insert(edit(10, 4, 1.0));
+        set.insert(edit(50, 4, 2.0));
+        let removed = set.remove_order(0).expect("摘得掉");
+        assert_eq!(set.len(), 1);
+
+        // 重做：放回去还是 0 号，撤销栈里的那一步不会指丢。
+        set.restore(removed);
+        assert_eq!(set.len(), 2);
+        assert_eq!(set.edits()[0].order, 0);
+        assert_eq!(set.edits()[0].start, 10);
+
+        // 之后再插入的新编辑序号要继续往后走，不能撞回 0 / 1。
+        set.insert(edit(90, 4, 3.0));
+        assert_eq!(set.edits()[2].order, 2);
     }
 
     #[test]
