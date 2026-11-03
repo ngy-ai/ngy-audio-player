@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
@@ -15,7 +16,7 @@ use core::prelude::v1::test;
 
 use ngy_audio_engine::meta::TrackMeta;
 
-use super::super::queue::track_matches;
+use super::super::queue::{SortKey, track_matches};
 use super::super::view::PlayerView;
 use super::harness::{Harness, samples, tagged};
 
@@ -422,4 +423,51 @@ fn searching_filters_rows_and_clearing_restores_them(cx: &mut TestAppContext) {
     });
     assert!(state.0.is_empty(), "点标记应当清掉关键字");
     assert_eq!(state.1, 3, "清掉之后三首都要回来");
+}
+
+/// 手工时间戳的曲目：排序只看元数据，不依赖真实文件的 mtime。
+fn stamped(path: &str, seconds: u64) -> Arc<TrackMeta> {
+    let mut meta = TrackMeta::placeholder(Path::new(path));
+    meta.modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds));
+    Arc::new(meta)
+}
+
+#[gpui_kit::test]
+fn modified_time_sort_puts_the_newest_first(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
+    let _window = {
+        let slot = slot.clone();
+        cx.add_window(move |window, cx| {
+            let view = cx.new(|cx| PlayerView::new(window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            Harness { view }
+        })
+    };
+
+    let view = slot.borrow().clone().expect("视图没有建出来");
+    let titles = cx.update(|app| {
+        view.update(app, |view, _cx| {
+            view.playlists[0].tracks = vec![
+                stamped("a.mp3", 100),
+                stamped("b.mp3", 300),
+                stamped("c.mp3", 200),
+                // 读不到修改时间的曲目排在最后，而不是抢到开头。
+                Arc::new(TrackMeta::placeholder(Path::new("d.mp3"))),
+            ];
+            view.sort = SortKey::Modified;
+            view.sync_queue();
+            view.visible_tracks()
+                .iter()
+                .map(|track| track.title.clone())
+                .collect::<Vec<_>>()
+        })
+    });
+
+    assert_eq!(
+        titles,
+        vec!["b", "c", "a", "d"],
+        "修改时间新的在前，没有时间的垫底"
+    );
 }

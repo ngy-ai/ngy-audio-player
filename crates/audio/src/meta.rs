@@ -4,7 +4,7 @@
 //! 而且读不了标签时**不影响播放**——所以这里所有失败都降级成 `None` / 文件名。
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::broadcast::{self, BroadcastMeta};
 use crate::format;
@@ -54,6 +54,8 @@ pub struct TrackMeta {
     pub artist: String,
     pub album: String,
     pub duration: Option<Duration>,
+    /// 文件修改时间。列表按时间排序用；文件已被删或没权限读时是 `None`。
+    pub modified: Option<SystemTime>,
     pub sample_rate: Option<u32>,
     pub channels: Option<u16>,
     pub bit_depth: Option<u8>,
@@ -87,6 +89,7 @@ impl TrackMeta {
             artist,
             album: String::new(),
             duration: None,
+            modified: modified_time(path),
             sample_rate: None,
             channels: None,
             bit_depth: None,
@@ -240,6 +243,11 @@ impl TrackMeta {
     }
 }
 
+/// 文件的修改时间。只 stat 一次，读不到就当作没有，不视为错误。
+fn modified_time(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
 /// 用 ffprobe 读时长（秒）。失败就返回 `None`，不影响播放。
 fn ffprobe_duration(path: &Path) -> Option<Duration> {
     let probe = crate::decode::ffmpeg::ffprobe_path()?;
@@ -347,5 +355,26 @@ mod tests {
         assert_eq!(meta.artist, "Bonobo");
         assert_eq!(meta.title, "Kerala");
         assert_eq!(meta.format, "FLAC");
+    }
+
+    #[test]
+    fn placeholder_reads_modified_time_when_file_exists() {
+        let dir = std::env::temp_dir().join(format!("ngy-meta-mtime-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("probe.wav");
+        std::fs::write(&path, b"RIFF").unwrap();
+
+        assert!(
+            TrackMeta::placeholder(&path).modified.is_some(),
+            "文件存在时应当读到修改时间"
+        );
+        assert!(
+            TrackMeta::placeholder(&dir.join("missing.wav"))
+                .modified
+                .is_none(),
+            "文件不存在时只是没有时间，不该报错"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

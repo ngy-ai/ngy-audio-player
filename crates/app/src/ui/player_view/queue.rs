@@ -86,6 +86,7 @@ pub(super) enum SortKey {
     Title,
     Artist,
     Duration,
+    Modified,
 }
 
 impl SortKey {
@@ -94,7 +95,8 @@ impl SortKey {
             SortKey::Manual => SortKey::Title,
             SortKey::Title => SortKey::Artist,
             SortKey::Artist => SortKey::Duration,
-            SortKey::Duration => SortKey::Manual,
+            SortKey::Duration => SortKey::Modified,
+            SortKey::Modified => SortKey::Manual,
         }
     }
 
@@ -104,6 +106,7 @@ impl SortKey {
             SortKey::Title => "排序：标题",
             SortKey::Artist => "排序：艺人",
             SortKey::Duration => "排序：时长",
+            SortKey::Modified => "排序：修改时间",
         }
     }
 }
@@ -176,6 +179,9 @@ impl PlayerView {
                 key(*a).cmp(&key(*b))
             }),
             SortKey::Duration => view.sort_by_key(|index| tracks[*index].duration),
+            // 新改过的排前面：找刚拖进来 / 刚编辑过的文件最省事。
+            // 读不到时间的（`None`）自然落到末尾；sort_by 稳定，同一时间的保持原顺序。
+            SortKey::Modified => view.sort_by(|a, b| tracks[*b].modified.cmp(&tracks[*a].modified)),
         }
         self.view = view;
     }

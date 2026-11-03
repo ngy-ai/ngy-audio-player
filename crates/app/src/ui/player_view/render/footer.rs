@@ -223,7 +223,7 @@ impl PlayerView {
                     .on_click(cx.listener(|this, _, window, cx| this.step(1, window, cx))),
             )
             .child(
-                // 排序是循环切换：默认（拖出来的顺序）→ 标题 → 艺人 → 时长。
+                // 排序是循环切换：默认（拖出来的顺序）→ 标题 → 艺人 → 时长 → 修改时间。
                 div()
                     .id("sort")
                     .test_support()
