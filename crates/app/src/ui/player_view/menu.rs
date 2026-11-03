@@ -29,6 +29,8 @@ pub(super) enum MenuAction {
     NewProject,
     OpenProject,
     SaveProject,
+    /// 时间线：把整份工程离线混成一个 WAV。
+    RenderProject,
     /// 在「播放列表」和「多轨时间线」之间切换。
     ToggleTimeline,
     /// 时间线：在播放头处把片段切成两段。
@@ -202,6 +204,7 @@ impl PlayerView {
             MenuAction::NewProject => self.new_project(cx),
             MenuAction::OpenProject => self.open_project_dialog(window, cx),
             MenuAction::SaveProject => self.save_project_dialog(window, cx),
+            MenuAction::RenderProject => self.render_project_dialog(window, cx),
             MenuAction::ToggleTimeline => {
                 let next = if self.mode == ViewMode::Timeline {
                     ViewMode::Player
@@ -345,6 +348,13 @@ impl PlayerView {
                 &file_view,
                 MenuAction::SaveProject,
                 "保存工程…",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::RenderProject,
+                "导出工程…",
                 None,
                 false,
             ))

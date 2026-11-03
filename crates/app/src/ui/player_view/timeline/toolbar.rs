@@ -108,6 +108,32 @@ impl PlayerView {
                         cx.listener(|this, _, window, cx| this.save_project_dialog(window, cx)),
                     ),
             )
+            .child(match &self.render_job {
+                // 导出期间就地显示进度：用户不用猜点了有没有反应。
+                Some(job) => h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted_foreground)
+                            .child(format!("导出中 {:.0}%", job.percent() * 100.0)),
+                    )
+                    .child(
+                        Button::new("daw-render-cancel")
+                            .ghost()
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_render(cx))),
+                    )
+                    .into_any_element(),
+                None => Button::new("daw-render")
+                    .ghost()
+                    .label("导出…")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.render_project_dialog(window, cx)),
+                    )
+                    .into_any_element(),
+            })
             .child(
                 Button::new("daw-pan-left")
                     .small()

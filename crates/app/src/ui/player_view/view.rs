@@ -28,6 +28,7 @@ use super::settings::{initial_shell_status, library_path, read_setting};
 use super::spectral::SpectralPanel;
 use super::timeline::{DEFAULT_ZOOM, ViewMode};
 use super::timeline_edit::TrackSliders;
+use super::timeline_export::RenderJob;
 
 /// 定时刷新间隔。频谱要跳得顺，但也没必要每帧算 FFT。
 const TICK: Duration = Duration::from_millis(80);
@@ -118,6 +119,8 @@ pub struct PlayerView {
     pub(super) timeline_fade_x: Rc<Cell<Option<f32>>>,
     /// 时间线里的一次性提示（保存结果、加轨失败等）。
     pub(super) daw_notice: Option<(String, Instant)>,
+    /// 正在跑的工程导出。`None` 表示没有导出在跑。
+    pub(super) render_job: Option<RenderJob>,
     /// 撤销 / 重做栈：存整份工程快照。工程只有几 KB，比维护编辑命令表省事得多。
     pub(super) undo: Vec<Project>,
     pub(super) redo: Vec<Project>,
@@ -298,6 +301,7 @@ impl PlayerView {
             timeline_drop_x: Rc::new(Cell::new(0.0)),
             timeline_fade_x: Rc::new(Cell::new(None)),
             daw_notice: None,
+            render_job: None,
             undo: Vec::new(),
             redo: Vec::new(),
             timeline_scroll: ScrollHandle::new(),
@@ -363,6 +367,11 @@ impl PlayerView {
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 转换在后台跑，跟播放无关：先看它有没有结束，别被下面的提前返回挡住。
         self.poll_conversion(cx);
+        // 导出进度同样是后台线程写的原子量，只能在这一拍读；导出期间每帧重画一次
+        // 工具条上的百分比，代价可以忽略。
+        if self.render_job.is_some() {
+            cx.notify();
+        }
         // 频谱面板的画布尺寸与分析进度都是异步来的，只能靠这一拍去问。
         if self.mode == ViewMode::Spectral {
             self.poll_spectral(cx);
