@@ -72,6 +72,13 @@ impl Render for PlayerView {
                             this.toggle(window, cx);
                         }
                     }
+                    // Alt 留着给选区：普通方向键仍然是播放位置前后 5 秒。
+                    "left" | "right"
+                        if this.mode == ViewMode::Timeline && event.keystroke.modifiers.alt =>
+                    {
+                        let steps = if event.keystroke.key == "left" { -1 } else { 1 };
+                        this.nudge_export_range(event.keystroke.modifiers.shift, steps, cx);
+                    }
                     "left" => this.seek_by(-5.0, cx),
                     "right" => this.seek_by(5.0, cx),
                     "up" => {

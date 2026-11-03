@@ -213,3 +213,53 @@ fn dragging_the_ruler_sets_an_export_range(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui_kit::test]
+fn keyboard_nudges_export_range_edges_without_crossing_bounds(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (handle, view) = open_view(cx);
+    let handle = handle.into();
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |view, cx| {
+            let mut meta = TrackMeta::placeholder(Path::new("mix.wav"));
+            meta.duration = Some(Duration::from_secs(30));
+            view.add_track_from_meta(&meta, window, cx);
+            view.set_view_mode(ViewMode::Timeline, window, cx);
+            let rate = u64::from(view.project.sample_rate);
+            view.export_range = Some((rate, 2 * rate));
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // 普通右方向键不改变选区；两个组合键分别移动起点和终点 10 ms。
+    cx.simulate_keystrokes(handle, "right alt-right alt-shift-right");
+    cx.update(|app| {
+        let view = view.read(app);
+        let rate = u64::from(view.project.sample_rate);
+        let step = rate / 100;
+        assert_eq!(view.export_range, Some((rate + step, 2 * rate + step)));
+    });
+
+    cx.update_window(handle, |_, _, cx| {
+        view.update(cx, |view, cx| {
+            let rate = u64::from(view.project.sample_rate);
+            view.export_range = Some((0, rate));
+            view.nudge_export_range(false, -1, cx);
+            assert_eq!(view.export_range, Some((0, rate)), "起点不能越过 0");
+
+            view.nudge_export_range(true, -1000, cx);
+            assert_eq!(view.export_range, Some((0, 1)), "两端至少保留一帧");
+
+            let length = view.project.length();
+            view.nudge_export_range(true, 10_000, cx);
+            assert_eq!(view.export_range, Some((0, length)), "终点不能越界");
+
+            view.export_range = None;
+            view.nudge_export_range(false, 1, cx);
+            assert_eq!(view.export_range, None, "没有选区时不应凭空创建");
+        });
+    })
+    .unwrap();
+}

@@ -153,6 +153,30 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// 键盘微调选区的一端。`move_end` 为假时调起点，为真时调终点。
+    pub(super) fn nudge_export_range(
+        &mut self,
+        move_end: bool,
+        steps: i32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(range) = self.export_range else {
+            return;
+        };
+        let rate = self.project.sample_rate;
+        let next = nudge_range(range, move_end, steps, rate, self.project.length());
+        if next == range {
+            return;
+        }
+        self.export_range = Some(next);
+        self.export_notice(format!(
+            "导出区间：{:.3} – {:.3} 秒",
+            frames_to_seconds(next.0, rate),
+            frames_to_seconds(next.1, rate)
+        ));
+        cx.notify();
+    }
+
     pub(super) fn clear_export_range(&mut self, cx: &mut Context<Self>) {
         if self.export_range.take().is_some() {
             self.export_notice("已清除导出区间".into());
@@ -409,6 +433,33 @@ fn snap_frame(frames: Frames, zoom: f32, rate: u32, boundaries: &[Frames]) -> Fr
         .filter(|point| point.abs_diff(frames) <= tolerance)
         .min_by_key(|point| point.abs_diff(frames))
         .unwrap_or(frames)
+}
+
+/// 键盘一次移动 10 ms；最终仍按工程帧取整，并至少保留一帧选区。
+fn nudge_range(
+    range: (Frames, Frames),
+    move_end: bool,
+    steps: i32,
+    rate: u32,
+    length: Frames,
+) -> (Frames, Frames) {
+    let step = (0.01 * rate as f64).round().max(1.0) as Frames;
+    let (start, end) = range;
+    if move_end {
+        (start, nudge_frame(end, steps, step, start + 1, length))
+    } else {
+        (nudge_frame(start, steps, step, 0, end - 1), end)
+    }
+}
+
+/// 用饱和运算处理长按和大步数，不让帧数下溢或越过指定边界。
+fn nudge_frame(value: Frames, steps: i32, step: Frames, min: Frames, max: Frames) -> Frames {
+    let distance = step.saturating_mul(u64::from(steps.unsigned_abs()));
+    if steps < 0 {
+        value.saturating_sub(distance).max(min)
+    } else {
+        value.saturating_add(distance).min(max)
+    }
 }
 
 /// 精确输入先按帧量化，再检查顺序和工程边界；无效输入由调用方留在对话框里改。
