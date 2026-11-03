@@ -50,10 +50,49 @@ pub(super) struct Stroke {
     mode: PaintMode,
 }
 
+/// 画布上按一下是「刷」还是「拉框」。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Tool {
+    #[default]
+    Brush,
+    Rect,
+}
+
+impl Tool {
+    pub const ALL: [Self; 2] = [Self::Brush, Self::Rect];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Brush => "笔刷",
+            Self::Rect => "框选",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Brush => "按住拖动画一笔，羽化按笔刷半径算",
+            Self::Rect => "按住拖出一个矩形，松手一次涂满整块",
+        }
+    }
+}
+
+/// 正在拖的框，坐标是画布局部像素。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RectDrag {
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+}
+
 /// 可以撤销的一步。笔刷是「重放」出来的：存点比存整张蒙版省得多，
 /// 而重放几十笔的时间远小于一次重绘。
 pub(super) enum MaskStep {
     Stroke(Stroke),
+    Rect {
+        from: (f32, f32),
+        to: (f32, f32),
+        brush: Brush,
+        mode: PaintMode,
+    },
     Clear,
 }
 
@@ -81,6 +120,8 @@ pub(super) struct SpectralPanel {
     pub(super) history: Vec<MaskStep>,
     pub(super) brush: BrushSettings,
     pub(super) paint: PaintMode,
+    pub(super) tool: Tool,
+    pub(super) rect_drag: Option<RectDrag>,
     pub(super) mode: RepairMode,
     pub(super) attenuation: Entity<SliderState>,
 
@@ -173,6 +214,8 @@ impl SpectralPanel {
                 strength,
             },
             paint: PaintMode::Paint,
+            tool: Tool::Brush,
+            rect_drag: None,
             mode: RepairMode::Reconstruct,
             attenuation,
             view_start: 0.0,
@@ -295,10 +338,23 @@ impl SpectralPanel {
                         self.mask.stamp(point.0, point.1, stroke.brush, stroke.mode);
                     }
                 }
+                MaskStep::Rect {
+                    from,
+                    to,
+                    brush,
+                    mode,
+                } => self.mask.rect(*from, *to, *brush, *mode),
                 MaskStep::Clear => self.mask.clear(),
             }
         }
         self.mask_version += 1;
+    }
+
+    /// 切换工具时收掉半截的框，免得切回来还挂着一个幽灵矩形。
+    pub(super) fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.tool = tool;
+        self.rect_drag = None;
+        cx.notify();
     }
 }
 

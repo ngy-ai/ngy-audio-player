@@ -19,10 +19,34 @@ use ngy_audio_engine::meta::TrackMeta;
 use ngy_audio_engine::spectral::{Grid, SpectralConfig, Spectrogram};
 
 use super::render::{clock, tick_step};
-use super::{SpectralPanel, View};
+use super::{SpectralPanel, Tool, View};
 
 struct Harness {
     panel: Entity<SpectralPanel>,
+}
+
+/// 建一个只装频谱面板的窗口，跑两帧让画布量到尺寸、位图出图。
+fn open_panel(cx: &mut TestAppContext) -> Entity<SpectralPanel> {
+    let track = Arc::new(TrackMeta::placeholder(Path::new("in-memory.wav")));
+    let slot: Rc<RefCell<Option<Entity<SpectralPanel>>>> = Rc::new(RefCell::new(None));
+    let handle = {
+        let slot = slot.clone();
+        cx.add_window(move |_, cx| {
+            let panel = cx.new(|cx| SpectralPanel::new(WeakEntity::new_invalid(), track, cx));
+            panel.update(cx, |panel, _| panel.adopt(synthetic(4.0)));
+            *slot.borrow_mut() = Some(panel.clone());
+            Harness { panel }
+        })
+    };
+
+    // 第一帧量尺寸，第二帧按尺寸出图。
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    slot.borrow().clone().expect("面板建出来了")
 }
 
 impl Render for Harness {
@@ -100,27 +124,8 @@ fn clock_keeps_one_decimal() {
 #[gpui_kit::test]
 fn panel_lays_out_and_the_brush_paints(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
+    let panel = open_panel(cx);
 
-    let track = Arc::new(TrackMeta::placeholder(Path::new("in-memory.wav")));
-    let slot: Rc<RefCell<Option<Entity<SpectralPanel>>>> = Rc::new(RefCell::new(None));
-    let handle = {
-        let slot = slot.clone();
-        cx.add_window(move |_, cx| {
-            let panel = cx.new(|cx| SpectralPanel::new(WeakEntity::new_invalid(), track, cx));
-            panel.update(cx, |panel, _| panel.adopt(synthetic(4.0)));
-            *slot.borrow_mut() = Some(panel.clone());
-            Harness { panel }
-        })
-    };
-
-    // 第一帧量尺寸，第二帧按尺寸出图。
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-
-    let panel = slot.borrow().clone().expect("面板建出来了");
     let (origin_x, origin_y, width, height) = cx.update(|app| panel.read(app).bounds.get());
     assert!(
         width > 1.0 && height > 1.0,
@@ -145,4 +150,43 @@ fn panel_lays_out_and_the_brush_paints(cx: &mut TestAppContext) {
     let bounds = mask.expect("蒙版有范围");
     assert!(bounds.frame_start < bounds.frame_end);
     assert!(bounds.bin_start < bounds.bin_end);
+}
+
+#[gpui_kit::test]
+fn rect_tool_paints_one_box_and_undoes_in_one_step(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let panel = open_panel(cx);
+    let (origin_x, origin_y, width, height) = cx.update(|app| panel.read(app).bounds.get());
+
+    cx.update(|app| panel.update(app, |panel, cx| panel.set_tool(Tool::Rect, cx)));
+    let from = point(px(origin_x + width * 0.25), px(origin_y + height * 0.3));
+    let to = point(px(origin_x + width * 0.6), px(origin_y + height * 0.55));
+    cx.update(|app| {
+        panel.update(app, |panel, cx| {
+            panel.press(from, cx);
+            panel.drag(to, true, cx);
+            panel.release(cx);
+        });
+    });
+
+    let bounds = cx
+        .update(|app| panel.read(app).mask.bounds())
+        .expect("框选之后蒙版应该非空");
+    // 横向 0.25→0.6 是整段 0.35 × 视口跨度，换算成帧应该占大半个视口。
+    let view = cx.update(|app| panel.read(app).view());
+    let grid = cx.update(|app| panel.read(app).grid().copied()).unwrap();
+    let expected =
+        (view.frame_at_x(width * 0.6, &grid) - view.frame_at_x(width * 0.25, &grid)).abs();
+    let actual = bounds.frames() as f32;
+    assert!(
+        (actual - expected).abs() < expected * 0.25,
+        "框的宽度不对：{actual} vs {expected}"
+    );
+
+    // 一次框选只占一步撤销，撤完回到空。
+    cx.update(|app| panel.update(app, |panel, cx| panel.undo(cx)));
+    assert!(
+        cx.update(|app| panel.read(app).mask.is_empty()),
+        "撤销一步没有清干净"
+    );
 }

@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use ngy_audio_engine::spectral::{PaintMode, RepairMode, SpectralConfig};
 
-use super::{SpectralPanel, notice_text, value_of};
+use super::{SpectralPanel, Tool, notice_text, value_of};
 
 /// 右侧参数栏宽度。
 const SIDEBAR: f32 = 236.0;
@@ -174,6 +174,23 @@ impl SpectralPanel {
             );
         }
 
+        // 正在拉的框：松手才会真的涂上去，拖动时先给个看得见的边。
+        if let Some(drag) = self.rect_drag {
+            let (x0, y0) = drag.from;
+            let (x1, y1) = drag.to;
+            area = area.child(
+                div()
+                    .absolute()
+                    .left(px(x0.min(x1)))
+                    .top(px(y0.min(y1)))
+                    .w(px((x1 - x0).abs().max(1.0)))
+                    .h(px((y1 - y0).abs().max(1.0)))
+                    .border_1()
+                    .border_color(primary)
+                    .bg(primary.opacity(0.12)),
+            );
+        }
+
         // 频率刻度：对数轴上标几个整点，涂的时候好判断位置。
         for hz in [100.0f32, 1_000.0, 10_000.0] {
             if hz < view.min_hz || hz > view.max_hz {
@@ -279,6 +296,7 @@ impl SpectralPanel {
         let muted = theme.muted_foreground;
         let border = theme.border;
         let paint = self.paint;
+        let tool = self.tool;
         let mode = self.mode;
         let working = self.working;
         let has_edits = !self.edits.is_empty();
@@ -292,7 +310,19 @@ impl SpectralPanel {
             .p_3()
             .border_l_1()
             .border_color(border)
-            .child(section("笔刷", muted))
+            .child(section("工具", muted))
+            .child(h_flex().gap_2().children(Tool::ALL.into_iter().map(|item| {
+                let selected = item == tool;
+                Button::new(format!("spectral-tool-{}", item.label()))
+                    .small()
+                    .label(item.label())
+                    .when(selected, |button| button.primary())
+                    .when(!selected, |button| button.outline())
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_tool(item, cx)))
+            })))
+            .when(tool == Tool::Rect, |this| {
+                this.child(div().text_xs().text_color(muted).child(tool.hint()))
+            })
             .child(
                 h_flex()
                     .gap_2()
@@ -351,25 +381,47 @@ impl SpectralPanel {
             })
             .child(div().flex_1())
             .child(
-                Button::new("spectral-apply")
-                    .small()
-                    .w_full()
-                    .label(if working {
-                        "处理中…".to_string()
-                    } else {
-                        "应用修复".to_string()
-                    })
-                    .disabled(working || !has_mask)
-                    .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("spectral-apply")
+                            .small()
+                            .flex_1()
+                            .label(if working {
+                                "处理中…".to_string()
+                            } else {
+                                "应用修复".to_string()
+                            })
+                            .disabled(working || !has_mask)
+                            .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
+                    )
+                    .child(
+                        Button::new("spectral-revert")
+                            .ghost()
+                            .small()
+                            .label("撤销修复")
+                            .disabled(working || !has_edits)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.revert_last(window, cx)),
+                            ),
+                    ),
             )
             .child(
                 h_flex()
                     .gap_2()
                     .child(
+                        Button::new("spectral-audition")
+                            .ghost()
+                            .small()
+                            .label("对比")
+                            .disabled(working || !has_mask)
+                            .on_click(cx.listener(|this, _, window, cx| this.audition(window, cx))),
+                    )
+                    .child(
                         Button::new("spectral-preview")
                             .ghost()
                             .small()
-                            .label("试听")
+                            .label("整轨试听")
                             .disabled(working || !has_edits)
                             .on_click(cx.listener(|this, _, window, cx| this.preview(window, cx))),
                     )
@@ -380,16 +432,17 @@ impl SpectralPanel {
                             .label("导出…")
                             .disabled(working || !has_edits)
                             .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("spectral-clear")
-                            .ghost()
-                            .small()
-                            .label("清空")
-                            .disabled(!has_mask)
-                            .on_click(cx.listener(|this, _, _, cx| this.clear_mask(cx))),
                     ),
+            )
+            .child(
+                h_flex().gap_2().child(div().flex_1()).child(
+                    Button::new("spectral-clear")
+                        .ghost()
+                        .small()
+                        .label("清空涂鸦")
+                        .disabled(!has_mask)
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_mask(cx))),
+                ),
             )
             .into_any_element()
     }

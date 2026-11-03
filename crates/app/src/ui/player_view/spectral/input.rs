@@ -1,14 +1,14 @@
 //! 鼠标交互：把窗口坐标换成帧 / bin，交给蒙版去涂。
 //!
-//! 只有三个动作：按下起一笔、拖动接着涂、松开结束。滚轮平移，Ctrl + 滚轮
-//! 以指针下的时刻为锚点缩放 —— 缩放时「手底下那个声音」不能跑掉，否则没法
-//! 边听边对准。
+//! 笔刷是「按下起一笔、拖动接着涂、松开结束」；框选是「按下记角、拖动拉框、
+//! 松手一次涂满」。滚轮平移，Ctrl + 滚轮以指针下的时刻为锚点缩放 —— 缩放时
+//! 「手底下那个声音」不能跑掉，否则没法边听边对准。
 
 use gpui_kit::*;
 
 use ngy_audio_engine::spectral::PaintMode;
 
-use super::{MIN_SPAN, MaskStep, SpectralPanel, Stroke};
+use super::{MIN_SPAN, MaskStep, RectDrag, SpectralPanel, Stroke, Tool};
 
 impl SpectralPanel {
     /// 窗口坐标 → 画布局部坐标。落在画布外就当没点。
@@ -22,6 +22,17 @@ impl SpectralPanel {
         (x >= 0.0 && x <= width && y >= 0.0 && y <= height).then_some((x, y))
     }
 
+    /// 同上，但夹进画布：拉框拖到外面时要贴着边继续，不能卡住。
+    fn local_clamped(&self, position: Point<Pixels>) -> Option<(f32, f32)> {
+        let (origin_x, origin_y, width, height) = self.bounds.get();
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let x = f32::from(position.x) - origin_x;
+        let y = f32::from(position.y) - origin_y;
+        Some((x.clamp(0.0, width), y.clamp(0.0, height)))
+    }
+
     pub(super) fn press(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some((x, y)) = self.local(position) else {
             return;
@@ -29,6 +40,14 @@ impl SpectralPanel {
         let Some(grid) = self.grid().copied() else {
             return;
         };
+        if self.tool == Tool::Rect {
+            self.rect_drag = Some(RectDrag {
+                from: (x, y),
+                to: (x, y),
+            });
+            cx.notify();
+            return;
+        }
         let view = self.view();
         let frame = view.frame_at_x(x, &grid);
         let bin = view.bin_at(y, &grid);
@@ -47,6 +66,21 @@ impl SpectralPanel {
     }
 
     pub(super) fn drag(&mut self, position: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
+        if self.rect_drag.is_some() {
+            if !pressed {
+                self.release(cx);
+                return;
+            }
+            // 拖到画布外不算「没点」：贴着边继续拉，框跟着边缘走。
+            let Some(point) = self.local_clamped(position) else {
+                return;
+            };
+            if let Some(drag) = &mut self.rect_drag {
+                drag.to = point;
+            }
+            cx.notify();
+            return;
+        }
         if !self.painting {
             return;
         }
@@ -82,12 +116,47 @@ impl SpectralPanel {
     }
 
     pub(super) fn release(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.rect_drag.take() {
+            self.commit_rect(drag, cx);
+            cx.notify();
+            return;
+        }
         if !self.painting {
             return;
         }
         self.painting = false;
         self.last = None;
         cx.notify();
+    }
+
+    /// 松手：把框换成帧 / bin，一次涂满。
+    fn commit_rect(&mut self, drag: RectDrag, cx: &mut Context<Self>) {
+        let Some(grid) = self.grid().copied() else {
+            return;
+        };
+        let view = self.view();
+        let from = (
+            view.frame_at_x(drag.from.0, &grid),
+            view.bin_at(drag.from.1, &grid),
+        );
+        let to = (
+            view.frame_at_x(drag.to.0, &grid),
+            view.bin_at(drag.to.1, &grid),
+        );
+        // 一个像素都没拖动就松手，那是误点，不该在图上留个框。
+        if (drag.to.0 - drag.from.0).abs() < 3.0 && (drag.to.1 - drag.from.1).abs() < 3.0 {
+            return;
+        }
+        // 半径对矩形没用（只有羽化和力度起作用），按起点取一份设置就行。
+        let brush = self.brush_at(drag.from.1, cx);
+        self.mask.rect(from, to, brush, self.paint);
+        self.history.push(MaskStep::Rect {
+            from,
+            to,
+            brush,
+            mode: self.paint,
+        });
+        self.mask_version += 1;
     }
 
     pub(super) fn wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
