@@ -1,17 +1,19 @@
-//! 离线渲染：把整份工程（或其中一段）混成一个 WAV。
+//! 离线渲染：把整份工程（或其中一段）混成一个音频文件。
 //!
 //! 踩的是实时播放同一套 [`Mixer`]，区别只在时钟——这里自己按块推进，
 //! 不必等设备回调，所以能比实时快得多。
 //!
-//! 边算边写盘，不先攒成 `Vec<f32>`：40 分钟的 48 kHz 立体声工程攒下来就是
-//! 900 MB，长工程会平白吃掉半个内存。写盘走 [`WavSink`]，先占位再回填长度。
+//! 边算边写，不先攒成 `Vec<f32>`：40 分钟的 48 kHz 立体声工程攒下来就是
+//! 900 MB，长工程会平白吃掉半个内存。WAV 走 [`WavSink`]（先占位再回填长度），
+//! 压缩格式走 [`Encoder`]，把 PCM 直接从管道灌给 ffmpeg，不落中间文件。
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::bail;
 
-use ngy_audio_engine::export::{ExportFormat, WavSink, transcode};
+use ngy_audio_engine::encode::Encoder;
+use ngy_audio_engine::export::{ExportFormat, WavSink};
 
 use super::BLOCK_FRAMES;
 use super::mixer::Mixer;
@@ -23,9 +25,8 @@ const FRAME_BYTES: u64 = 4;
 
 /// 把整份工程（或 `range` 指定的那一段）渲染成 `format`。
 ///
-/// WAV 直接写盘；其余格式先渲染成临时 WAV 再交给 ffmpeg。`progress` 到 1.0
-/// 就表示混音写完了；编码那一段没有进度可报，也不能取消——ffmpeg 子进程要跑完，
-/// 硬杀只会留下一个打不开的文件。
+/// WAV 直接写盘；其余格式的 PCM 流式灌给 ffmpeg，不留中间文件，所以也不受
+/// WAV 的 4 GB 限制。`progress` 到 1.0 表示混音写完了，之后只剩 ffmpeg 收尾。
 pub fn render(
     project: &Project,
     range: Option<(Frames, Frames)>,
@@ -46,25 +47,27 @@ pub fn render(
             format.label()
         );
     }
-
-    // 中间文件放临时目录：渲染失败、被取消、编码失败都要删掉。
-    let temp = std::env::temp_dir().join(format!(
-        "ngy-daw-render-{}-{}.wav",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos())
-            .unwrap_or(0)
-    ));
-    let written = render_wav(project, range, temp.as_path(), cancel, progress);
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&temp);
-        return Err(error);
+    let (start, total) = resolve_range(project, range);
+    if total == 0 {
+        bail!("没有可导出的内容：工程是空的，或者选区长度为零");
     }
 
-    let encoded = transcode(&temp, format, &output);
-    let _ = std::fs::remove_file(&temp);
-    encoded
+    let mut encoder = Encoder::create(format, project.sample_rate, output)?;
+    let result = render_into(
+        &mut |block| encoder.write(block),
+        project,
+        start,
+        total,
+        cancel,
+        progress,
+    );
+    match result {
+        Ok(()) => encoder.finish(),
+        Err(error) => {
+            encoder.abort();
+            Err(error)
+        }
+    }
 }
 
 /// 把工程（或 `range` 那一段）渲染成 16 bit 立体声 WAV。`progress` 收到 0..1 的比例。
@@ -79,28 +82,30 @@ pub fn render_wav(
     cancel: &AtomicBool,
     progress: impl Fn(f32),
 ) -> anyhow::Result<()> {
-    let (start, total) = match range {
-        Some((start, end)) => {
-            let end = end.min(project.length());
-            (start.min(end), end.saturating_sub(start))
-        }
-        None => (0, project.length()),
-    };
+    let (start, total) = resolve_range(project, range);
     if total == 0 {
         bail!("没有可导出的内容：工程是空的，或者选区长度为零");
     }
-    // RIFF 的长度字段只有 32 位。等到写满 4 GB 再报错，用户已经白等半天了，
-    // 而且压缩格式也要先落一份中间 WAV，同样卡在这个上限。
+    // RIFF 的长度字段只有 32 位。等到写满 4 GB 再报错，用户已经白等半天了。
+    // 压缩格式不在这里拦：它们走管道，没有中间文件。
     if total.saturating_mul(FRAME_BYTES) > u32::MAX as u64 {
         let minutes = total as f64 / project.sample_rate.max(1) as f64 / 60.0;
         bail!(
-            "要导出的内容有 {minutes:.1} 分钟，中间 WAV 会超过 4 GB 上限；\
-             缩小选区，或者分成几段导出"
+            "要导出的内容有 {minutes:.1} 分钟，16 bit 立体声 WAV 装不下（上限 4 GB）；\
+             缩小选区，或者改用 FLAC 之类的压缩格式"
         );
     }
 
     let mut sink = WavSink::create(output, project.sample_rate)?;
-    match render_into(&mut sink, project, start, total, cancel, progress) {
+    let written = render_into(
+        &mut |block| sink.write(block),
+        project,
+        start,
+        total,
+        cancel,
+        progress,
+    );
+    match written {
         Ok(()) => sink.finish(),
         Err(error) => {
             sink.abort();
@@ -109,8 +114,19 @@ pub fn render_wav(
     }
 }
 
+/// 把 `range` 夹到工程范围内，返回 `(起点, 长度)`。
+fn resolve_range(project: &Project, range: Option<(Frames, Frames)>) -> (Frames, Frames) {
+    match range {
+        Some((start, end)) => {
+            let end = end.min(project.length());
+            (start.min(end), end.saturating_sub(start))
+        }
+        None => (0, project.length()),
+    }
+}
+
 fn render_into(
-    sink: &mut WavSink,
+    write: &mut impl FnMut(&[f32]) -> anyhow::Result<()>,
     project: &Project,
     start: Frames,
     total: Frames,
@@ -130,7 +146,7 @@ fn render_into(
         // 最后一块按剩余长度收尾，工程末尾之外不必再补静音。
         let frames = (total - written).min(BLOCK_FRAMES as u64) as usize;
         mixer.mix(&mut block, frames)?;
-        sink.write(&block)?;
+        write(&block)?;
         written += frames as u64;
         progress((written as f32 / total as f32).clamp(0.0, 1.0));
     }

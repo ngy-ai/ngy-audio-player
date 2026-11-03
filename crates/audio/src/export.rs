@@ -77,7 +77,8 @@ impl ExportFormat {
         }
     }
 
-    fn codec_args(self) -> &'static [&'static str] {
+    /// 交给 ffmpeg 的编码参数。`encode` 模块的流式编码器也用它，保持两边一致。
+    pub(crate) fn codec_args(self) -> &'static [&'static str] {
         match self {
             Self::Wav => &[],
             Self::Flac => &["-c:a", "flac", "-compression_level", "5"],

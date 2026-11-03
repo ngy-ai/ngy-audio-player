@@ -17,6 +17,7 @@ pub mod convert;
 pub mod cue;
 pub mod decode;
 pub mod dsp;
+pub mod encode;
 pub mod engine;
 pub mod export;
 pub mod format;
