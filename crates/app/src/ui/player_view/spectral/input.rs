@@ -6,9 +6,10 @@
 
 use gpui_kit::*;
 
-use ngy_audio_engine::spectral::PaintMode;
+use ngy_audio_engine::spectral::{Grid, PaintMode};
 
-use super::{MIN_SPAN, MaskStep, RectDrag, SpectralPanel, Stroke, Tool};
+// `gpui_kit::*` 里也有个 `View` trait，这里显式取本模块的结构体。
+use super::{MIN_SPAN, MaskStep, RectDrag, SpectralPanel, Stroke, Tool, View};
 
 impl SpectralPanel {
     /// 窗口坐标 → 画布局部坐标。落在画布外就当没点。
@@ -48,6 +49,32 @@ impl SpectralPanel {
             cx.notify();
             return;
         }
+        if self.tool == Tool::Harmonic {
+            let view = self.view();
+            let f0 = view.hz_at(y);
+            let bins = harmonic_bins(f0, &grid, &view);
+            if bins.is_empty() {
+                self.notice = Some(super::fresh_notice("这一点在可见频段之外，往下一点再点"));
+                cx.notify();
+                return;
+            }
+            let frame = view.frame_at_x(x, &grid);
+            let brush = self.brush_at(y, cx);
+            for bin in &bins {
+                self.mask.stamp(frame, *bin, brush, self.paint);
+            }
+            self.history.push(MaskStep::Harmonics {
+                frames: vec![frame],
+                bins,
+                brush,
+                mode: self.paint,
+            });
+            self.painting = true;
+            self.last = Some((frame, 0.0));
+            self.mask_version += 1;
+            cx.notify();
+            return;
+        }
         let view = self.view();
         let frame = view.frame_at_x(x, &grid);
         let bin = view.bin_at(y, &grid);
@@ -66,6 +93,19 @@ impl SpectralPanel {
     }
 
     pub(super) fn drag(&mut self, position: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
+        self.track_hover(position, cx);
+        if self.painting && self.tool == Tool::Harmonic {
+            if !pressed {
+                self.release(cx);
+                return;
+            }
+            let Some((x, _)) = self.local(position) else {
+                return;
+            };
+            self.harmonic_drag(x);
+            cx.notify();
+            return;
+        }
         if self.rect_drag.is_some() {
             if !pressed {
                 self.release(cx);
@@ -219,4 +259,81 @@ impl SpectralPanel {
         self.paint = mode;
         cx.notify();
     }
+
+    /// 顺着谐波梳在时间方向多盖几个印子。
+    fn harmonic_drag(&mut self, x: f32) {
+        let Some(grid) = self.grid().copied() else {
+            return;
+        };
+        let view = self.view();
+        let frame = view.frame_at_x(x, &grid);
+        let Some(MaskStep::Harmonics {
+            frames,
+            bins,
+            brush,
+            mode,
+        }) = self.history.last()
+        else {
+            return;
+        };
+        let (brush, mode, bins) = (*brush, *mode, bins.clone());
+        let last = frames.last().copied().unwrap_or(frame);
+        // 印子之间留半个半径：太密纯属浪费，太稀会在时间方向断开。
+        if (frame - last).abs() < (brush.radius_frames * 0.5).max(0.5) {
+            return;
+        }
+        for bin in &bins {
+            self.mask.stamp(frame, *bin, brush, mode);
+        }
+        if let Some(MaskStep::Harmonics { frames, .. }) = self.history.last_mut() {
+            frames.push(frame);
+        }
+        self.mask_version += 1;
+    }
+
+    /// 记下指针位置给状态栏读数。只在显示值真的变了时才重绘。
+    fn track_hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some((x, y)) = self.local(position) else {
+            if self.hover.take().is_some() {
+                cx.notify();
+            }
+            return;
+        };
+        if self.grid().is_none() {
+            return;
+        }
+        let view = self.view();
+        let next = (view.time_at(x), view.hz_at(y));
+        // 精确到 10ms / 1Hz 就够了，逐像素重绘整块面板没有必要。
+        let changed = match self.hover {
+            Some((seconds, hz)) => {
+                (seconds * 100.0).round() != (next.0 * 100.0).round()
+                    || hz.round() != next.1.round()
+            }
+            None => true,
+        };
+        self.hover = Some(next);
+        if changed {
+            cx.notify();
+        }
+    }
+}
+
+/// 从 `f0` 起的一簇谐波落在哪些 bin 上。
+///
+/// 上限拦一下 50 Hz 那种能拉出四五百根的梳子：涂到 200 根已经覆盖到 10 kHz，
+/// 再往上只剩噪声底，涂了也没意义。
+pub(super) fn harmonic_bins(f0: f32, grid: &Grid, view: &View) -> Vec<f32> {
+    const MAX_HARMONICS: usize = 200;
+    let top = grid.nyquist().min(view.max_hz);
+    if f0 < view.min_hz || f0 > top {
+        return Vec::new();
+    }
+    let mut bins = Vec::new();
+    let mut harmonic = 1.0f32;
+    while f0 * harmonic <= top && bins.len() < MAX_HARMONICS {
+        bins.push(grid.bin_at(f0 * harmonic));
+        harmonic += 1.0;
+    }
+    bins
 }

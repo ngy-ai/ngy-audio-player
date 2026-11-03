@@ -187,11 +187,21 @@ impl SpectralPanel {
         cx.notify();
     }
 
-    /// 撤销最近一次「应用修复」：把那段从源文件重新解出来，再把**其余**编辑
-    /// 贴回去，最后重算这一段的频谱。
+    /// 撤销最近一次「应用修复」。
+    pub(super) fn revert_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(order) = self.edits.edits().iter().map(|edit| edit.order).max() else {
+            self.notice = Some(fresh_notice("还没有可以撤销的修复"));
+            cx.notify();
+            return;
+        };
+        self.drop_edit(order, window, cx);
+    }
+
+    /// 摘掉一处修复：把那段从源文件重新解出来，再把**其余**编辑贴回去，最后重算
+    /// 这一段的频谱。
     ///
     /// 不能只把编辑层里的删掉了事——频谱图上还留着修好的样子，看着像没撤销。
-    pub(super) fn revert_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn drop_edit(&mut self, order: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.working {
             return;
         }
@@ -202,17 +212,15 @@ impl SpectralPanel {
             .edits
             .edits()
             .iter()
-            .max_by_key(|edit| edit.order)
+            .find(|edit| edit.order == order)
             .cloned()
         else {
-            self.notice = Some(fresh_notice("还没有可以撤销的修复"));
-            cx.notify();
             return;
         };
 
         // 先克隆再摘：后台任务失败时编辑层不该已经被改掉。
         let mut remaining = self.edits.clone();
-        remaining.pop_last();
+        remaining.remove_order(order);
         let path = self.track.path.clone();
         let tile = self.track.window;
         let rate = grid.rate;
@@ -233,7 +241,7 @@ impl SpectralPanel {
                 match result {
                     Ok((start, pcm)) => {
                         let hop = panel.grid().map(|grid| grid.hop).unwrap_or(1).max(1) as u64;
-                        panel.edits.pop_last();
+                        panel.edits.remove_order(order);
                         if let Some(spectrogram) = panel.spectrogram.as_mut() {
                             spectrogram.update_region((start / hop) as usize, start, &pcm);
                         }

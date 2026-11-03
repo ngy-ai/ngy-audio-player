@@ -12,6 +12,8 @@ use super::{SpectralPanel, Tool, notice_text, value_of};
 
 /// 右侧参数栏宽度。
 const SIDEBAR: f32 = 236.0;
+/// 「已修复」列表最多铺几行。多出来的折成一句「还有 N 处」，别把按钮顶出屏幕。
+const EDIT_ROWS: usize = 4;
 
 impl Render for SpectralPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -301,6 +303,7 @@ impl SpectralPanel {
         let working = self.working;
         let has_edits = !self.edits.is_empty();
         let has_mask = !self.mask.is_empty();
+        let rate = self.edits.rate() as f64;
 
         v_flex()
             .w(px(SIDEBAR))
@@ -320,7 +323,7 @@ impl SpectralPanel {
                     .when(!selected, |button| button.outline())
                     .on_click(cx.listener(move |this, _, _, cx| this.set_tool(item, cx)))
             })))
-            .when(tool == Tool::Rect, |this| {
+            .when(tool != Tool::Brush, |this| {
                 this.child(div().text_xs().text_color(muted).child(tool.hint()))
             })
             .child(
@@ -378,6 +381,40 @@ impl SpectralPanel {
             .child(div().text_xs().text_color(muted).child(self.mode.hint()))
             .when(self.mode != RepairMode::Reconstruct, |this| {
                 this.child(slider_row("衰减", &self.attenuation, "dB", cx, muted))
+            })
+            .when(has_edits, |this| {
+                this.child(section("已修复", muted))
+                    .children(self.edits.edits().iter().take(EDIT_ROWS).map(|edit| {
+                        let label = format!(
+                            "{} – {}",
+                            clock(edit.start as f64 / rate),
+                            clock(edit.end() as f64 / rate)
+                        );
+                        let order = edit.order;
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().text_xs().text_color(muted).child(label))
+                            .child(div().flex_1())
+                            .child(
+                                Button::new(format!("spectral-drop-{order}"))
+                                    .ghost()
+                                    .small()
+                                    .label("✕")
+                                    .disabled(working)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.drop_edit(order, window, cx)
+                                    })),
+                            )
+                    }))
+                    .when(self.edits.len() > EDIT_ROWS, |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(format!("还有 {} 处…", self.edits.len() - EDIT_ROWS)),
+                        )
+                    })
             })
             .child(div().flex_1())
             .child(
@@ -476,6 +513,13 @@ impl SpectralPanel {
             .child(div().child(format!("{frames} 帧 × {bins} 频段")))
             .when(edits > 0, |this| {
                 this.child(div().child(format!("{edits} 处修复")))
+            })
+            .when_some(self.hover, |this, (seconds, hz)| {
+                this.child(
+                    div()
+                        .text_color(theme.foreground.opacity(0.65))
+                        .child(format!("{} · {}", clock(seconds), frequency(hz))),
+                )
             })
             .child(div().flex_1())
             .child(
@@ -578,6 +622,15 @@ pub(super) fn tick_step(target: f64) -> f64 {
         .into_iter()
         .find(|step| *step >= target)
         .unwrap_or(300.0)
+}
+
+/// 频率 → `83 Hz` / `1.24 kHz`。
+pub(super) fn frequency(hz: f32) -> String {
+    if hz >= 1_000.0 {
+        format!("{:.2} kHz", hz / 1_000.0)
+    } else {
+        format!("{hz:.0} Hz")
+    }
 }
 
 /// 秒 → `m:ss.s`。

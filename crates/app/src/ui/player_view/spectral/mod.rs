@@ -50,21 +50,23 @@ pub(super) struct Stroke {
     mode: PaintMode,
 }
 
-/// 画布上按一下是「刷」还是「拉框」。
+/// 画布上按一下是「刷」、「拉框」还是「打谐波梳」。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Tool {
     #[default]
     Brush,
     Rect,
+    Harmonic,
 }
 
 impl Tool {
-    pub const ALL: [Self; 2] = [Self::Brush, Self::Rect];
+    pub const ALL: [Self; 3] = [Self::Brush, Self::Rect, Self::Harmonic];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Brush => "笔刷",
             Self::Rect => "框选",
+            Self::Harmonic => "谐波",
         }
     }
 
@@ -72,6 +74,7 @@ impl Tool {
         match self {
             Self::Brush => "按住拖动画一笔，羽化按笔刷半径算",
             Self::Rect => "按住拖出一个矩形，松手一次涂满整块",
+            Self::Harmonic => "点一下定基频，整簇谐波一起涂掉（去嗡嗡声、去乐器）",
         }
     }
 }
@@ -90,6 +93,13 @@ pub(super) enum MaskStep {
     Rect {
         from: (f32, f32),
         to: (f32, f32),
+        brush: Brush,
+        mode: PaintMode,
+    },
+    /// 谐波梳：同一组频点在若干帧上各盖一个印子。
+    Harmonics {
+        frames: Vec<f32>,
+        bins: Vec<f32>,
         brush: Brush,
         mode: PaintMode,
     },
@@ -135,6 +145,8 @@ pub(super) struct SpectralPanel {
     pub(super) drawn_size: (f32, f32),
     pub(super) painting: bool,
     pub(super) last: Option<(f32, f32)>,
+    /// 指针下的位置（秒、Hz），状态栏拿去显示读数。
+    pub(super) hover: Option<(f64, f32)>,
 
     pub(super) edits: EditSet,
     pub(super) working: bool,
@@ -224,6 +236,7 @@ impl SpectralPanel {
             drawn_size: (0.0, 0.0),
             painting: false,
             last: None,
+            hover: None,
             edits: EditSet::new(origin, 48_000),
             working: false,
             preview: None,
@@ -344,6 +357,18 @@ impl SpectralPanel {
                     brush,
                     mode,
                 } => self.mask.rect(*from, *to, *brush, *mode),
+                MaskStep::Harmonics {
+                    frames,
+                    bins,
+                    brush,
+                    mode,
+                } => {
+                    for frame in frames {
+                        for bin in bins {
+                            self.mask.stamp(*frame, *bin, *brush, *mode);
+                        }
+                    }
+                }
                 MaskStep::Clear => self.mask.clear(),
             }
         }

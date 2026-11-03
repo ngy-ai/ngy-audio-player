@@ -152,6 +152,76 @@ fn panel_lays_out_and_the_brush_paints(cx: &mut TestAppContext) {
     assert!(bounds.bin_start < bounds.bin_end);
 }
 
+#[test]
+fn harmonic_comb_is_evenly_spaced_from_the_fundamental() {
+    let grid = Grid::new(48_000, SpectralConfig::STANDARD, 400);
+    let view = View {
+        start: 0.0,
+        span: 4.0,
+        width: 800.0,
+        height: 400.0,
+        min_hz: 24.0,
+        max_hz: 20_000.0,
+    };
+
+    let bins = super::input::harmonic_bins(200.0, &grid, &view);
+    assert!(bins.len() > 50, "200 Hz 应该能拉出近百根");
+    assert!(
+        (bins[0] - grid.bin_at(200.0)).abs() < 0.01,
+        "第一根不是基频"
+    );
+
+    // 相邻两根的间隔恒定，且等于一个 f0 的宽度。
+    let step = bins[1] - bins[0];
+    for pair in bins.windows(3) {
+        assert!(
+            ((pair[2] - pair[1]) - (pair[1] - pair[0])).abs() < 0.05,
+            "谐波间距不均匀"
+        );
+    }
+    assert!((step - (grid.bin_at(400.0) - grid.bin_at(200.0))).abs() < 0.05);
+
+    // 点在外面就是空集，不会画出半根梳子。
+    assert!(super::input::harmonic_bins(1.0, &grid, &view).is_empty());
+    assert!(super::input::harmonic_bins(30_000.0, &grid, &view).is_empty());
+}
+
+#[gpui_kit::test]
+fn harmonic_tool_paints_a_whole_comb(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let panel = open_panel(cx);
+    let (origin_x, origin_y, width, height) = cx.update(|app| panel.read(app).bounds.get());
+    let grid = cx.update(|app| panel.read(app).grid().copied()).unwrap();
+    let view = cx.update(|app| panel.read(app).view());
+
+    cx.update(|app| panel.update(app, |panel, cx| panel.set_tool(Tool::Harmonic, cx)));
+    // 点在 1 kHz 那条线上。
+    let y = origin_y + view.y_of(1_000.0).clamp(1.0, height - 1.0);
+    let at = point(px(origin_x + width * 0.5), px(y));
+    cx.update(|app| panel.update(app, |panel, cx| panel.press(at, cx)));
+
+    let (mask, bounds) = cx.update(|app| {
+        let panel = panel.read(app);
+        (panel.mask.clone(), panel.mask.bounds())
+    });
+    let bounds = bounds.expect("谐波梳应该涂到东西");
+    let frame = (bounds.frame_start + bounds.frame_end) / 2;
+    for hz in [1_000.0f32, 2_000.0, 4_000.0] {
+        let bin = grid.bin_at(hz).round() as usize;
+        assert!(mask.coverage(frame, bin) > 0.2, "{hz} Hz 那根没涂到");
+    }
+    // 单点笔刷盖不到 8 kHz；能盖到就说明画的是整簇谐波。
+    assert!(
+        bounds.bin_end > grid.bin_at(8_000.0) as usize,
+        "梳子没有铺开：只到 {}",
+        bounds.bin_end
+    );
+
+    // 一笔梳子只占一步撤销。
+    cx.update(|app| panel.update(app, |panel, cx| panel.undo(cx)));
+    assert!(cx.update(|app| panel.read(app).mask.is_empty()));
+}
+
 #[gpui_kit::test]
 fn rect_tool_paints_one_box_and_undoes_in_one_step(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
