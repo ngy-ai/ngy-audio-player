@@ -78,9 +78,17 @@ impl PlayerView {
             })
             .on_drag_move::<FadeDrag>({
                 let fade_x = fade_x.clone();
-                move |event, _, _| {
+                let view = cx.entity().downgrade();
+                move |event, _, cx| {
                     let x: f32 = (event.event.position.x - event.bounds.origin.x).into();
                     fade_x.set(Some(x));
+                    // 拖动中就把长度写在工具条下方，松手前也知道会是多少。
+                    let (clip_id, edge) = {
+                        let drag = event.drag(cx);
+                        (drag.clip_id, drag.edge)
+                    };
+                    view.update(cx, |this, cx| this.preview_fade(clip_id, edge, x, cx))
+                        .ok();
                 }
             })
             .on_drop({

@@ -354,6 +354,33 @@ impl PlayerView {
         }
     }
 
+    /// 拖动淡入 / 淡出把手时的实时长度。
+    ///
+    /// 只更新提示，不写工程：拖动中每动一下就压一次撤销栈，历史会被撑爆。
+    pub(super) fn preview_fade(
+        &mut self,
+        clip_id: u64,
+        edge: FadeEdge,
+        x: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let rate = self.project.sample_rate;
+        let zoom = self.timeline_zoom;
+        let Some(clip) = self.project.clip(clip_id) else {
+            return;
+        };
+        let frames = fade_frames_at(edge, x, clip.start, clip.end(), zoom, rate, clip.length);
+        self.daw_notice = Some((
+            format!(
+                "{}：{:.2} 秒（松手生效）",
+                edge.label(),
+                frames_to_seconds(frames, rate)
+            ),
+            Instant::now(),
+        ));
+        cx.notify();
+    }
+
     /// 把淡入 / 淡出把手拖到轨道行的 `x` 像素处。
     ///
     /// 淡入量 = 鼠标到片段左边的距离，淡出量 = 鼠标到右边的距离，都夹在片段长度内。
