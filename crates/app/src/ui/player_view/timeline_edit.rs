@@ -491,6 +491,18 @@ impl PlayerView {
 
     fn add_track_from_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let meta = TrackMeta::probe(&path);
+        self.add_track_from_meta(&meta, window, cx);
+    }
+
+    /// 用已有的元数据加一条轨道。
+    ///
+    /// 从播放列表添加时直接复用列表里的元数据，不必再探测一次文件。
+    pub(super) fn add_track_from_meta(
+        &mut self,
+        meta: &TrackMeta,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let seconds = meta
             .duration
             .map(|duration| duration.as_secs_f64())
@@ -498,14 +510,16 @@ impl PlayerView {
         let length = seconds_to_frames(seconds, self.project.sample_rate);
         if length == 0 {
             self.daw_notice = Some((
-                format!("读不出时长，没法放进时间线：{}", path.display()),
+                format!("读不出时长，没法放进时间线：{}", meta.path.display()),
                 Instant::now(),
             ));
+            cx.notify();
             return;
         }
 
         let name = if meta.title.is_empty() {
-            path.file_stem()
+            meta.path
+                .file_stem()
                 .and_then(|stem| stem.to_str())
                 .unwrap_or("音频轨")
                 .to_string()
@@ -515,11 +529,13 @@ impl PlayerView {
 
         self.push_undo();
         let track_id = self.project.add_track(name);
-        self.project.add_clip(track_id, Clip::new(path, 0, length));
+        self.project
+            .add_clip(track_id, Clip::new(meta.path.clone(), 0, length));
         self.sync_project();
         // 新轨道要有自己的推子，否则轨道头上会缺一截。
         self.sync_track_sliders(window, cx);
         self.daw_notice = Some(("已添加轨道".into(), Instant::now()));
+        cx.notify();
     }
 
     pub(super) fn save_project_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -41,6 +41,10 @@ pub(super) enum MenuAction {
     SetFadeIn(u64),
     /// 时间线：精确输入淡出长度（秒）。
     SetFadeOut(u64),
+    /// 时间线：选文件加一条新轨道。
+    AddTrackFromFile,
+    /// 时间线：把当前播放列表里第 N 首加到新轨道。
+    AddTrackFromPlaylist(usize),
     /// 时间线：轨道增益归零。
     ResetTrackGain(u64),
     /// 时间线：删掉整条轨道。
@@ -211,6 +215,14 @@ impl PlayerView {
             MenuAction::ClearClipFades(clip) => self.clear_clip_fades(clip, cx),
             MenuAction::SetFadeIn(clip) => self.open_fade_dialog(clip, FadeEdge::In, window, cx),
             MenuAction::SetFadeOut(clip) => self.open_fade_dialog(clip, FadeEdge::Out, window, cx),
+            MenuAction::AddTrackFromFile => self.add_track_dialog(window, cx),
+            MenuAction::AddTrackFromPlaylist(index) => {
+                // 先克隆出来：`add_track_from_meta` 要改工程，不能同时借着列表。
+                let meta = self.active_tracks().get(index).cloned();
+                if let Some(meta) = meta {
+                    self.add_track_from_meta(&meta, window, cx);
+                }
+            }
             MenuAction::ResetTrackGain(track) => self.reset_track_gain(track, window, cx),
             MenuAction::RemoveTimelineTrack(track) => self.remove_timeline_track(track, cx),
             MenuAction::Undo => self.undo(window, cx),

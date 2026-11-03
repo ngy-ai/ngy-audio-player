@@ -1,11 +1,13 @@
 //! 时间线工具条：播放、定位、工程存盘与缩放。
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
 
 use ngy_daw::time::frames_to_seconds;
 
+use super::super::menu::{MenuAction, menu_item};
 use super::super::view::PlayerView;
 
 impl PlayerView {
@@ -43,12 +45,53 @@ impl PlayerView {
                     .label("定位播放头")
                     .on_click(cx.listener(|this, _, _, cx| this.follow_playhead(cx))),
             )
-            .child(
+            .child({
+                let view = cx.entity().downgrade();
+                let picker = view.clone();
+                // 列表可能很长，先把标题取出来，菜单里只按索引派发。
+                let items: Vec<(usize, String)> = self
+                    .active_tracks()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, track)| (index, track.title.clone()))
+                    .collect();
+                let empty = items.is_empty();
+
                 Button::new("daw-add-track")
                     .ghost()
                     .label("添加轨道…")
-                    .on_click(cx.listener(|this, _, window, cx| this.add_track_dialog(window, cx))),
-            )
+                    .dropdown_menu(move |menu, window, cx| {
+                        let menu = menu.item(menu_item(
+                            &view,
+                            MenuAction::AddTrackFromFile,
+                            "从文件…",
+                            None,
+                            false,
+                        ));
+                        if empty {
+                            return menu.item(PopupMenuItem::new("当前列表是空的").disabled(true));
+                        }
+                        menu.submenu_with_icon(None, "从当前列表", window, cx, {
+                            // 子菜单的 builder 要求 `'static`，只能整份带进去。
+                            let items = items.clone();
+                            let picker = picker.clone();
+                            move |menu, _, _| {
+                                items
+                                    .iter()
+                                    .fold(menu, |menu, (index, label)| {
+                                        menu.item(menu_item(
+                                            &picker,
+                                            MenuAction::AddTrackFromPlaylist(*index),
+                                            label.clone(),
+                                            None,
+                                            false,
+                                        ))
+                                    })
+                                    .scrollable(true)
+                            }
+                        })
+                    })
+            })
             .child(
                 Button::new("daw-open-project")
                     .ghost()
