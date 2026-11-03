@@ -25,5 +25,5 @@ mod stft;
 pub use edit::{EditSet, SpectralEdit};
 pub use grid::{Grid, SpectralConfig};
 pub use mask::{Brush, Mask, MaskBounds, PaintMode};
-pub use repair::{RepairMode, RepairOptions, render};
+pub use repair::{RepairMode, RepairOptions, decode_frames, render};
 pub use spectrogram::{Spectrogram, analyze};

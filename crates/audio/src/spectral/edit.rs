@@ -12,12 +12,18 @@ use std::time::Duration;
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpectralEdit {
     pub start: u64,
+    /// 插入顺序。撤销要认「最后一次动手」，不能靠时间位置猜。
+    pub order: u64,
     pub samples: Vec<f32>,
 }
 
 impl SpectralEdit {
     pub fn new(start: u64, samples: Vec<f32>) -> Self {
-        Self { start, samples }
+        Self {
+            start,
+            order: 0,
+            samples,
+        }
     }
 
     pub fn frames(&self) -> u64 {
@@ -43,6 +49,8 @@ pub struct EditSet {
     origin: f64,
     rate: u32,
     edits: Vec<SpectralEdit>,
+    /// 下一段的插入序号，只增不减。
+    next_order: u64,
 }
 
 impl EditSet {
@@ -51,6 +59,7 @@ impl EditSet {
             origin: origin.as_secs_f64(),
             rate: rate.max(1),
             edits: Vec::new(),
+            next_order: 0,
         }
     }
 
@@ -102,6 +111,7 @@ impl EditSet {
                 let frames = ((start - old_start) * 2) as usize;
                 kept.push(SpectralEdit {
                     start: old_start,
+                    order: old.order,
                     samples: old.samples[..frames.min(old.samples.len())].to_vec(),
                 });
             }
@@ -111,15 +121,30 @@ impl EditSet {
                 if skip < old.samples.len() {
                     kept.push(SpectralEdit {
                         start: end,
+                        order: old.order,
                         samples: old.samples[skip..].to_vec(),
                     });
                 }
             }
         }
 
+        let mut edit = edit;
+        edit.order = self.next_order;
+        self.next_order += 1;
         kept.push(edit);
         kept.sort_by_key(|edit| edit.start);
         self.edits = kept;
+    }
+
+    /// 撤销最后一次插入的修复。返回值让调用方知道该重算哪一段。
+    pub fn pop_last(&mut self) -> Option<SpectralEdit> {
+        let index = self
+            .edits
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, edit)| edit.order)?
+            .0;
+        Some(self.edits.remove(index))
     }
 
     /// 把编辑贴到一块从 `frame` 帧开始的交错样本上（帧号已经含 `shift`）。
@@ -191,6 +216,21 @@ mod tests {
         assert_eq!(set.shift(Duration::from_secs(4)), 48_000);
         assert_eq!(set.shift(Duration::from_secs(3)), 0);
         assert_eq!(set.shift(Duration::from_millis(2500)), -24_000);
+    }
+
+    #[test]
+    fn pop_last_takes_the_newest_insert_not_the_latest_in_time() {
+        let mut set = EditSet::new(Duration::ZERO, 48_000);
+        set.insert(edit(50, 4, 1.0));
+        // 时间更早，但后插入：撤销应该撤它。
+        set.insert(edit(10, 4, 2.0));
+
+        let removed = set.pop_last().expect("有东西可撤");
+        assert_eq!(removed.start, 10);
+        assert_eq!(set.len(), 1);
+        assert_eq!(set.edits()[0].start, 50);
+        assert!(set.pop_last().is_some());
+        assert!(set.pop_last().is_none(), "撤完了要返回 None");
     }
 
     #[test]

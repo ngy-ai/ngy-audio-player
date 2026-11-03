@@ -242,6 +242,31 @@ fn render_channel(
     out
 }
 
+/// 取回一段**原始** PCM（不叠加任何编辑），帧号从曲目时间窗起点算。
+///
+/// A/B 试听要拿它当「修复前」，撤销一处修复要用它把频谱图恢复成真实样子。
+pub fn decode_frames(
+    path: &Path,
+    window: Option<TimeWindow>,
+    rate: u32,
+    start: u64,
+    end: u64,
+) -> anyhow::Result<Vec<f32>> {
+    let frames = end.saturating_sub(start) as usize;
+    if frames == 0 {
+        return Ok(Vec::new());
+    }
+    decode_span(
+        path,
+        window,
+        rate,
+        start as i64,
+        frames,
+        &EditSet::default(),
+        &AtomicBool::new(false),
+    )
+}
+
 /// 解出 `[start, start + frames)` 这一段立体声，外面用零补齐。
 ///
 /// 从曲目开头顺序解码再丢掉前面的部分：慢一点，但位置是精确的。

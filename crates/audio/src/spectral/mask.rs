@@ -183,30 +183,81 @@ impl Mask {
                     smoothstep(1.0 - (distance - inner) / (1.0 - inner).max(1e-3))
                 };
                 let value = (falloff * strength).round() as u8;
-                if value == 0 {
-                    continue;
-                }
-                let cell = &mut self.cells[f * self.bins + b];
-                match mode {
-                    PaintMode::Paint => {
-                        if value > *cell {
-                            *cell = value;
-                            touched = true;
-                        }
-                    }
-                    PaintMode::Erase => {
-                        if *cell > 0 {
-                            *cell = cell.saturating_sub(value);
-                            touched = true;
-                        }
-                    }
-                }
+                touched |= self.paint_cell(f, b, value, mode);
             }
         }
 
         if touched {
             self.grow_bounds(frame_start, frame_end, bin_start, bin_end);
         }
+    }
+
+    /// 矩形选区：整块一次涂满，边缘按 `brush.feather` 线性羽化。
+    ///
+    /// 框选在频谱上比笔刷画得准，也更快——点一下「爆音」那一小块就够了。
+    pub fn rect(&mut self, from: (f32, f32), to: (f32, f32), brush: Brush, mode: PaintMode) {
+        if self.frames == 0 || brush.strength <= 0.0 {
+            return;
+        }
+        self.ensure_cells();
+
+        let (f0, f1) = ordered(from.0, to.0);
+        let (b0, b1) = ordered(from.1, to.1);
+        let f0 = f0.max(0.0);
+        let b0 = b0.max(0.0);
+        let f1 = f1.min(self.frames as f32);
+        let b1 = b1.min(self.bins as f32);
+        // 太窄的一下算误触，别在图上留个小点。
+        if f1 - f0 < 1.0 || b1 - b0 < 1.0 {
+            return;
+        }
+
+        let feather = brush.feather.clamp(0.0, 1.0);
+        let ramp_frames = (f1 - f0) * 0.5 * feather;
+        let ramp_bins = (b1 - b0) * 0.5 * feather;
+        let strength = (brush.strength * 255.0).clamp(0.0, 255.0);
+
+        let frame_start = f0.floor() as usize;
+        let frame_end = (f1.ceil() as usize).min(self.frames);
+        let bin_start = b0.floor() as usize;
+        let bin_end = (b1.ceil() as usize).min(self.bins);
+
+        let mut touched = false;
+        for f in frame_start..frame_end {
+            let across = ramp(f as f32 + 0.5, f0, f1, ramp_frames);
+            for b in bin_start..bin_end {
+                let cover = across.min(ramp(b as f32 + 0.5, b0, b1, ramp_bins));
+                let value = (cover * strength).round() as u8;
+                touched |= self.paint_cell(f, b, value, mode);
+            }
+        }
+
+        if touched {
+            self.grow_bounds(frame_start, frame_end, bin_start, bin_end);
+        }
+    }
+
+    /// 往一个格子里上色或擦掉。返回是否真的变了。
+    fn paint_cell(&mut self, frame: usize, bin: usize, value: u8, mode: PaintMode) -> bool {
+        if value == 0 {
+            return false;
+        }
+        let cell = &mut self.cells[frame * self.bins + bin];
+        match mode {
+            PaintMode::Paint => {
+                if value > *cell {
+                    *cell = value;
+                    return true;
+                }
+            }
+            PaintMode::Erase => {
+                if *cell > 0 {
+                    *cell = cell.saturating_sub(value);
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn ensure_cells(&mut self) {
@@ -244,6 +295,18 @@ impl Mask {
 fn smoothstep(value: f32) -> f32 {
     let value = value.clamp(0.0, 1.0);
     value * value * (3.0 - 2.0 * value)
+}
+
+fn ordered(a: f32, b: f32) -> (f32, f32) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// 到矩形边界的线性坡度。`feather` 是坡度宽度，0 表示硬边。
+fn ramp(x: f32, lo: f32, hi: f32, feather: f32) -> f32 {
+    if feather <= 0.0 {
+        return 1.0;
+    }
+    ((x - lo) / feather).min((hi - x) / feather).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -337,6 +400,43 @@ mod tests {
         for frame in 5..=1500 {
             assert!(mask.coverage(frame, 32) > 0.9, "第 {frame} 帧漏了");
         }
+    }
+
+    #[test]
+    fn rect_fills_the_box_and_feathers_only_the_edge() {
+        let mut mask = Mask::new(200, 40);
+        let brush = Brush {
+            radius_frames: 4.0,
+            radius_bins: 4.0,
+            feather: 0.5,
+            strength: 1.0,
+        };
+        mask.rect((20.0, 10.0), (60.0, 20.0), brush, PaintMode::Paint);
+
+        assert!(mask.coverage(40, 15) > 0.99, "框内部要涂满");
+        let edge = mask.coverage(21, 15);
+        assert!(edge > 0.02 && edge < 0.7, "边缘没有羽化：{edge}");
+        assert_eq!(mask.coverage(19, 15), 0.0, "框外不该有东西");
+        assert_eq!(mask.coverage(40, 9), 0.0, "框外不该有东西");
+
+        // 反着拉框结果一样。
+        let mut mirrored = Mask::new(200, 40);
+        mirrored.rect((60.0, 20.0), (20.0, 10.0), brush, PaintMode::Paint);
+        assert!((mirrored.coverage(40, 15) - mask.coverage(40, 15)).abs() < 0.02);
+    }
+
+    #[test]
+    fn rect_erase_clears_the_box() {
+        let mut mask = Mask::new(64, 64);
+        let solid = Brush {
+            feather: 0.0,
+            ..brush()
+        };
+        mask.rect((10.0, 10.0), (40.0, 40.0), solid, PaintMode::Paint);
+        assert!(mask.coverage(25, 25) > 0.9);
+        mask.rect((20.0, 20.0), (30.0, 30.0), solid, PaintMode::Erase);
+        assert_eq!(mask.coverage(25, 25), 0.0, "擦除没清干净");
+        assert!(mask.coverage(12, 12) > 0.5, "框外的部分被误伤");
     }
 
     #[test]

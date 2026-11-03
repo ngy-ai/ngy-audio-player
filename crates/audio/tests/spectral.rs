@@ -11,7 +11,7 @@ use ngy_audio_engine::decode;
 use ngy_audio_engine::export::{self, ExportFormat, ExportPlan};
 use ngy_audio_engine::spectral::{
     Brush, EditSet, Mask, PaintMode, RepairMode, RepairOptions, SpectralConfig, SpectralEdit,
-    analyze, render,
+    analyze, decode_frames, render,
 };
 
 const RATE: u32 = 48_000;
@@ -334,6 +334,33 @@ fn real_file_pipeline_stays_finite() {
     assert!(
         start <= 0.3 && end >= 0.6,
         "重建区间没盖住蒙版：{start}..{end}"
+    );
+}
+
+/// A/B 试听和「撤销一处修复」都靠它把原音取回来，长度和位置必须准。
+#[test]
+fn decode_frames_returns_exactly_the_requested_span() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/tone.wav");
+    if !path.is_file() {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    }
+    let rate = decode::open_range(&path, 48_000, None).unwrap().spec().rate;
+
+    let pcm = decode_frames(&path, None, rate, 4_000, 14_000).unwrap();
+    assert_eq!(pcm.len(), 10_000 * 2, "取样长度不对");
+    assert!(pcm.iter().any(|sample| sample.abs() > 0.01), "解出来是静音");
+
+    // 起点不同，听到的内容也不同：位置真的生效了。
+    let later = decode_frames(&path, None, rate, 14_000, 24_000).unwrap();
+    assert_eq!(later.len(), pcm.len());
+    assert_ne!(pcm, later, "换起点结果一样，说明偏移没生效");
+
+    // 空区间直接给空。
+    assert!(
+        decode_frames(&path, None, rate, 5_000, 5_000)
+            .unwrap()
+            .is_empty()
     );
 }
 
