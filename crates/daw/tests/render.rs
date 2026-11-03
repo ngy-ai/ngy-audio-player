@@ -1,0 +1,110 @@
+//! 离线渲染的端到端用例：真实解码、重采样、混音、写 WAV 全跑一遍。
+//!
+//! 单元测试盯的是单块行为（长度、进度、取消）；这里验证的是拼起来之后还对不对：
+//! 44.1 kHz 素材放进 48 kHz 工程要重采样，多轨要叠在一起，写出来的 WAV 头
+//! 要和实际数据长度对上。
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use ngy_audio_engine::decode;
+use ngy_daw::engine::render_wav;
+use ngy_daw::project::{Clip, Project};
+
+const RATE: u32 = 48_000;
+
+fn sample(name: &str) -> Option<PathBuf> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata")
+        .join(name);
+    path.is_file().then_some(path)
+}
+
+fn temp_output(tag: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "ngy-daw-render-it-{}-{tag}.wav",
+        std::process::id()
+    ))
+}
+
+fn peak_of(samples: &[f32]) -> f32 {
+    samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()))
+}
+
+#[test]
+fn renders_two_tracks_at_project_rate() {
+    let (Some(tone_wav), Some(tone_flac)) = (sample("tone.wav"), sample("tone.flac")) else {
+        eprintln!("跳过：缺少 testdata/tone.wav 或 tone.flac");
+        return;
+    };
+
+    // 两条轨都来自 44.1 kHz 素材：工程是 48 kHz，混音器必须自己重采样。
+    let mut project = Project::new("导出", RATE);
+    let first = project.add_track("A");
+    project.add_clip(first, Clip::new(tone_wav, 0, RATE as u64));
+    let second = project.add_track("B");
+    project.add_clip(second, Clip::new(tone_flac, RATE as u64 / 2, RATE as u64 / 2));
+
+    let output = temp_output("two-tracks");
+    render_wav(&project, &output, &AtomicBool::new(false), |_| {}).unwrap();
+
+    // 头里写的长度要和实际数据一致：44 字节头 + 每帧 2 声道 × 2 字节。
+    let bytes = std::fs::metadata(&output).unwrap().len();
+    assert_eq!(
+        bytes,
+        44 + project.length() * 4,
+        "文件长度应当正好等于工程长度"
+    );
+
+    let mut decoder = decode::open(&output, RATE).unwrap();
+    let spec = decoder.spec();
+    assert_eq!(spec.rate, RATE, "导出应当保持工程采样率");
+    assert_eq!(spec.channels, 2, "导出固定是立体声");
+
+    let mut samples = Vec::new();
+    while let Some(chunk) = decoder.next_chunk().unwrap() {
+        samples.extend_from_slice(&chunk);
+    }
+    assert_eq!(samples.len() / 2, project.length() as usize);
+
+    // 第二条轨 0.5 秒才进来：两段都得有声，说明两个解码器都工作。
+    let split = (RATE as usize / 2) * 2;
+    assert!(peak_of(&samples[..split]) > 0.01, "前半段应当有声音");
+    assert!(peak_of(&samples[split..]) > 0.01, "后半段应当有声音");
+    assert!(peak_of(&samples) <= 1.0, "软限幅之后不该越过 0 dBFS");
+
+    let _ = std::fs::remove_file(&output);
+}
+
+#[test]
+fn material_shorter_than_the_clip_leaves_trailing_silence() {
+    let Some(tone) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+
+    // 素材 1.2 秒，片段却要 2 秒：多出来的部分必须是静音，否则时间线后面的
+    // 片段会被前一轨的残留顶掉。
+    let mut project = Project::new("留白", RATE);
+    let track = project.add_track("A");
+    project.add_clip(track, Clip::new(tone, 0, RATE as u64 * 2));
+    assert_eq!(project.length(), RATE as u64 * 2);
+
+    let output = temp_output("short-material");
+    render_wav(&project, &output, &AtomicBool::new(false), |_| {}).unwrap();
+
+    let mut decoder = decode::open(&output, RATE).unwrap();
+    let mut samples = Vec::new();
+    while let Some(chunk) = decoder.next_chunk().unwrap() {
+        samples.extend_from_slice(&chunk);
+    }
+    assert_eq!(samples.len() / 2, RATE as usize * 2);
+
+    let tail_from = (RATE as f32 * 1.9) as usize * 2;
+    assert!(
+        peak_of(&samples[tail_from..]) < 1e-4,
+        "素材用完之后应当是静音"
+    );
+
+    let _ = std::fs::remove_file(&output);
+}
