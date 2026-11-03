@@ -14,6 +14,8 @@ use std::time::Instant;
 
 use gpui_kit::*;
 
+use ngy_audio_engine::export::ExportFormat;
+
 use super::timeline::ViewMode;
 use super::view::PlayerView;
 
@@ -65,7 +67,10 @@ impl PlayerView {
                 .spawn(async move {
                     let mut dialog = rfd::FileDialog::new()
                         .set_title("导出工程")
-                        .add_filter("WAV", &["wav"])
+                        .add_filter("WAV（无损）", &["wav"])
+                        .add_filter("FLAC", &["flac"])
+                        .add_filter("MP3", &["mp3"])
+                        .add_filter("OGG", &["ogg"])
                         .set_file_name(suggested);
                     if let Some(directory) = directory {
                         dialog = dialog.set_directory(directory);
@@ -96,6 +101,17 @@ impl PlayerView {
     }
 
     fn start_render(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // 保存框里可能没写扩展名，也可能写了个不认识的：一律按 WAV 收尾。
+        let (path, format) = normalize_target(path);
+        if !format.available() {
+            self.export_notice(format!(
+                "导出 {} 需要 ffmpeg 带 {} 编码器；没装时只能导出 WAV",
+                format.label(),
+                format.encoder().unwrap_or("对应")
+            ));
+            return;
+        }
+
         let project = self.project.clone();
         let job = RenderJob {
             progress: Arc::new(AtomicU32::new(0.0f32.to_bits())),
@@ -112,7 +128,7 @@ impl PlayerView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    ngy_daw::engine::render_wav(&project, written, &cancel, move |value| {
+                    ngy_daw::engine::render(&project, written, format, &cancel, move |value| {
                         progress.store(value.to_bits(), Ordering::Relaxed);
                     })
                 })
@@ -121,7 +137,7 @@ impl PlayerView {
             let _ = this.update_in(cx, |this, _, cx| {
                 this.render_job = None;
                 let text = match result {
-                    Ok(()) => format!("已导出：{}", path.display()),
+                    Ok(()) => format!("已导出 {}：{}", format.label(), path.display()),
                     Err(_) if cancelled.load(Ordering::Relaxed) => "已取消导出".to_string(),
                     Err(error) => format!("导出失败：{error:#}"),
                 };
@@ -138,6 +154,25 @@ impl PlayerView {
             self.daw_notice = Some((text, Instant::now()));
         } else {
             self.notice = Some((text, Instant::now()));
+        }
+    }
+}
+
+/// 保存框给的路径 → 目标格式。扩展名认不出来就当 WAV，并补上 `.wav`。
+fn normalize_target(path: PathBuf) -> (PathBuf, ExportFormat) {
+    let known = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .and_then(|extension| {
+            ExportFormat::ALL
+                .into_iter()
+                .find(|format| format.extension().eq_ignore_ascii_case(extension))
+        });
+    match known {
+        Some(format) => (path, format),
+        None => {
+            let format = ExportFormat::Wav;
+            (path.with_extension(format.extension()), format)
         }
     }
 }
@@ -159,4 +194,33 @@ fn safe_name(name: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // `super::*` 把 gpui 的 `test` 属性也带了进来，会盖掉 std 的 `#[test]`。
+    use core::prelude::v1::test;
+
+    #[test]
+    fn target_format_follows_the_extension() {
+        for format in ExportFormat::ALL {
+            let path = PathBuf::from("mix").with_extension(format.extension());
+            assert_eq!(normalize_target(path).1, format);
+        }
+    }
+
+    #[test]
+    fn unknown_extension_falls_back_to_wav() {
+        let (path, format) = normalize_target(PathBuf::from("mix.xyz"));
+        assert_eq!(format, ExportFormat::Wav);
+        assert_eq!(path, PathBuf::from("mix.wav"), "认不出的扩展名要换成 .wav");
+    }
+
+    #[test]
+    fn missing_extension_gets_one() {
+        let (path, format) = normalize_target(PathBuf::from("mix"));
+        assert_eq!(format, ExportFormat::Wav);
+        assert_eq!(path, PathBuf::from("mix.wav"));
+    }
 }

@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use ngy_audio_engine::decode;
-use ngy_daw::engine::render_wav;
+use ngy_audio_engine::export::ExportFormat;
+use ngy_daw::engine::{render, render_wav};
 use ngy_daw::project::{Clip, Project};
 
 const RATE: u32 = 48_000;
@@ -43,7 +44,10 @@ fn renders_two_tracks_at_project_rate() {
     let first = project.add_track("A");
     project.add_clip(first, Clip::new(tone_wav, 0, RATE as u64));
     let second = project.add_track("B");
-    project.add_clip(second, Clip::new(tone_flac, RATE as u64 / 2, RATE as u64 / 2));
+    project.add_clip(
+        second,
+        Clip::new(tone_flac, RATE as u64 / 2, RATE as u64 / 2),
+    );
 
     let output = temp_output("two-tracks");
     render_wav(&project, &output, &AtomicBool::new(false), |_| {}).unwrap();
@@ -73,6 +77,37 @@ fn renders_two_tracks_at_project_rate() {
     assert!(peak_of(&samples[split..]) > 0.01, "后半段应当有声音");
     assert!(peak_of(&samples) <= 1.0, "软限幅之后不该越过 0 dBFS");
 
+    let _ = std::fs::remove_file(&output);
+}
+
+#[test]
+fn compressed_formats_go_through_ffmpeg() {
+    if !ExportFormat::Flac.available() {
+        eprintln!("跳过：本机 ffmpeg 没有 flac 编码器");
+        return;
+    }
+    let Some(tone) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+
+    let mut project = Project::new("导出", RATE);
+    let track = project.add_track("A");
+    project.add_clip(track, Clip::new(tone, 0, RATE as u64));
+
+    let output = temp_output("flac").with_extension("flac");
+    render(
+        &project,
+        &output,
+        ExportFormat::Flac,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(bytes.len() > 1_000, "导出的 FLAC 太小");
+    assert_eq!(&bytes[..4], b"fLaC", "不是 FLAC 文件");
     let _ = std::fs::remove_file(&output);
 }
 

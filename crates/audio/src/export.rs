@@ -9,7 +9,7 @@
 
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -121,6 +121,7 @@ pub fn export(
         return export_wav(plan, cancel, progress);
     }
 
+    // 先查编码器：缺了要立刻说，别白渲染一遍再失败。
     if !plan.format.available() {
         let encoder = plan.format.encoder().unwrap_or("编码器");
         bail!(
@@ -128,7 +129,6 @@ pub fn export(
             plan.format.label()
         );
     }
-    let exe = ffmpeg::ffmpeg_path().context("未找到系统 ffmpeg")?;
 
     // 中间文件放临时目录：导出失败、被取消都要删掉，别在用户目录里留垃圾。
     let temp = std::env::temp_dir().join(format!(
@@ -150,17 +150,41 @@ pub fn export(
         return Err(error);
     }
 
+    let encoded = transcode(&temp, plan.format, &plan.output);
+    let _ = std::fs::remove_file(&temp);
+    encoded
+}
+
+/// 把一个已经写好的 WAV 转成 `format`。WAV 不用转，直接返回。
+///
+/// ffmpeg 失败时顺手删掉 `output`：留一个打不开的文件，用户会以为导出成功了。
+pub fn transcode(wav: &Path, format: ExportFormat, output: &Path) -> anyhow::Result<()> {
+    if format == ExportFormat::Wav {
+        return Ok(());
+    }
+    if !format.available() {
+        let encoder = format.encoder().unwrap_or("编码器");
+        bail!(
+            "导出 {} 需要 ffmpeg 带 {encoder} 编码器；没装 ffmpeg 时只能用 WAV",
+            format.label()
+        );
+    }
+    let exe = ffmpeg::ffmpeg_path().context("未找到系统 ffmpeg")?;
+
     let mut command = ffmpeg::command(exe);
     command
         .args(["-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(&temp)
-        .args(plan.format.codec_args())
-        .arg(&plan.output);
-    let status = command.status().context("启动 ffmpeg 失败");
-    let _ = std::fs::remove_file(&temp);
-    let status = status?;
+        .arg(wav)
+        .args(format.codec_args())
+        .arg(output);
+    let status = command
+        .status()
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(output);
+        })
+        .context("启动 ffmpeg 失败")?;
     if !status.success() {
-        let _ = std::fs::remove_file(&plan.output);
+        let _ = std::fs::remove_file(output);
         bail!("ffmpeg 编码失败（退出码 {status}）");
     }
     Ok(())

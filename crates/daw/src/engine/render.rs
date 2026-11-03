@@ -11,12 +11,56 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::bail;
 
-use ngy_audio_engine::export::WavSink;
+use ngy_audio_engine::export::{ExportFormat, WavSink, transcode};
 
 use super::BLOCK_FRAMES;
 use super::mixer::Mixer;
 use crate::project::Project;
 use crate::time::Frames;
+
+/// 把整份工程渲染成 `format`。WAV 直接写盘；其余格式先渲染成临时 WAV 再交给 ffmpeg。
+///
+/// `progress` 到 1.0 就表示混音写完了；编码那一段没有进度可报，也不能取消——
+/// ffmpeg 子进程要跑完，硬杀只会留下一个打不开的文件。
+pub fn render(
+    project: &Project,
+    output: impl Into<PathBuf>,
+    format: ExportFormat,
+    cancel: &AtomicBool,
+    progress: impl Fn(f32),
+) -> anyhow::Result<()> {
+    let output = output.into();
+    if format == ExportFormat::Wav {
+        return render_wav(project, output, cancel, progress);
+    }
+    // 编码器缺失要早点说，别白渲染一遍再失败。
+    if !format.available() {
+        let encoder = format.encoder().unwrap_or("编码器");
+        bail!(
+            "导出 {} 需要 ffmpeg 带 {encoder} 编码器；没装 ffmpeg 时只能用 WAV",
+            format.label()
+        );
+    }
+
+    // 中间文件放临时目录：渲染失败、被取消、编码失败都要删掉。
+    let temp = std::env::temp_dir().join(format!(
+        "ngy-daw-render-{}-{}.wav",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0)
+    ));
+    let written = render_wav(project, temp.as_path(), cancel, progress);
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+
+    let encoded = transcode(&temp, format, &output);
+    let _ = std::fs::remove_file(&temp);
+    encoded
+}
 
 /// 把整份工程渲染到 `output`。`progress` 收到 0..1 的比例。
 ///
