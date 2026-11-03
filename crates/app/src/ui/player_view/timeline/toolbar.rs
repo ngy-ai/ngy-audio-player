@@ -152,6 +152,17 @@ impl PlayerView {
                                 ),
                         )
                     })
+                    // 导出过才出现：没有成品时这个按钮没有意义。
+                    .when(self.last_export.is_some(), |row| {
+                        row.child(
+                            Button::new("daw-export-audition")
+                                .ghost()
+                                .label("试听导出")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.audition_last_export(window, cx)
+                                })),
+                        )
+                    })
                     .into_any_element(),
             })
             .child(

@@ -1,7 +1,7 @@
 //! 工程导出入口：空工程不弹保存框，标尺上拖动能框出区间。
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,6 +20,13 @@ use super::super::menu::MenuAction;
 use super::super::timeline::ViewMode;
 use super::super::view::PlayerView;
 use super::harness::Harness;
+
+fn sample(name: &str) -> Option<PathBuf> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata")
+        .join(name);
+    path.is_file().then_some(path)
+}
 
 fn open_view(cx: &mut TestAppContext) -> (gpui_kit::WindowHandle<Harness>, Entity<PlayerView>) {
     let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
@@ -94,6 +101,60 @@ fn export_depth_toggles_between_16_and_24_bit(cx: &mut TestAppContext) {
         });
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn auditioning_an_export_adds_it_back_to_the_list(cx: &mut TestAppContext) {
+    let Some(sample) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    cx.update(gpui_kit::init);
+    let (handle, view) = open_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.add_track_from_meta(&TrackMeta::placeholder(&sample), window, cx);
+            view.set_view_mode(ViewMode::Timeline, window, cx);
+            // 假装刚导出过这个文件。
+            view.last_export = Some(sample.clone());
+            view.audition_last_export(window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.update(|app| {
+        let view = view.read(app);
+        assert_eq!(view.mode, ViewMode::Player, "试听要切回播放列表");
+        let paths: Vec<_> = view
+            .active_tracks()
+            .iter()
+            .map(|t| t.path.clone())
+            .collect();
+        assert!(
+            paths.iter().any(|path| path == &sample),
+            "导出的文件应当被加进列表：{paths:?}"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn auditioning_without_an_export_explains_itself(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (handle, view) = open_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| view.audition_last_export(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.update(|app| {
+        let view = view.read(app);
+        let (text, _) = view.notice.clone().expect("应当给一条提示");
+        assert!(text.contains("还没有导出过"), "提示内容：{text}");
+    });
 }
 
 #[gpui_kit::test]

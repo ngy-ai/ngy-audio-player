@@ -225,6 +225,26 @@ impl PlayerView {
         .detach();
     }
 
+    /// 把上次导出的成品加进播放列表并直接播放，回头听一遍。
+    pub(super) fn audition_last_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.last_export.clone() else {
+            self.export_notice("还没有导出过文件".into());
+            cx.notify();
+            return;
+        };
+        if !path.is_file() {
+            self.last_export = None;
+            self.export_notice(format!("文件已经不在了：{}", path.display()));
+            cx.notify();
+            return;
+        }
+        // 切回播放列表：时间线里看不到列表，也不好比较成品和工程的差别。
+        if self.mode == ViewMode::Timeline {
+            self.set_view_mode(ViewMode::Player, window, cx);
+        }
+        self.add_paths(vec![path], true, window, cx);
+    }
+
     /// 在文件管理器里定位上次导出的成品。文件被挪走就顺手忘掉它。
     pub(super) fn reveal_last_export(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.last_export.clone() else {
