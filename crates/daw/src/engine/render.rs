@@ -18,6 +18,9 @@ use super::mixer::Mixer;
 use crate::project::Project;
 use crate::time::Frames;
 
+/// 一帧 16 bit 立体声占多少字节。
+const FRAME_BYTES: u64 = 4;
+
 /// 把整份工程（或 `range` 指定的那一段）渲染成 `format`。
 ///
 /// WAV 直接写盘；其余格式先渲染成临时 WAV 再交给 ffmpeg。`progress` 到 1.0
@@ -85,6 +88,15 @@ pub fn render_wav(
     };
     if total == 0 {
         bail!("没有可导出的内容：工程是空的，或者选区长度为零");
+    }
+    // RIFF 的长度字段只有 32 位。等到写满 4 GB 再报错，用户已经白等半天了，
+    // 而且压缩格式也要先落一份中间 WAV，同样卡在这个上限。
+    if total.saturating_mul(FRAME_BYTES) > u32::MAX as u64 {
+        let minutes = total as f64 / project.sample_rate.max(1) as f64 / 60.0;
+        bail!(
+            "要导出的内容有 {minutes:.1} 分钟，中间 WAV 会超过 4 GB 上限；\
+             缩小选区，或者分成几段导出"
+        );
     }
 
     let mut sink = WavSink::create(output, project.sample_rate)?;
@@ -255,6 +267,22 @@ mod tests {
         let samples = decode_all(&output);
         assert_eq!(samples.len() / 2, RATE as usize, "超出工程长度的部分要截掉");
         let _ = std::fs::remove_file(&output);
+    }
+
+    #[test]
+    fn over_four_gigabytes_is_rejected_before_rendering() {
+        let mut project = Project::new("超长", RATE);
+        let track = project.add_track("A");
+        // 7 小时 @ 48 kHz 立体声 16 bit 约 4.8 GB，超过 RIFF 能表示的 4 GB。
+        let frames = RATE as u64 * 3600 * 7;
+        project.add_clip(track, Clip::new("missing.wav".into(), 0, frames));
+
+        let output = temp_output("huge");
+        let error =
+            render_wav(&project, None, &output, &AtomicBool::new(false), |_| {}).unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("4 GB"), "错误信息要说明上限：{text}");
+        assert!(!output.exists(), "预检失败不该建文件");
     }
 
     #[test]
