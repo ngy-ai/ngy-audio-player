@@ -6,6 +6,7 @@
 //! * [`resample`] — 设备采样率与素材不一致时做 FFT 重采样；
 //! * [`output`] — cpal 输出与无锁环形缓冲；
 //! * [`state`] — 音频线程与 UI 之间唯一的共享面；
+//! * [`spectral`] — 频谱图、笔刷蒙版与频域重建（离线，不进音频回调）；
 //! * [`engine`] — 把上面几块拼成 `Player`。
 //!
 //! 这个 crate **不依赖 GPUI**：它可以在没有任何界面的情况下被测试和复用
@@ -23,6 +24,7 @@ pub mod loudness;
 pub mod meta;
 pub mod output;
 pub mod resample;
+pub mod spectral;
 pub mod state;
 pub mod stretch;
 pub mod waveform;

@@ -18,6 +18,7 @@ use crate::convert::write_header;
 use crate::decode;
 use crate::decode::ffmpeg;
 use crate::meta::TimeWindow;
+use crate::spectral::EditSet;
 
 const CHANNELS: u16 = 2;
 const BITS: u16 = 16;
@@ -104,6 +105,8 @@ pub struct ExportPlan {
     pub target_peak_db: f32,
     pub format: ExportFormat,
     pub output: PathBuf,
+    /// 频谱修复的结果。按帧号贴在解码出来的 PCM 上，再走增益 / 淡入淡出。
+    pub edits: EditSet,
 }
 
 /// 导出到 `plan.output`。非 WAV 先写成临时 WAV，再交给 ffmpeg 编码。
@@ -197,6 +200,10 @@ pub fn export_wav(
 
     let fade_in_frames = (plan.fade_in.max(0.0) * rate as f32) as u64;
     let fade_out_frames = (plan.fade_out.max(0.0) * rate as f32) as u64;
+    // 编辑的帧号以曲目时间窗起点为准；这段解码从 `plan.window` 开始，先换算偏移。
+    let edit_shift = plan
+        .edits
+        .shift(plan.window.map(|window| window.start).unwrap_or_default());
 
     let file = File::create(&plan.output)
         .with_context(|| format!("创建文件失败：{}", plan.output.display()))?;
@@ -212,9 +219,12 @@ pub fn export_wav(
             let _ = std::fs::remove_file(&plan.output);
             bail!("已取消");
         }
-        let Some(chunk) = decoder.next_chunk()? else {
+        let Some(mut chunk) = decoder.next_chunk()? else {
             break;
         };
+        if !plan.edits.is_empty() {
+            plan.edits.apply(edit_shift + frames as i64, &mut chunk);
+        }
 
         let mut bytes = Vec::with_capacity(chunk.len() * 2);
         for frame in chunk.chunks_exact(2) {
@@ -279,13 +289,22 @@ fn count_frames(plan: &ExportPlan, cancel: &AtomicBool) -> anyhow::Result<u64> {
 }
 
 /// 解码一遍找峰值（原始素材，不含增益）。
+///
+/// 要先贴回频谱编辑：修复把一段杂音换掉之后，真正的峰值在别处，拿原曲的峰值
+/// 去归一化会把结果整体压低。
 fn peak_amplitude(plan: &ExportPlan, cancel: &AtomicBool) -> anyhow::Result<f32> {
     let mut decoder = decode::open_range(&plan.source, 48_000, plan.window)?;
+    let shift = plan
+        .edits
+        .shift(plan.window.map(|window| window.start).unwrap_or_default());
     let mut peak = 0.0f32;
-    while let Some(chunk) = decoder.next_chunk()? {
+    let mut frames = 0i64;
+    while let Some(mut chunk) = decoder.next_chunk()? {
         if cancel.load(Ordering::Relaxed) {
             bail!("已取消");
         }
+        plan.edits.apply(shift + frames, &mut chunk);
+        frames += (chunk.len() / 2) as i64;
         for sample in chunk {
             peak = peak.max(sample.abs());
         }
@@ -347,6 +366,7 @@ mod tests {
             target_peak_db: -3.0,
             format: ExportFormat::Wav,
             output: output.clone(),
+            edits: EditSet::default(),
         };
         export_wav(&plan, &AtomicBool::new(false), |_| {}).unwrap();
 
@@ -384,6 +404,7 @@ mod tests {
             target_peak_db: -1.0,
             format: ExportFormat::Wav,
             output: output.clone(),
+            edits: EditSet::default(),
         };
         let cancel = AtomicBool::new(true);
         assert!(export_wav(&plan, &cancel, |_| {}).is_err());
@@ -413,6 +434,7 @@ mod tests {
             target_peak_db: -1.0,
             format: ExportFormat::Flac,
             output: output.clone(),
+            edits: EditSet::default(),
         };
         export(&plan, &AtomicBool::new(false), |_| {}).unwrap();
 

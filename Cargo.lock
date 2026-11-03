@@ -4499,6 +4499,7 @@ dependencies = [
  "lofty",
  "ringbuf",
  "rubato",
+ "rustfft",
  "symphonia",
 ]
 
