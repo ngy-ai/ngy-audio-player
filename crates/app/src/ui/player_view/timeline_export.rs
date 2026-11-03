@@ -15,6 +15,7 @@ use std::time::Instant;
 use gpui_kit::*;
 
 use ngy_audio_engine::export::ExportFormat;
+use ngy_daw::engine::RenderOptions;
 use ngy_daw::time::{Frames, frames_to_seconds, seconds_to_frames};
 
 use super::timeline::ViewMode;
@@ -156,6 +157,11 @@ impl PlayerView {
             ));
             return;
         }
+        let options = RenderOptions {
+            format,
+            normalize: self.export_normalize,
+            ..Default::default()
+        };
 
         let project = self.project.clone();
         // 选区在渲染开始时定下来：中途改选区只影响下一次导出。
@@ -179,7 +185,7 @@ impl PlayerView {
                         &project,
                         range,
                         written,
-                        format,
+                        options,
                         &cancel,
                         move |value| {
                             progress.store(value.to_bits(), Ordering::Relaxed);
@@ -191,7 +197,16 @@ impl PlayerView {
             let _ = this.update_in(cx, |this, _, cx| {
                 this.render_job = None;
                 let text = match result {
-                    Ok(()) => format!("已导出 {}：{}", format.label(), path.display()),
+                    Ok(()) => format!(
+                        "已导出 {}{}：{}",
+                        format.label(),
+                        if options.normalize {
+                            "（归一化）"
+                        } else {
+                            ""
+                        },
+                        path.display()
+                    ),
                     Err(_) if cancelled.load(Ordering::Relaxed) => "已取消导出".to_string(),
                     Err(error) => format!("导出失败：{error:#}"),
                 };

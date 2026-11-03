@@ -23,41 +23,78 @@ use crate::time::Frames;
 /// 一帧 16 bit 立体声占多少字节。
 const FRAME_BYTES: u64 = 4;
 
-/// 把整份工程（或 `range` 指定的那一段）渲染成 `format`。
+/// 导出选项。
+#[derive(Clone, Copy, Debug)]
+pub struct RenderOptions {
+    pub format: ExportFormat,
+    /// 把峰值归一化到 `target_peak_db`。要多混一遍找峰值，渲染时间翻倍。
+    pub normalize: bool,
+    pub target_peak_db: f32,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            format: ExportFormat::Wav,
+            normalize: false,
+            // 留一截余量：归一化到 0 dBFS 的话，量化到 16 bit 时容易削顶。
+            target_peak_db: -1.0,
+        }
+    }
+}
+
+/// 把整份工程（或 `range` 指定的那一段）按 `options` 渲染出来。
 ///
 /// WAV 直接写盘；其余格式的 PCM 流式灌给 ffmpeg，不留中间文件，所以也不受
-/// WAV 的 4 GB 限制。`progress` 到 1.0 表示混音写完了，之后只剩 ffmpeg 收尾。
+/// WAV 的 4 GB 限制。`progress` 到 1.0 表示全部混完并写完，压缩格式之后只剩
+/// ffmpeg 收尾。
 pub fn render(
     project: &Project,
     range: Option<(Frames, Frames)>,
     output: impl Into<PathBuf>,
-    format: ExportFormat,
+    options: RenderOptions,
     cancel: &AtomicBool,
     progress: impl Fn(f32),
 ) -> anyhow::Result<()> {
     let output = output.into();
-    if format == ExportFormat::Wav {
-        return render_wav(project, range, output, cancel, progress);
-    }
-    // 编码器缺失要早点说，别白渲染一遍再失败。
-    if !format.available() {
-        let encoder = format.encoder().unwrap_or("编码器");
-        bail!(
-            "导出 {} 需要 ffmpeg 带 {encoder} 编码器；没装 ffmpeg 时只能用 WAV",
-            format.label()
-        );
-    }
     let (start, total) = resolve_range(project, range);
     if total == 0 {
         bail!("没有可导出的内容：工程是空的，或者选区长度为零");
     }
+    // 编码器缺失要早点说，别白渲染一遍再失败。
+    if options.format != ExportFormat::Wav {
+        ensure_encoder(options.format)?;
+    }
 
-    let mut encoder = Encoder::create(format, project.sample_rate, output)?;
+    // 归一化要先把峰值扫出来：第一遍只混不写，第二遍按增益重混，
+    // 进度因此对半分，用户看到的还是同一条进度条。
+    let gain = if options.normalize {
+        let peak = measure_peak(project, start, total, cancel, |value: f32| {
+            progress(value * 0.5)
+        })?;
+        target_gain(peak, options.target_peak_db)
+    } else {
+        1.0
+    };
+    let progress = move |value: f32| {
+        if options.normalize {
+            progress(0.5 + value * 0.5)
+        } else {
+            progress(value)
+        }
+    };
+
+    if options.format == ExportFormat::Wav {
+        return write_wav(project, start, total, gain, output, cancel, progress);
+    }
+
+    let mut encoder = Encoder::create(options.format, project.sample_rate, output)?;
     let result = render_into(
         &mut |block| encoder.write(block),
         project,
         start,
         total,
+        gain,
         cancel,
         progress,
     );
@@ -70,7 +107,8 @@ pub fn render(
     }
 }
 
-/// 把工程（或 `range` 那一段）渲染成 16 bit 立体声 WAV。`progress` 收到 0..1 的比例。
+/// 把工程（或 `range` 那一段）渲染成 16 bit 立体声 WAV，不做归一化。
+/// `progress` 收到 0..1 的比例。
 ///
 /// `range` 以工程帧给出，超出工程长度的部分会被截掉；`None` 表示整条时间线。
 /// 渲染失败或被取消时删掉半截文件：中途停下的结果对用户没有价值，
@@ -86,8 +124,77 @@ pub fn render_wav(
     if total == 0 {
         bail!("没有可导出的内容：工程是空的，或者选区长度为零");
     }
+    write_wav(project, start, total, 1.0, output.into(), cancel, progress)
+}
+
+/// 把 `range` 夹到工程范围内，返回 `(起点, 长度)`。
+fn resolve_range(project: &Project, range: Option<(Frames, Frames)>) -> (Frames, Frames) {
+    match range {
+        Some((start, end)) => {
+            let end = end.min(project.length());
+            (start.min(end), end.saturating_sub(start))
+        }
+        None => (0, project.length()),
+    }
+}
+
+fn ensure_encoder(format: ExportFormat) -> anyhow::Result<()> {
+    if format.available() {
+        return Ok(());
+    }
+    let encoder = format.encoder().unwrap_or("编码器");
+    bail!(
+        "导出 {} 需要 ffmpeg 带 {encoder} 编码器；没装 ffmpeg 时只能用 WAV",
+        format.label()
+    );
+}
+
+/// 峰值归一化需要的增益。整段是静音时原样输出，别去乘一个无穷大。
+fn target_gain(peak: f32, target_peak_db: f32) -> f32 {
+    if peak <= 0.0 {
+        return 1.0;
+    }
+    let target = 10f32.powf(target_peak_db.clamp(-60.0, 0.0) / 20.0);
+    (target / peak).clamp(0.0, 64.0)
+}
+
+/// 空跑一遍混音，只量峰值。
+fn measure_peak(
+    project: &Project,
+    start: Frames,
+    total: Frames,
+    cancel: &AtomicBool,
+    progress: impl Fn(f32),
+) -> anyhow::Result<f32> {
+    let mut peak = 0.0f32;
+    render_into(
+        &mut |block| {
+            for sample in block {
+                peak = peak.max(sample.abs());
+            }
+            Ok(())
+        },
+        project,
+        start,
+        total,
+        1.0,
+        cancel,
+        progress,
+    )?;
+    Ok(peak)
+}
+
+fn write_wav(
+    project: &Project,
+    start: Frames,
+    total: Frames,
+    gain: f32,
+    output: PathBuf,
+    cancel: &AtomicBool,
+    progress: impl Fn(f32),
+) -> anyhow::Result<()> {
     // RIFF 的长度字段只有 32 位。等到写满 4 GB 再报错，用户已经白等半天了。
-    // 压缩格式不在这里拦：它们走管道，没有中间文件。
+    // 压缩格式不进这里：它们走管道，没有中间文件。
     if total.saturating_mul(FRAME_BYTES) > u32::MAX as u64 {
         let minutes = total as f64 / project.sample_rate.max(1) as f64 / 60.0;
         bail!(
@@ -102,6 +209,7 @@ pub fn render_wav(
         project,
         start,
         total,
+        gain,
         cancel,
         progress,
     );
@@ -114,22 +222,12 @@ pub fn render_wav(
     }
 }
 
-/// 把 `range` 夹到工程范围内，返回 `(起点, 长度)`。
-fn resolve_range(project: &Project, range: Option<(Frames, Frames)>) -> (Frames, Frames) {
-    match range {
-        Some((start, end)) => {
-            let end = end.min(project.length());
-            (start.min(end), end.saturating_sub(start))
-        }
-        None => (0, project.length()),
-    }
-}
-
 fn render_into(
     write: &mut impl FnMut(&[f32]) -> anyhow::Result<()>,
     project: &Project,
     start: Frames,
     total: Frames,
+    gain: f32,
     cancel: &AtomicBool,
     progress: impl Fn(f32),
 ) -> anyhow::Result<()> {
@@ -146,6 +244,11 @@ fn render_into(
         // 最后一块按剩余长度收尾，工程末尾之外不必再补静音。
         let frames = (total - written).min(BLOCK_FRAMES as u64) as usize;
         mixer.mix(&mut block, frames)?;
+        if gain != 1.0 {
+            for sample in &mut block {
+                *sample *= gain;
+            }
+        }
         write(&block)?;
         written += frames as u64;
         progress((written as f32 / total as f32).clamp(0.0, 1.0));
@@ -299,6 +402,38 @@ mod tests {
         let text = format!("{error:#}");
         assert!(text.contains("4 GB"), "错误信息要说明上限：{text}");
         assert!(!output.exists(), "预检失败不该建文件");
+    }
+
+    #[test]
+    fn normalize_lifts_the_peak_to_the_target() {
+        let Some(project) = one_second_project() else {
+            eprintln!("跳过：缺少 testdata/tone.wav");
+            return;
+        };
+        let output = temp_output("normalize");
+        let options = RenderOptions {
+            normalize: true,
+            target_peak_db: -3.0,
+            ..Default::default()
+        };
+        render(
+            &project,
+            None,
+            &output,
+            options,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+
+        let samples = decode_all(&output);
+        let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+        let peak_db = 20.0 * peak.max(1e-6).log10();
+        assert!(
+            (peak_db - -3.0).abs() < 0.2,
+            "归一化后峰值应约 -3 dBFS，实际 {peak_db}"
+        );
+        let _ = std::fs::remove_file(&output);
     }
 
     #[test]

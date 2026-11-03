@@ -12,6 +12,7 @@ use gpui_kit::*;
 
 use ngy_audio_engine::engine::same_track;
 use ngy_audio_engine::meta::TrackMeta;
+use ngy_audio_engine::spectral::EditSet;
 use ngy_audio_engine::{PlaybackState, Player, Snapshot};
 use ngy_daw::engine::DawEngine;
 use ngy_daw::project::Project;
@@ -103,6 +104,8 @@ pub struct PlayerView {
     pub(super) mode: ViewMode,
     /// 频谱修复面板。切进频谱视图时创建，切走就丢掉（后台分析也随之取消）。
     pub(super) spectral: Option<Entity<SpectralPanel>>,
+    /// 各曲目的频谱修复结果，按最近使用排序。关掉面板再打开时接着上次改。
+    pub(super) spectral_edits: Vec<(String, EditSet)>,
     /// 正在试听频谱修复结果的副本。切回原曲靠它把列表和位置接回去。
     pub(super) preview: Option<PreviewState>,
     /// 时间线的输出与混音。只有进时间线视图时才创建，切回去就放掉。
@@ -123,6 +126,8 @@ pub struct PlayerView {
     pub(super) render_job: Option<RenderJob>,
     /// 标尺上拖出来的导出区间（工程帧）。`None` 表示整条时间线。
     pub(super) export_range: Option<(Frames, Frames)>,
+    /// 导出时是否做峰值归一化。存进设置，下次启动沿用。
+    pub(super) export_normalize: bool,
     /// 框选的按下点（窗口横坐标）。拖拽要越过阈值才开始，只能在下按时记。
     pub(super) range_anchor: Option<f32>,
     /// 撤销 / 重做栈：存整份工程快照。工程只有几 KB，比维护编辑命令表省事得多。
@@ -297,6 +302,7 @@ impl PlayerView {
             focus,
             mode: ViewMode::Player,
             spectral: None,
+            spectral_edits: Vec::new(),
             preview: None,
             daw: None,
             project: Project::new("未命名工程", Project::default_rate()),
@@ -307,6 +313,8 @@ impl PlayerView {
             daw_notice: None,
             render_job: None,
             export_range: None,
+            export_normalize: read_setting("daw.export.normalize")
+                .is_some_and(|value| value == "1"),
             range_anchor: None,
             undo: Vec::new(),
             redo: Vec::new(),

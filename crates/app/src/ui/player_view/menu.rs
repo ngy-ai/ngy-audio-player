@@ -31,6 +31,8 @@ pub(super) enum MenuAction {
     SaveProject,
     /// 时间线：把整份工程离线混成一个 WAV。
     RenderProject,
+    /// 导出前把峰值归一化到 -1 dBFS。
+    ToggleExportNormalize,
     /// 在「播放列表」和「多轨时间线」之间切换。
     ToggleTimeline,
     /// 时间线：在播放头处把片段切成两段。
@@ -205,6 +207,14 @@ impl PlayerView {
             MenuAction::OpenProject => self.open_project_dialog(window, cx),
             MenuAction::SaveProject => self.save_project_dialog(window, cx),
             MenuAction::RenderProject => self.render_project_dialog(window, cx),
+            MenuAction::ToggleExportNormalize => {
+                self.export_normalize = !self.export_normalize;
+                write_setting(
+                    "daw.export.normalize",
+                    if self.export_normalize { "1" } else { "0" },
+                );
+                cx.notify();
+            }
             MenuAction::ToggleTimeline => {
                 let next = if self.mode == ViewMode::Timeline {
                     ViewMode::Player
@@ -329,6 +339,8 @@ impl PlayerView {
         let auto_maintain = self.auto_maintain;
 
         let file_view = view.clone();
+        // 菜单项只能拿 `Copy` 的值，勾选状态在建菜单时就得读出来。
+        let export_normalize = self.export_normalize;
         let file_menu = top("menu-file-button", "文件").dropdown_menu(move |menu, _, _| {
             menu.item(menu_item(
                 &file_view,
@@ -357,6 +369,13 @@ impl PlayerView {
                 "导出工程…",
                 None,
                 false,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::ToggleExportNormalize,
+                "导出时峰值归一化（-1 dBFS）",
+                None,
+                export_normalize,
             ))
             .separator()
             .item(menu_item(

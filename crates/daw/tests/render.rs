@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use ngy_audio_engine::decode;
 use ngy_audio_engine::export::ExportFormat;
-use ngy_daw::engine::{render, render_wav};
+use ngy_daw::engine::{RenderOptions, render, render_wav};
 use ngy_daw::project::{Clip, Project};
 
 const RATE: u32 = 48_000;
@@ -100,7 +100,10 @@ fn compressed_formats_go_through_ffmpeg() {
         &project,
         None,
         &output,
-        ExportFormat::Flac,
+        RenderOptions {
+            format: ExportFormat::Flac,
+            ..Default::default()
+        },
         &AtomicBool::new(false),
         |_| {},
     )
