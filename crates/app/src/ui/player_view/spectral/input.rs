@@ -9,7 +9,7 @@ use gpui_kit::*;
 use ngy_audio_engine::spectral::{Grid, PaintMode};
 
 // `gpui_kit::*` 里也有个 `View` trait，这里显式取本模块的结构体。
-use super::{MIN_SPAN, MaskStep, RectDrag, SpectralPanel, Stroke, Tool, View};
+use super::{MIN_SPAN, RectDrag, SpectralPanel, Step, Stroke, Tool, View};
 
 impl SpectralPanel {
     /// 窗口坐标 → 画布局部坐标。落在画布外就当没点。
@@ -63,7 +63,7 @@ impl SpectralPanel {
             for bin in &bins {
                 self.mask.stamp(frame, *bin, brush, self.paint);
             }
-            self.history.push(MaskStep::Harmonics {
+            self.push_step(Step::Harmonics {
                 frames: vec![frame],
                 bins,
                 brush,
@@ -81,7 +81,7 @@ impl SpectralPanel {
         let brush = self.brush_at(y, cx);
 
         self.mask.stamp(frame, bin, brush, self.paint);
-        self.history.push(MaskStep::Stroke(Stroke {
+        self.push_step(Step::Stroke(Stroke {
             points: vec![(frame, bin)],
             brush,
             mode: self.paint,
@@ -145,7 +145,7 @@ impl SpectralPanel {
             return;
         }
 
-        let Some(MaskStep::Stroke(stroke)) = self.history.last_mut() else {
+        let Some(Step::Stroke(stroke)) = self.history.last_mut() else {
             return;
         };
         self.mask.stroke(last, point, stroke.brush, stroke.mode);
@@ -190,7 +190,7 @@ impl SpectralPanel {
         // 半径对矩形没用（只有羽化和力度起作用），按起点取一份设置就行。
         let brush = self.brush_at(drag.from.1, cx);
         self.mask.rect(from, to, brush, self.paint);
-        self.history.push(MaskStep::Rect {
+        self.push_step(Step::Rect {
             from,
             to,
             brush,
@@ -267,7 +267,7 @@ impl SpectralPanel {
         };
         let view = self.view();
         let frame = view.frame_at_x(x, &grid);
-        let Some(MaskStep::Harmonics {
+        let Some(Step::Harmonics {
             frames,
             bins,
             brush,
@@ -285,7 +285,7 @@ impl SpectralPanel {
         for bin in &bins {
             self.mask.stamp(frame, *bin, brush, mode);
         }
-        if let Some(MaskStep::Harmonics { frames, .. }) = self.history.last_mut() {
+        if let Some(Step::Harmonics { frames, .. }) = self.history.last_mut() {
             frames.push(frame);
         }
         self.mask_version += 1;

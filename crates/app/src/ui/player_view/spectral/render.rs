@@ -303,6 +303,8 @@ impl SpectralPanel {
         let working = self.working;
         let has_edits = !self.edits.is_empty();
         let has_mask = !self.mask.is_empty();
+        let has_history = !self.history.is_empty();
+        let has_redo = !self.redo.is_empty();
         let rate = self.edits.rate() as f64;
 
         v_flex()
@@ -348,15 +350,6 @@ impl SpectralPanel {
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.set_paint(PaintMode::Erase, cx)),
                             ),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("spectral-undo")
-                            .ghost()
-                            .small()
-                            .label("撤销")
-                            .disabled(!has_mask)
-                            .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
                     ),
             )
             .child(slider_row("大小", &self.brush.size, "px", cx, muted))
@@ -402,9 +395,11 @@ impl SpectralPanel {
                                     .small()
                                     .label("✕")
                                     .disabled(working)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.drop_edit(order, window, cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.drop_edit(order, cx)
+                                        }),
+                                    ),
                             )
                     }))
                     .when(self.edits.len() > EDIT_ROWS, |this| {
@@ -433,14 +428,20 @@ impl SpectralPanel {
                             .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
                     )
                     .child(
-                        Button::new("spectral-revert")
+                        Button::new("spectral-undo")
                             .ghost()
                             .small()
-                            .label("撤销修复")
-                            .disabled(working || !has_edits)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.revert_last(window, cx)),
-                            ),
+                            .label("撤销")
+                            .disabled(working || !has_history)
+                            .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
+                    )
+                    .child(
+                        Button::new("spectral-redo")
+                            .ghost()
+                            .small()
+                            .label("重做")
+                            .disabled(working || !has_redo)
+                            .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
                     ),
             )
             .child(

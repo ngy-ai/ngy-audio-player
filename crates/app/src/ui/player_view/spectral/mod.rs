@@ -31,7 +31,7 @@ use gpui_kit::*;
 
 use ngy_audio_engine::meta::TrackMeta;
 use ngy_audio_engine::spectral::{
-    Brush, EditSet, Grid, Mask, PaintMode, RepairMode, SpectralConfig, Spectrogram,
+    Brush, EditSet, Grid, Mask, PaintMode, RepairMode, SpectralConfig, SpectralEdit, Spectrogram,
 };
 
 use super::view::PlayerView;
@@ -42,6 +42,15 @@ const DEFAULT_SPAN: f64 = 12.0;
 const MIN_SPAN: f64 = 0.02;
 /// 画笔最少要覆盖多少帧：画得再细也得有东西可改。
 const MIN_RADIUS_FRAMES: f32 = 0.5;
+
+/// 会话里最多替几首曲目记住修复结果。
+///
+/// 一段修复是几秒到几十秒的立体声 f32，几 MB 起步；缓存整个曲库会吃光内存，
+/// 但只留当前这一首又会在「关面板听一下再回来」时丢掉全部工作。
+const SPECTRAL_CACHE: usize = 4;
+
+/// 撤销栈里最多留几步「应用修复」。再多就该考虑只留最近的了。
+const MAX_APPLIED_STEPS: usize = 20;
 
 /// 一次涂抹：从按下到松开之间经过的点。
 pub(super) struct Stroke {
@@ -86,9 +95,12 @@ pub(super) struct RectDrag {
     pub to: (f32, f32),
 }
 
-/// 可以撤销的一步。笔刷是「重放」出来的：存点比存整张蒙版省得多，
-/// 而重放几十笔的时间远小于一次重绘。
-pub(super) enum MaskStep {
+/// 可以撤销的一步。
+///
+/// 涂鸦类是「重放」出来的：存点比存整张蒙版省得多，重放几十笔的时间远小于一次
+/// 重绘。`Applied` 存的是重建结果本身，所以重做时不用再跑一遍 FFT —— 撤销时把
+/// 样本留在重做栈里，就是这个用意的。
+pub(super) enum Step {
     Stroke(Stroke),
     Rect {
         from: (f32, f32),
@@ -103,6 +115,8 @@ pub(super) enum MaskStep {
         brush: Brush,
         mode: PaintMode,
     },
+    /// 一次「应用修复」。重放时把蒙版收掉 —— 修完还留着涂鸦会让人以为没处理。
+    Applied(SpectralEdit),
     Clear,
 }
 
@@ -127,7 +141,9 @@ pub(super) struct SpectralPanel {
     pub(super) cancel: Arc<AtomicBool>,
 
     pub(super) mask: Mask,
-    pub(super) history: Vec<MaskStep>,
+    /// 撤销栈。涂鸦和「应用修复」共用一个栈，撤销按发生的先后走。
+    pub(super) history: Vec<Step>,
+    pub(super) redo: Vec<Step>,
     pub(super) brush: BrushSettings,
     pub(super) paint: PaintMode,
     pub(super) tool: Tool,
@@ -220,6 +236,7 @@ impl SpectralPanel {
             cancel: Arc::new(AtomicBool::new(false)),
             mask: Mask::new(0, 1),
             history: Vec::new(),
+            redo: Vec::new(),
             brush: BrushSettings {
                 size,
                 feather,
@@ -321,6 +338,7 @@ impl SpectralPanel {
         self.view_start = 0.0;
         self.mask = Mask::for_grid(&spectrogram.grid);
         self.history.clear();
+        self.redo.clear();
         self.mask_version += 1;
         self.base = None;
         self.base_key = None;
@@ -342,7 +360,7 @@ impl SpectralPanel {
         }
         for step in &self.history {
             match step {
-                MaskStep::Stroke(stroke) => {
+                Step::Stroke(stroke) => {
                     for pair in stroke.points.windows(2) {
                         self.mask
                             .stroke(pair[0], pair[1], stroke.brush, stroke.mode);
@@ -351,13 +369,13 @@ impl SpectralPanel {
                         self.mask.stamp(point.0, point.1, stroke.brush, stroke.mode);
                     }
                 }
-                MaskStep::Rect {
+                Step::Rect {
                     from,
                     to,
                     brush,
                     mode,
                 } => self.mask.rect(*from, *to, *brush, *mode),
-                MaskStep::Harmonics {
+                Step::Harmonics {
                     frames,
                     bins,
                     brush,
@@ -369,10 +387,29 @@ impl SpectralPanel {
                         }
                     }
                 }
-                MaskStep::Clear => self.mask.clear(),
+                Step::Applied(_) => self.mask.clear(),
+                Step::Clear => self.mask.clear(),
             }
         }
         self.mask_version += 1;
+    }
+
+    /// 记一步新操作。重做栈在这一点上作废 —— 分叉之后旧的「下一步」已经不成立。
+    pub(super) fn push_step(&mut self, step: Step) {
+        self.history.push(step);
+        self.redo.clear();
+        // 每一步「应用修复」都带着几 MB 的重建样本：栈再深也不能无限留着，
+        // 扔掉最早的几步（涂鸦步很小，不占什么）。
+        let applied: Vec<usize> = self
+            .history
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| matches!(step, Step::Applied(_)))
+            .map(|(index, _)| index)
+            .collect();
+        if applied.len() > MAX_APPLIED_STEPS {
+            self.history.remove(applied[0]);
+        }
     }
 
     /// 切换工具时收掉半截的框，免得切回来还挂着一个幽灵矩形。
@@ -460,11 +497,19 @@ impl PlayerView {
 
         // 试听副本换不回列表就丢掉，别带着它进编辑器。
         self.stop_preview(cx);
+        // 已经开着的面板（可能是另一首）先把成果收起来，再换新的。
+        self.remember_spectral_edits(cx);
         // 从时间线切过来时要顺手关掉混音器的输出，这条路径统一交给 set_view_mode。
         self.set_view_mode(super::timeline::ViewMode::Spectral, window, cx);
 
+        let key = super::queue::track_key(&track);
+        let restored = self.recall_spectral_edits(&key);
         let view = cx.entity().downgrade();
         let panel = cx.new(|cx| SpectralPanel::new(view, track, cx));
+        if let Some(edits) = restored {
+            // 同一首重新打开：上次修到哪就从哪接着来，不用重做。
+            panel.update(cx, |panel, _| panel.edits = edits);
+        }
         self.spectral = Some(panel.clone());
 
         // 分析整条曲目要解码 + 做几万次 FFT，只能放后台。
@@ -475,9 +520,51 @@ impl PlayerView {
     /// 关掉频谱视图，回到播放列表。
     pub(super) fn close_spectral(&mut self, cx: &mut Context<Self>) {
         self.stop_preview(cx);
+        self.remember_spectral_edits(cx);
         self.spectral = None;
         self.mode = super::timeline::ViewMode::Player;
         cx.notify();
+    }
+
+    /// 把面板里的编辑层存进曲目缓存。切视图、关面板、换一首之前都要先叫一次。
+    pub(super) fn remember_spectral_edits(&mut self, cx: &Context<Self>) {
+        let Some(panel) = self.spectral.clone() else {
+            return;
+        };
+        let (key, edits) = {
+            let panel = panel.read(cx);
+            (super::queue::track_key(&panel.track), panel.edits.clone())
+        };
+        // 同一首先去掉旧的再追加，就变成了「最近用的在末尾」。
+        self.spectral_edits.retain(|(old, _)| old != &key);
+        if !edits.is_empty() {
+            self.spectral_edits.push((key, edits));
+        }
+        // 一段修复可能几 MB，只留最近几首。
+        while self.spectral_edits.len() > SPECTRAL_CACHE {
+            self.spectral_edits.remove(0);
+        }
+    }
+
+    fn recall_spectral_edits(&self, key: &str) -> Option<EditSet> {
+        self.spectral_edits
+            .iter()
+            .find(|(old, _)| old == key)
+            .map(|(_, edits)| edits.clone())
+    }
+
+    /// 频谱视图的撤销 / 重做转发给面板（快捷键走这里）。
+    pub(super) fn spectral_undo(&mut self, redo: bool, cx: &mut Context<Self>) {
+        let Some(panel) = self.spectral.clone() else {
+            return;
+        };
+        panel.update(cx, |panel, cx| {
+            if redo {
+                panel.redo(cx);
+            } else {
+                panel.undo(cx);
+            }
+        });
     }
 
     /// 频谱视图的定时轮询：分析进度变了才重绘。

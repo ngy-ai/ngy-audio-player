@@ -223,6 +223,53 @@ fn harmonic_tool_paints_a_whole_comb(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn undo_and_redo_walk_the_same_stack(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let panel = open_panel(cx);
+    let (origin_x, origin_y, width, height) = cx.update(|app| panel.read(app).bounds.get());
+    let at = point(px(origin_x + width * 0.5), px(origin_y + height * 0.35));
+
+    cx.update(|app| panel.update(app, |panel, cx| panel.press(at, cx)));
+    assert!(!cx.update(|app| panel.read(app).mask.is_empty()));
+
+    // 撤销一笔：蒙版回到空，重做栈里有了东西。
+    cx.update(|app| panel.update(app, |panel, cx| panel.undo(cx)));
+    assert!(
+        cx.update(|app| panel.read(app).mask.is_empty()),
+        "撤销没回退"
+    );
+    assert!(
+        cx.update(|app| !panel.read(app).redo.is_empty()),
+        "重做栈是空的"
+    );
+
+    // 重做：蒙版回来。
+    cx.update(|app| panel.update(app, |panel, cx| panel.redo(cx)));
+    assert!(
+        cx.update(|app| !panel.read(app).mask.is_empty()),
+        "重做没恢复"
+    );
+    assert!(cx.update(|app| panel.read(app).redo.is_empty()));
+
+    // 撤销之后再涂一笔：旧的「下一步」作废，不能重做出一个分叉的状态。
+    cx.update(|app| panel.update(app, |panel, cx| panel.undo(cx)));
+    cx.update(|app| panel.update(app, |panel, cx| panel.press(at, cx)));
+    assert!(
+        cx.update(|app| panel.read(app).redo.is_empty()),
+        "新操作之后重做栈应该清空"
+    );
+
+    // 清空涂鸦也是一步，能撤回来。
+    cx.update(|app| panel.update(app, |panel, cx| panel.clear_mask(cx)));
+    assert!(cx.update(|app| panel.read(app).mask.is_empty()));
+    cx.update(|app| panel.update(app, |panel, cx| panel.undo(cx)));
+    assert!(
+        cx.update(|app| !panel.read(app).mask.is_empty()),
+        "清空这一步撤不回来"
+    );
+}
+
+#[gpui_kit::test]
 fn rect_tool_paints_one_box_and_undoes_in_one_step(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let panel = open_panel(cx);

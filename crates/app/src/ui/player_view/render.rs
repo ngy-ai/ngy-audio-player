@@ -51,6 +51,19 @@ impl Render for PlayerView {
                     {
                         this.redo(window, cx);
                     }
+                    // 频谱视图的撤销栈在面板里：涂鸦和应用修复共用一个栈。
+                    "z" if this.mode == ViewMode::Spectral
+                        && (event.keystroke.modifiers.control
+                            || event.keystroke.modifiers.platform) =>
+                    {
+                        this.spectral_undo(event.keystroke.modifiers.shift, cx);
+                    }
+                    "y" if this.mode == ViewMode::Spectral
+                        && (event.keystroke.modifiers.control
+                            || event.keystroke.modifiers.platform) =>
+                    {
+                        this.spectral_undo(true, cx);
+                    }
                     // 两套视图各有自己的传输控制，空格键跟着当前视图走。
                     "space" => {
                         if this.mode == ViewMode::Timeline {

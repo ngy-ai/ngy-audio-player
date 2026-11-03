@@ -15,7 +15,7 @@ use ngy_audio_engine::meta::TrackMeta;
 use ngy_audio_engine::spectral::{self, EditSet, Mask, RepairMode, RepairOptions, SpectralConfig};
 
 use super::value_of;
-use super::{MaskStep, SpectralPanel, fresh_notice};
+use super::{SpectralPanel, Step, fresh_notice};
 use crate::ui::player_view::view::PlayerView;
 
 impl SpectralPanel {
@@ -30,6 +30,7 @@ impl SpectralPanel {
         self.spectrogram = None;
         self.mask = Mask::new(0, 1);
         self.history.clear();
+        self.redo.clear();
         self.base = None;
         self.base_key = None;
         self.image = None;
@@ -100,18 +101,55 @@ impl SpectralPanel {
         }
     }
 
+    /// 撤销：涂鸦和「应用修复」在同一个栈里，按发生的先后回退。
     pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
-        if self.history.pop().is_some() {
-            self.rebuild_mask();
-            cx.notify();
+        if self.working {
+            return;
+        }
+        let Some(step) = self.history.pop() else {
+            return;
+        };
+        match &step {
+            // 撤销一次修复要把原始音频取回来，只能走后台。
+            Step::Applied(edit) => {
+                let order = edit.order;
+                self.redo.push(step);
+                self.drop_edit(order, cx);
+            }
+            _ => {
+                self.redo.push(step);
+                self.rebuild_mask();
+                cx.notify();
+            }
         }
     }
 
-    pub(super) fn clear_mask(&mut self, cx: &mut Context<Self>) {
-        if self.mask.is_empty() && self.history.is_empty() {
+    /// 重做。涂鸦类靠重放；修复类直接把栈里存着的样本贴回去，不用再跑一遍 FFT。
+    pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
+        if self.working {
             return;
         }
-        self.history.clear();
+        let Some(step) = self.redo.pop() else {
+            return;
+        };
+        if let Step::Applied(edit) = &step {
+            let edit = edit.clone();
+            let first = self.grid().map(|grid| edit.start / grid.hop.max(1) as u64);
+            if let (Some(first), Some(spectrogram)) = (first, self.spectrogram.as_mut()) {
+                spectrogram.update_region(first as usize, edit.start, &edit.samples);
+            }
+            self.edits.restore(edit);
+        }
+        self.history.push(step);
+        self.rebuild_mask();
+        cx.notify();
+    }
+
+    pub(super) fn clear_mask(&mut self, cx: &mut Context<Self>) {
+        if self.mask.is_empty() {
+            return;
+        }
+        self.push_step(Step::Clear);
         self.mask.clear();
         self.mask_version += 1;
         cx.notify();
@@ -167,9 +205,10 @@ impl SpectralPanel {
                 if let Some(spectrogram) = self.spectrogram.as_mut() {
                     spectrogram.update_region(edit.start as usize / hop, edit.start, &edit.samples);
                 }
-                self.edits.insert(edit);
-                // 修完就把蒙版收掉：留着会让人以为这块还没处理。
-                self.history.push(MaskStep::Clear);
+                // 修完就把蒙版收掉：留着会让人以为这块还没处理。收蒙版这一下记在
+                // `Applied` 里，所以撤销这一步时涂鸦会自己回来。
+                self.edits.insert(edit.clone());
+                self.push_step(Step::Applied(edit));
                 self.rebuild_mask();
                 self.notice = Some(fresh_notice(format!(
                     "已应用 {}，共 {} 处",
@@ -187,21 +226,11 @@ impl SpectralPanel {
         cx.notify();
     }
 
-    /// 撤销最近一次「应用修复」。
-    pub(super) fn revert_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(order) = self.edits.edits().iter().map(|edit| edit.order).max() else {
-            self.notice = Some(fresh_notice("还没有可以撤销的修复"));
-            cx.notify();
-            return;
-        };
-        self.drop_edit(order, window, cx);
-    }
-
     /// 摘掉一处修复：把那段从源文件重新解出来，再把**其余**编辑贴回去，最后重算
     /// 这一段的频谱。
     ///
     /// 不能只把编辑层里的删掉了事——频谱图上还留着修好的样子，看着像没撤销。
-    pub(super) fn drop_edit(&mut self, order: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn drop_edit(&mut self, order: u64, cx: &mut Context<Self>) {
         if self.working {
             return;
         }
@@ -234,9 +263,9 @@ impl SpectralPanel {
             remaining.apply(start as i64, &mut pcm);
             anyhow::Ok((start, pcm))
         });
-        cx.spawn_in(window, async move |panel, cx| {
+        cx.spawn(async move |panel, cx| {
             let result = task.await;
-            let _ = panel.update_in(cx, |panel, _, cx| {
+            let _ = panel.update(cx, |panel, cx| {
                 panel.working = false;
                 match result {
                     Ok((start, pcm)) => {
@@ -245,6 +274,13 @@ impl SpectralPanel {
                         if let Some(spectrogram) = panel.spectrogram.as_mut() {
                             spectrogram.update_region((start / hop) as usize, start, &pcm);
                         }
+                        // 历史里那一步作废：再按撤销不能去找一段已经不在的修复。
+                        // 从列表里直接点 ✕ 时走的也是这里。
+                        panel.history.retain(
+                            |step| !matches!(step, Step::Applied(edit) if edit.order == order),
+                        );
+                        panel.redo.clear();
+                        panel.rebuild_mask();
                         panel.notice = Some(fresh_notice(format!(
                             "已撤销一处修复，还剩 {} 处",
                             panel.edits.len()

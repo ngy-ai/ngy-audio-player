@@ -133,6 +133,8 @@ impl PlayerView {
         }
         if mode != ViewMode::Spectral {
             self.stop_preview(cx);
+            // 关面板不等于放弃修复：按曲目存起来，下次打开接着改。
+            self.remember_spectral_edits(cx);
             self.spectral = None;
         }
         cx.notify();
