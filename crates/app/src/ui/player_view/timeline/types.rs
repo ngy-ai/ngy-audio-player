@@ -56,11 +56,11 @@ impl Render for FadeDrag {
 }
 
 /// 在标尺上拖出导出区间时带的数据。
+///
+/// 起点不存在这里：gpui 要等指针移动过阈值才算「开始拖拽」，那时已经离开按下点
+/// 几十像素了。按下点由标尺的 `on_mouse_down` 记在视图上，这里只是拖拽的类型标记。
 #[derive(Clone)]
-pub(crate) struct RangeDrag {
-    /// 按下点相对画布的横坐标。拖动过程中与当前位置一起换算成帧区间。
-    pub(super) anchor: std::rc::Rc<std::cell::Cell<Option<f32>>>,
-}
+pub(crate) struct RangeDrag;
 
 impl Render for RangeDrag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

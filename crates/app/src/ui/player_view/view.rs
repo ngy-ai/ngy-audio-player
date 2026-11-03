@@ -123,6 +123,8 @@ pub struct PlayerView {
     pub(super) render_job: Option<RenderJob>,
     /// 标尺上拖出来的导出区间（工程帧）。`None` 表示整条时间线。
     pub(super) export_range: Option<(Frames, Frames)>,
+    /// 框选的按下点（窗口横坐标）。拖拽要越过阈值才开始，只能在下按时记。
+    pub(super) range_anchor: Option<f32>,
     /// 撤销 / 重做栈：存整份工程快照。工程只有几 KB，比维护编辑命令表省事得多。
     pub(super) undo: Vec<Project>,
     pub(super) redo: Vec<Project>,
@@ -305,6 +307,7 @@ impl PlayerView {
             daw_notice: None,
             render_job: None,
             export_range: None,
+            range_anchor: None,
             undo: Vec::new(),
             redo: Vec::new(),
             timeline_scroll: ScrollHandle::new(),

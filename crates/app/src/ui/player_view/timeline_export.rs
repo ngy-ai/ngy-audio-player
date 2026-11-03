@@ -102,7 +102,21 @@ impl PlayerView {
         .detach();
     }
 
-    /// 标尺上拖出的横坐标 → 工程帧区间。拖动中每一帧都会调用，选区跟着鼠标走。
+    /// 拖动中更新选区。`canvas_left` 与 `current` 都是窗口横坐标：
+    /// 按下点也按窗口坐标存着，减掉画布左边缘才是画布内像素。
+    pub(super) fn drag_export_range(
+        &mut self,
+        canvas_left: f32,
+        current: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(anchor) = self.range_anchor else {
+            return;
+        };
+        self.set_export_range(anchor - canvas_left, current - canvas_left, cx);
+    }
+
+    /// 标尺上的两个横坐标（画布内像素）→ 工程帧区间。拖动中每一帧都会调用。
     pub(super) fn set_export_range(&mut self, from: f32, to: f32, cx: &mut Context<Self>) {
         self.export_range = range_from_pixels(
             from,

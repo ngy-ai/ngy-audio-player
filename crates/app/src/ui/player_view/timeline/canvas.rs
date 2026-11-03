@@ -1,8 +1,5 @@
 //! 右侧画布：标尺、轨道行与播放头，一起横向滚动。
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gpui_kit::component::*;
 use gpui_kit::*;
 
@@ -45,18 +42,21 @@ impl PlayerView {
             .on_drag_move::<RangeDrag>({
                 let view = cx.entity().downgrade();
                 move |event, _, cx| {
-                    let current: f32 = (event.event.position.x - event.bounds.origin.x).into();
-                    let Some(anchor) = event.drag(cx).anchor.get() else {
-                        return;
-                    };
-                    view.update(cx, |this, cx| this.set_export_range(anchor, current, cx))
-                        .ok();
+                    // 按下点和当前位置都在窗口坐标系里，减掉画布左边缘才是画布内像素。
+                    let canvas_left: f32 = event.bounds.origin.x.into();
+                    let current: f32 = event.event.position.x.into();
+                    view.update(cx, |this, cx| {
+                        this.drag_export_range(canvas_left, current, cx)
+                    })
+                    .ok();
                 }
             });
 
         // —— 标尺 ——
         let mut ruler = div()
             .id("daw-ruler")
+            // 拖拽测试要拿到标尺的坐标，挂个可观测的身份。
+            .test_support()
             .h(px(RULER_HEIGHT))
             .w_full()
             .relative()
@@ -64,16 +64,15 @@ impl PlayerView {
             .border_color(border)
             .bg(muted.opacity(0.2))
             .cursor_pointer()
-            .on_drag(
-                RangeDrag {
-                    anchor: Rc::new(Cell::new(None)),
-                },
-                |drag, position, _, cx| {
-                    // `position` 相对画布：画布左边缘就是 0 秒，不用再减偏移。
-                    drag.anchor.set(Some(f32::from(position.x)));
-                    cx.new(|_| drag.clone())
-                },
-            );
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    // 起点只能在这里记：拖拽越过阈值才触发，那时已经离开按下点几十像素。
+                    this.range_anchor = Some(f32::from(event.position.x));
+                    cx.notify();
+                }),
+            )
+            .on_drag(RangeDrag, |drag, _, _, cx| cx.new(|_| drag.clone()));
         let step = tick_step(zoom);
         let mut tick = 0.0f64;
         // 上限只是防呆：极端缩放时别生成几万个元素。
