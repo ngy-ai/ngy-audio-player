@@ -503,11 +503,20 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let seconds = meta
-            .duration
-            .map(|duration| duration.as_secs_f64())
-            .unwrap_or(0.0);
-        let length = seconds_to_frames(seconds, self.project.sample_rate);
+        let rate = self.project.sample_rate;
+        // 分轨条目只取整轨里的一段：`offset` 让混音器从素材内部接着读，
+        // 长度取窗口长度而不是整轨时长。
+        let (offset_seconds, seconds) = match &meta.window {
+            Some(window) => (window.start.as_secs_f64(), window.len().as_secs_f64()),
+            None => (
+                0.0,
+                meta.duration
+                    .map(|duration| duration.as_secs_f64())
+                    .unwrap_or(0.0),
+            ),
+        };
+        let offset = seconds_to_frames(offset_seconds, rate);
+        let length = seconds_to_frames(seconds, rate);
         if length == 0 {
             self.daw_notice = Some((
                 format!("读不出时长，没法放进时间线：{}", meta.path.display()),
@@ -529,8 +538,9 @@ impl PlayerView {
 
         self.push_undo();
         let track_id = self.project.add_track(name);
-        self.project
-            .add_clip(track_id, Clip::new(meta.path.clone(), 0, length));
+        let mut clip = Clip::new(meta.path.clone(), 0, length);
+        clip.offset = offset;
+        self.project.add_clip(track_id, clip);
         self.sync_project();
         // 新轨道要有自己的推子，否则轨道头上会缺一截。
         self.sync_track_sliders(window, cx);
