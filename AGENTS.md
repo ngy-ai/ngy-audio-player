@@ -9,6 +9,8 @@
 
 - 界面：`gpui-kit`（Zed 的 GPUI + gpui-component）。
 - 音频内核：独立 crate `ngy-audio-engine`（`crates/audio`），**不依赖 GPUI**。
+- 多轨时间线：独立 crate `ngy-daw`（`crates/daw`），工程存成 `.ngyproj`，
+  导出走离线渲染；解码、重采样、输出都复用音频内核。
 - 解码：Symphonia 内置解码优先，系统 `ffmpeg` 子进程兜底；选择后端靠实际试解，
   不看扩展名。
 - 输出：cpal，统一成 2 声道交错 `f32`，必要时做 FFT 重采样。
@@ -21,13 +23,15 @@ crates/app/assets/      应用图标与 Windows 资源文件（build.rs 编译�
 crates/app/src/         lib + bin，crate 名仍是 ngy-audio-player
 crates/audio/           音频内核：decode、resample、output、state、engine、meta
 crates/audio/tests/     真实格式解码测试、真实设备播放测试
+crates/daw/             多轨工程内核：project、engine（混音 / 传输 / 离线渲染）、time
+crates/daw/tests/       工程离线渲染的端到端测试
 testdata/               测试样本，音频文件不入库（见 testdata/README.md）
 scripts/shot.py         Windows 窗口截图 / 点击辅助脚本
 docs/                   截图等文档资源
 ```
 
-根 `Cargo.toml` 是虚拟工作区清单（成员只有 `crates/app`、`crates/audio`，
-profile 配置也在这里），根目录不放源码。
+根 `Cargo.toml` 是虚拟工作区清单（成员是 `crates/app`、`crates/audio`、
+`crates/daw`，profile 配置也在这里），根目录不放源码。
 
 ## 常用命令
 
@@ -40,6 +44,8 @@ cargo test -p ngy-audio-player
 cargo test -p ngy-audio-engine
 cargo test -p ngy-audio-engine --test formats -- --nocapture
 cargo test -p ngy-audio-engine --test playback -- --nocapture
+cargo test -p ngy-daw
+cargo test -p ngy-daw --test render -- --nocapture
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 ```
@@ -53,6 +59,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 ## 架构与实现约束
 
 1. `crates/audio` 不得依赖 GPUI，必须能在无界面环境下测试和复用。
+   `crates/daw` 同理：它只依赖 `crates/audio`，不反过来让音频内核认识工程概念。
 2. 解码结果统一为 2 声道交错 `f32`；采样率与设备不一致时在引擎内重采样。
 3. 不按扩展名决定解码后端：先试 Symphonia，失败再落到 ffmpeg；错误的返回信息
    应同时包含两条路径的原因。
