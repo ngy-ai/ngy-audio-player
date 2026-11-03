@@ -11,6 +11,7 @@ use gpui_kit::*;
 // 这一行把 std 的那个拿回来。
 use core::prelude::v1::test;
 
+use super::super::timeline::ViewMode;
 use super::super::view::PlayerView;
 use super::harness::{Harness, samples};
 
@@ -241,4 +242,45 @@ fn the_same_file_cannot_enter_a_playlist_twice(cx: &mut TestAppContext) {
         1,
         "同一个文件只能进列表一次"
     );
+}
+
+/// 刚进时间线时引擎应当是停着的，底部图标才不会被误显示成「暂停」。
+///
+/// 之前的写法让底部按钮一直读播放列表的快照：时间线模式下 `tick` 提前返回，
+/// 快照不再更新，图标就永远停在「播放」。
+#[gpui_kit::test]
+fn timeline_engine_is_idle_until_play_is_pressed(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
+    let handle = {
+        let slot = slot.clone();
+        cx.add_window(move |window, cx| {
+            let view = cx.new(|cx| PlayerView::new(window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            Harness { view }
+        })
+    };
+
+    let view = slot.borrow().clone().expect("视图没有建出来");
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_view_mode(ViewMode::Timeline, window, cx)
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let daw = cx.update(|app| {
+        view.read(app)
+            .daw
+            .as_ref()
+            .map(|engine| (engine.is_playing(), engine.error()))
+    });
+    let Some((playing, error)) = daw else {
+        eprintln!("跳过：没有可用的音频输出设备");
+        return;
+    };
+    assert_eq!(error, None, "刚进时间线不该有引擎错误");
+    assert!(!playing, "刚进时间线时不该已经在播");
 }

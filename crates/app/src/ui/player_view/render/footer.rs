@@ -8,8 +8,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use ngy_audio_engine::PlaybackState;
+use ngy_daw::time::frames_to_seconds;
 
 use super::super::seek::{format_time, snapshot_can_seek};
+use super::super::timeline::ViewMode;
 use super::super::view::PlayerView;
 
 impl PlayerView {
@@ -19,27 +21,41 @@ impl PlayerView {
         let muted = theme.muted;
         let muted_foreground = theme.muted_foreground;
 
-        let position = self
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.position)
-            .unwrap_or(0.0);
-        let duration = self
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.duration)
-            .unwrap_or(0.0);
+        let timeline = self.mode == ViewMode::Timeline;
+        // 时间线模式下播放列表的 snapshot 不更新，位置要改读 DAW 的播放头。
+        let (position, duration, can_seek) = if timeline {
+            let rate = self.project.sample_rate;
+            let head = self
+                .daw
+                .as_ref()
+                .map(|engine| engine.position_seconds())
+                .unwrap_or(0.0);
+            // 进度条还没接 DAW 的 seek，先置灰，免得拖出一个假位置。
+            (head, frames_to_seconds(self.project.length(), rate), false)
+        } else {
+            (
+                self.snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.position)
+                    .unwrap_or(0.0),
+                self.snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.duration)
+                    .unwrap_or(0.0),
+                snapshot_can_seek(self.snapshot.as_ref()),
+            )
+        };
         let volume = self
             .snapshot
             .as_ref()
             .map(|snapshot| snapshot.volume)
             .unwrap_or(0.8);
-        // 没有装进解码器的曲目时进度条置灰：拖它只会得到一个没有意义的位置。
-        let can_seek = snapshot_can_seek(self.snapshot.as_ref());
 
         let tracks = self.active_tracks();
         let current_index = self.current_index();
-        let count = if tracks.is_empty() {
+        let count = if timeline {
+            format!("{} 轨", self.project.tracks.len())
+        } else if tracks.is_empty() {
             String::new()
         } else {
             format!(
@@ -135,10 +151,15 @@ impl PlayerView {
     fn render_transport(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted;
-        let playing = matches!(
-            self.snapshot.as_ref().map(|snapshot| snapshot.state),
-            Some(PlaybackState::Playing)
-        );
+        // 两套视图各有自己的引擎：时间线看 DAW，播放列表看播放器快照。
+        let playing = if self.mode == ViewMode::Timeline {
+            self.daw.as_ref().is_some_and(|engine| engine.is_playing())
+        } else {
+            matches!(
+                self.snapshot.as_ref().map(|snapshot| snapshot.state),
+                Some(PlaybackState::Playing)
+            )
+        };
         let play_icon = if playing {
             IconName::Pause
         } else {
@@ -186,7 +207,13 @@ impl PlayerView {
                         .w(px(44.0))
                         .h(px(44.0))
                         .icon(play_icon)
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.mode == ViewMode::Timeline {
+                                this.daw_toggle(cx);
+                            } else {
+                                this.toggle(window, cx);
+                            }
+                        })),
                 ),
             )
             .child(

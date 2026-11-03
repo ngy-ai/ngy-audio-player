@@ -13,6 +13,7 @@ use ngy_audio_engine::meta::TrackMeta;
 use ngy_audio_engine::{PlaybackState, Player, Snapshot};
 use ngy_daw::engine::DawEngine;
 use ngy_daw::project::Project;
+use ngy_daw::time::frames_to_seconds;
 
 use crate::instance;
 use crate::shell;
@@ -373,6 +374,24 @@ impl PlayerView {
         // 时间线不需要播放器那套快照：位置直接从 `DawEngine` 读，
         // 这里只要定期把界面推一帧，让播放头跟着走。
         if self.mode == ViewMode::Timeline {
+            // 底部进度条也跟当前视图走，别停在播放列表的旧位置上。
+            if !self.scrubbing {
+                let rate = self.project.sample_rate;
+                let total = frames_to_seconds(self.project.length(), rate);
+                let head = self
+                    .daw
+                    .as_ref()
+                    .map(|engine| engine.position_seconds())
+                    .unwrap_or(0.0);
+                let ratio = if total > 0.0 {
+                    (head / total).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                self.progress.update(cx, |state, cx| {
+                    state.set_value(ratio as f32, window, cx);
+                });
+            }
             cx.notify();
             return;
         }
