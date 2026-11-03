@@ -165,6 +165,68 @@ pub fn export(
     Ok(())
 }
 
+/// 流式写 16 bit 立体声 WAV：先写占位头，边算边写，`finish` 时回填长度。
+///
+/// 给离线渲染用——整首工程先在内存里攒成 `Vec<f32>` 再写，长工程会白吃几百 MB。
+pub struct WavSink {
+    path: PathBuf,
+    writer: BufWriter<File>,
+    rate: u32,
+    frames: u64,
+}
+
+impl WavSink {
+    pub fn create(path: impl Into<PathBuf>, rate: u32) -> anyhow::Result<Self> {
+        let path = path.into();
+        let file =
+            File::create(&path).with_context(|| format!("创建文件失败：{}", path.display()))?;
+        let mut writer = BufWriter::new(file);
+        let rate = rate.max(1);
+        write_header(&mut writer, rate, 0).context("写入 WAV 头失败")?;
+        Ok(Self {
+            path,
+            writer,
+            rate,
+            frames: 0,
+        })
+    }
+
+    /// 追加一段交错 `f32` 样本，长度不限，按帧对齐。
+    pub fn write(&mut self, samples: &[f32]) -> anyhow::Result<()> {
+        let mut bytes = Vec::with_capacity(samples.len() * 2);
+        for sample in samples {
+            bytes.extend_from_slice(&quantize(*sample));
+        }
+        self.writer.write_all(&bytes).context("写入 WAV 数据失败")?;
+        self.frames += (samples.len() / 2) as u64;
+        if self.frames * FRAME_BYTES > u32::MAX as u64 {
+            anyhow::bail!("结果超过 4 GB，超出 WAV 能表示的长度");
+        }
+        Ok(())
+    }
+
+    /// 回填长度并落盘。
+    pub fn finish(mut self) -> anyhow::Result<()> {
+        self.writer.flush().context("写入 WAV 数据失败")?;
+        let mut file = self
+            .writer
+            .into_inner()
+            .map_err(|error| error.into_error())?;
+        file.seek(SeekFrom::Start(0)).context("回填 WAV 头失败")?;
+        write_header(&mut file, self.rate, (self.frames * FRAME_BYTES) as u32)
+            .context("回填 WAV 头失败")?;
+        file.flush().context("写入 WAV 数据失败")?;
+        Ok(())
+    }
+
+    /// 放弃这次导出：关掉文件并删掉半截结果。
+    pub fn abort(self) {
+        let path = self.path;
+        drop(self.writer);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// 写 16 bit WAV。`progress` 收到 0..1 的比例。
 pub fn export_wav(
     plan: &ExportPlan,

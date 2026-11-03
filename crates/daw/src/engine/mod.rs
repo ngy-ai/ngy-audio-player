@@ -4,7 +4,10 @@
 //! 完全不需要知道上游有几条轨。多轨的复杂度全部关在解码侧。
 
 mod mixer;
+mod render;
 mod run;
+
+pub use render::render_wav;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
