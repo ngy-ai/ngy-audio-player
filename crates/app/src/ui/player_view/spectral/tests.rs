@@ -1,0 +1,148 @@
+//! 频谱面板的测试：坐标换算、刻度、布局与笔刷。
+//!
+//! 布局用例必须有窗口才跑得起来；没有窗口环境的检查（解码、重建）在
+//! `ngy-audio-engine` 那边。
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::*;
+
+// `use gpui_kit::*` 把 gpui 的 `test` 属性带进来，会遮住 std 的 `#[test]`。
+use core::prelude::v1::test;
+
+use ngy_audio_engine::meta::TrackMeta;
+use ngy_audio_engine::spectral::{Grid, SpectralConfig, Spectrogram};
+
+use super::render::{clock, tick_step};
+use super::{SpectralPanel, View};
+
+struct Harness {
+    panel: Entity<SpectralPanel>,
+}
+
+impl Render for Harness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.panel.clone()
+    }
+}
+
+/// 一张手工频谱图：中间有一条亮线，够看清布局与笔刷落点。
+fn synthetic(duration: f64) -> Spectrogram {
+    let grid = Grid::new(48_000, SpectralConfig::STANDARD, 400);
+    let bins = grid.bins();
+    let mut level = vec![8u8; grid.frames * bins];
+    for frame in 0..grid.frames {
+        for bin in 100..104 {
+            level[frame * bins + bin] = 220;
+        }
+    }
+    Spectrogram::from_levels(grid, duration, level)
+}
+
+#[test]
+fn view_round_trips_time_and_frequency() {
+    let view = View {
+        start: 2.0,
+        span: 8.0,
+        width: 800.0,
+        height: 400.0,
+        min_hz: 24.0,
+        max_hz: 20_000.0,
+    };
+    // 横轴：像素 ↔ 秒。
+    assert!((view.time_at(0.0) - 2.0).abs() < 1e-9);
+    assert!((view.time_at(400.0) - 6.0).abs() < 1e-9);
+    assert!((view.x_of(6.0) - 400.0).abs() < 1e-3);
+
+    // 纵轴：对数频率，越往上越高，而且是可逆的。
+    for hz in [50.0f32, 440.0, 2_000.0, 12_000.0] {
+        let y = view.y_of(hz);
+        assert!((view.hz_at(y) - hz).abs() < hz * 0.01, "{hz} 换算不回来");
+    }
+    assert!(view.y_of(1_000.0) > view.y_of(10_000.0), "高频应该在上方");
+}
+
+#[test]
+fn octaves_take_equal_screen_height() {
+    let view = View {
+        start: 0.0,
+        span: 1.0,
+        width: 100.0,
+        height: 600.0,
+        min_hz: 100.0,
+        max_hz: 25_600.0,
+    };
+    let first = view.y_of(200.0) - view.y_of(400.0);
+    let second = view.y_of(3_200.0) - view.y_of(6_400.0);
+    assert!((first - second).abs() < 0.5, "八度在屏幕上应该等宽");
+}
+
+#[test]
+fn tick_step_prefers_round_numbers() {
+    assert_eq!(tick_step(0.3), 0.5);
+    assert_eq!(tick_step(1.4), 2.0);
+    assert_eq!(tick_step(7.0), 10.0);
+    assert_eq!(tick_step(999.0), 300.0);
+}
+
+#[test]
+fn clock_keeps_one_decimal() {
+    assert_eq!(clock(0.0), "0:00.0");
+    assert_eq!(clock(61.25), "1:01.2");
+    assert_eq!(clock(-3.0), "0:00.0");
+}
+
+#[gpui_kit::test]
+fn panel_lays_out_and_the_brush_paints(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let track = Arc::new(TrackMeta::placeholder(Path::new("in-memory.wav")));
+    let slot: Rc<RefCell<Option<Entity<SpectralPanel>>>> = Rc::new(RefCell::new(None));
+    let handle = {
+        let slot = slot.clone();
+        cx.add_window(move |_, cx| {
+            let panel = cx.new(|cx| SpectralPanel::new(WeakEntity::new_invalid(), track, cx));
+            panel.update(cx, |panel, _| panel.adopt(synthetic(4.0)));
+            *slot.borrow_mut() = Some(panel.clone());
+            Harness { panel }
+        })
+    };
+
+    // 第一帧量尺寸，第二帧按尺寸出图。
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let panel = slot.borrow().clone().expect("面板建出来了");
+    let (origin_x, origin_y, width, height) = cx.update(|app| panel.read(app).bounds.get());
+    assert!(
+        width > 1.0 && height > 1.0,
+        "画布没有排版：{width}×{height}"
+    );
+    assert!(
+        cx.update(|app| panel.read(app).image.is_some()),
+        "频谱位图没有生成"
+    );
+
+    // 在正中间按一下：应当涂到蒙版，并且落在可见范围内。
+    let point = point(px(origin_x + width * 0.5), px(origin_y + height * 0.35));
+    cx.update(|app| {
+        panel.update(app, |panel, cx| panel.press(point, cx));
+    });
+
+    let mask = cx.update(|app| {
+        let panel = panel.read(app);
+        assert!(!panel.mask.is_empty(), "按下之后蒙版仍然是空的");
+        panel.mask.bounds()
+    });
+    let bounds = mask.expect("蒙版有范围");
+    assert!(bounds.frame_start < bounds.frame_end);
+    assert!(bounds.bin_start < bounds.bin_end);
+}

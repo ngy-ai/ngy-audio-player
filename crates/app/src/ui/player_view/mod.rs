@@ -24,6 +24,7 @@ mod queue;
 mod render;
 mod seek;
 mod settings;
+mod spectral;
 mod timeline;
 mod timeline_edit;
 mod tracks;

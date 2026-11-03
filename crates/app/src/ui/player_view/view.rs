@@ -22,6 +22,7 @@ use super::lyrics::Lyrics;
 use super::queue::{PlayMode, Playlist, SortKey};
 use super::seek::{SEEK_SETTLE_TIMEOUT, seek_target, snapshot_can_seek, value_value};
 use super::settings::{initial_shell_status, library_path, read_setting};
+use super::spectral::SpectralPanel;
 use super::timeline::{DEFAULT_ZOOM, ViewMode};
 use super::timeline_edit::TrackSliders;
 
@@ -96,6 +97,10 @@ pub struct PlayerView {
 
     /// 当前展示的是播放列表还是多轨时间线。
     pub(super) mode: ViewMode,
+    /// 频谱修复面板。切进频谱视图时创建，切走就丢掉（后台分析也随之取消）。
+    pub(super) spectral: Option<Entity<SpectralPanel>>,
+    /// 正在试听频谱修复结果的副本。切回原曲靠它把列表和位置接回去。
+    pub(super) preview: Option<PreviewState>,
     /// 时间线的输出与混音。只有进时间线视图时才创建，切回去就放掉。
     pub(super) daw: Option<DawEngine>,
     pub(super) project: Project,
@@ -112,6 +117,18 @@ pub struct PlayerView {
     pub(super) timeline_vscroll: ScrollHandle,
     /// 每轨的增益 / 声像滑块。轨道增删时同步，切进时间线时补齐。
     pub(super) track_sliders: HashMap<u64, TrackSliders>,
+}
+
+/// 一次频谱试听的现场。
+///
+/// 试听是把修复结果渲染成临时 WAV 再交给播放器放的：这样位置和时长都与原曲
+/// 一致，也不用改引擎的解码链路。代价是播放队列会被这一首顶掉，所以要把原来
+/// 那首和播放位置记下来，退出试听时接回去。
+pub(super) struct PreviewState {
+    /// 临时 WAV，退出试听时删掉。
+    pub path: PathBuf,
+    pub original: Arc<TrackMeta>,
+    pub position: f64,
 }
 
 impl PlayerView {
@@ -262,6 +279,8 @@ impl PlayerView {
                 .unwrap_or(1.0),
             focus,
             mode: ViewMode::Player,
+            spectral: None,
+            preview: None,
             daw: None,
             project: Project::new("未命名工程", Project::default_rate()),
             project_path: None,
@@ -332,6 +351,10 @@ impl PlayerView {
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 转换在后台跑，跟播放无关：先看它有没有结束，别被下面的提前返回挡住。
         self.poll_conversion(cx);
+        // 频谱面板的画布尺寸与分析进度都是异步来的，只能靠这一拍去问。
+        if self.mode == ViewMode::Spectral {
+            self.poll_spectral(cx);
+        }
 
         // 后来又双击了文件：新进程没有开窗口，而是把文件转交到这里。先开文件、
         // 再把窗口提到前台 —— 用户刚做完的动作用户应该马上看见。

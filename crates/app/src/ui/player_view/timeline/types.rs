@@ -10,6 +10,8 @@ pub(crate) enum ViewMode {
     Player,
     /// 多轨时间线。
     Timeline,
+    /// 单曲频谱修复。
+    Spectral,
 }
 
 /// 片段的两端：淡入从起点往右，淡出从终点往左。

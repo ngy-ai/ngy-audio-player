@@ -98,10 +98,17 @@ impl Render for PlayerView {
 }
 
 impl PlayerView {
-    /// 主体：播放器是「左边列表 + 右边正在播放」，时间线是整块多轨画布。
+    /// 主体：播放器是「左边列表 + 右边正在播放」，时间线是整块多轨画布，
+    /// 频谱修复交给面板自己画。
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.mode == ViewMode::Timeline {
             return self.render_timeline(cx);
+        }
+        if self.mode == ViewMode::Spectral {
+            return match &self.spectral {
+                Some(panel) => panel.clone().into_any_element(),
+                None => div().flex_1().into_any_element(),
+            };
         }
 
         let theme = cx.theme();

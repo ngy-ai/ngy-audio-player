@@ -233,6 +233,7 @@ impl EditorPanel {
             target_peak_db: -1.0,
             format: self.format,
             output: PathBuf::new(),
+            edits: Default::default(),
         };
         let suggested = suggested_name(&self.track, start, end, self.format);
         let format = self.format;
@@ -330,6 +331,7 @@ impl EditorPanel {
                         safe_stem(&track),
                         format.extension()
                     )),
+                    edits: Default::default(),
                 };
                 let write = cx
                     .background_executor()

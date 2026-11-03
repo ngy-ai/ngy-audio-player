@@ -115,10 +115,12 @@ impl PlayerView {
         if self.mode == mode {
             return;
         }
+        // 两套**引擎**（播放器与多轨混音）都往同一个默认设备送声音，涉及时间线
+        // 的切换要先把播放器停住，否则用户会同时听到歌和多轨，分不清是哪一路。
+        // 频谱视图用的是同一个播放器，不用停。
+        let touches_timeline = self.mode == ViewMode::Timeline || mode == ViewMode::Timeline;
         self.mode = mode;
-        // 两套引擎都往同一个默认设备送声音，切过来时先把播放器停住，
-        // 否则用户会同时听到歌和多轨，而且分不清是哪一路。
-        if let Some(player) = &self.player {
+        if touches_timeline && let Some(player) = &self.player {
             player.set_paused(true);
         }
         match mode {
@@ -126,8 +128,12 @@ impl PlayerView {
                 self.ensure_daw(cx);
                 self.sync_track_sliders(window, cx);
             }
-            // 切回播放器时把时间线的输出流放掉，别一直占着设备。
-            ViewMode::Player => self.daw = None,
+            // 切走时把时间线的输出流放掉，别一直占着设备。
+            ViewMode::Player | ViewMode::Spectral => self.daw = None,
+        }
+        if mode != ViewMode::Spectral {
+            self.stop_preview(cx);
+            self.spectral = None;
         }
         cx.notify();
     }
