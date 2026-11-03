@@ -82,7 +82,7 @@ impl SpectralPanel {
 }
 
 /// 频谱本体。
-fn build(spectrogram: &Spectrogram, view: &View, width: u32, height: u32) -> RgbaImage {
+pub(super) fn build(spectrogram: &Spectrogram, view: &View, width: u32, height: u32) -> RgbaImage {
     let grid = &spectrogram.grid;
     let bins = grid.bins();
     let columns = pool_columns(spectrogram, view, width as usize, bins);
@@ -138,7 +138,7 @@ fn pool_columns(spectrogram: &Spectrogram, view: &View, width: usize, bins: usiz
 /// 从蒙版一侧往像素一侧映射，而不是反过来逐像素采样：蒙版的分辨率通常比屏幕
 /// 高一个数量级以上，逐像素采样会让缩放时的窄条整条消失（采样恰好跳过它）。
 /// 这里按「每个像素取覆盖度最大值」聚合，代价只与涂过的范围成正比。
-fn overlay(raster: &mut RgbaImage, spectrogram: &Spectrogram, view: &View, mask: &Mask) {
+pub(super) fn overlay(raster: &mut RgbaImage, spectrogram: &Spectrogram, view: &View, mask: &Mask) {
     let Some(bounds) = mask.bounds() else {
         return;
     };

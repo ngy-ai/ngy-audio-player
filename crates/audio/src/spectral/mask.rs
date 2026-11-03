@@ -36,9 +36,17 @@ impl Default for Brush {
 }
 
 impl Brush {
-    /// 一帧里笔画间隔：太稀会涂成一串断点，太密纯属浪费。
+    /// 笔画沿时间方向的采样间距（帧）。
+    ///
+    /// 按**半径**的 1/4 取，保证相邻印子有重叠；按 bin 方向要等比例放大，
+    /// 否则时间方向涂成一串断点（频率方向反而叠了几十层）。
     fn step(self) -> f32 {
-        (self.radius_frames.min(self.radius_bins) * 0.4).clamp(0.5, 4.0)
+        (self.radius_frames.min(self.radius_bins) * 0.25).clamp(0.5, 4.0)
+    }
+
+    /// 与 [`Self::step`] 对应的频率方向间距。
+    fn step_bins(self) -> f32 {
+        self.step() * self.radius_bins.max(0.5) / self.radius_frames.max(0.5)
     }
 }
 
@@ -129,11 +137,10 @@ impl Mask {
         let (to_frame, to_bin) = to;
         let df = to_frame - from_frame;
         let db = to_bin - from_bin;
-        let steps = ((df.abs() / brush.radius_frames.max(1.0))
-            .max(db.abs() / brush.radius_bins.max(1.0))
-            / brush.step())
-        .ceil()
-        .max(1.0) as usize;
+        let steps = (df.abs() / brush.step())
+            .max(db.abs() / brush.step_bins())
+            .ceil()
+            .clamp(1.0, 8192.0) as usize;
         for index in 0..=steps {
             let t = index as f32 / steps as f32;
             self.stamp(from_frame + df * t, from_bin + db * t, brush, mode);
@@ -312,6 +319,23 @@ mod tests {
         for step in 0..=10 {
             let at = 10 + step * 19;
             assert!(mask.coverage(at, at) > 0.5, "第 {step} 个点没接上");
+        }
+    }
+
+    /// 拖一笔长线时，印子的间距必须按半径算，而不是按「几个半径」算 ——
+    /// 后者会让长笔画涂成一串断续的竖条（缩小看时整条都消失）。
+    #[test]
+    fn long_stroke_leaves_no_gaps() {
+        let mut mask = Mask::new(2048, 64);
+        let brush = Brush {
+            radius_frames: 3.0,
+            radius_bins: 10.0,
+            feather: 0.0,
+            strength: 1.0,
+        };
+        mask.stroke((5.0, 32.0), (1500.0, 32.0), brush, PaintMode::Paint);
+        for frame in 5..=1500 {
+            assert!(mask.coverage(frame, 32) > 0.9, "第 {frame} 帧漏了");
         }
     }
 
