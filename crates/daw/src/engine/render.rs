@@ -14,6 +14,7 @@ use anyhow::bail;
 
 use ngy_audio_engine::encode::Encoder;
 use ngy_audio_engine::export::{ExportFormat, WavSink};
+use ngy_audio_engine::loudness::Meter;
 
 use super::BLOCK_FRAMES;
 use super::mixer::Mixer;
@@ -23,22 +24,34 @@ use crate::time::Frames;
 /// 一帧 16 bit 立体声占多少字节。
 const FRAME_BYTES: u64 = 4;
 
+/// 导出时的归一化方式。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Normalize {
+    #[default]
+    Off,
+    /// 把峰值抬到 `target_db` dBFS。适合素材本身动态不大、只要不削顶的场合。
+    Peak {
+        target_db: f32,
+    },
+    /// 把积分响度抬到 `target_lufs` LUFS（EBU R128）。跨曲目音量一致靠它。
+    Loudness {
+        target_lufs: f32,
+    },
+}
+
 /// 导出选项。
 #[derive(Clone, Copy, Debug)]
 pub struct RenderOptions {
     pub format: ExportFormat,
-    /// 把峰值归一化到 `target_peak_db`。要多混一遍找峰值，渲染时间翻倍。
-    pub normalize: bool,
-    pub target_peak_db: f32,
+    /// 要不要归一化、按哪种量归一化。开了要多混一遍测量，渲染时间翻倍。
+    pub normalize: Normalize,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
         Self {
             format: ExportFormat::Wav,
-            normalize: false,
-            // 留一截余量：归一化到 0 dBFS 的话，量化到 16 bit 时容易削顶。
-            target_peak_db: -1.0,
+            normalize: Normalize::Off,
         }
     }
 }
@@ -66,18 +79,23 @@ pub fn render(
         ensure_encoder(options.format)?;
     }
 
-    // 归一化要先把峰值扫出来：第一遍只混不写，第二遍按增益重混，
+    // 归一化要先把测量值扫出来：第一遍只混不写，第二遍按增益重混，
     // 进度因此对半分，用户看到的还是同一条进度条。
-    let gain = if options.normalize {
-        let peak = measure_peak(project, start, total, cancel, |value: f32| {
-            progress(value * 0.5)
-        })?;
-        target_gain(peak, options.target_peak_db)
+    let normalized = options.normalize != Normalize::Off;
+    let gain = if normalized {
+        measure_gain(
+            project,
+            start,
+            total,
+            options.normalize,
+            cancel,
+            |value: f32| progress(value * 0.5),
+        )?
     } else {
         1.0
     };
     let progress = move |value: f32| {
-        if options.normalize {
+        if normalized {
             progress(0.5 + value * 0.5)
         } else {
             progress(value)
@@ -149,39 +167,75 @@ fn ensure_encoder(format: ExportFormat) -> anyhow::Result<()> {
     );
 }
 
-/// 峰值归一化需要的增益。整段是静音时原样输出，别去乘一个无穷大。
-fn target_gain(peak: f32, target_peak_db: f32) -> f32 {
-    if peak <= 0.0 {
-        return 1.0;
-    }
-    let target = 10f32.powf(target_peak_db.clamp(-60.0, 0.0) / 20.0);
-    (target / peak).clamp(0.0, 64.0)
-}
-
-/// 空跑一遍混音，只量峰值。
-fn measure_peak(
+/// 空跑一遍混音，按 `mode` 量出该乘的增益。整段是静音时原样输出，
+/// 别去乘一个无穷大。
+fn measure_gain(
     project: &Project,
     start: Frames,
     total: Frames,
+    mode: Normalize,
     cancel: &AtomicBool,
     progress: impl Fn(f32),
 ) -> anyhow::Result<f32> {
-    let mut peak = 0.0f32;
-    render_into(
-        &mut |block| {
-            for sample in block {
-                peak = peak.max(sample.abs());
-            }
-            Ok(())
-        },
-        project,
-        start,
-        total,
-        1.0,
-        cancel,
-        progress,
-    )?;
-    Ok(peak)
+    match mode {
+        Normalize::Off => Ok(1.0),
+        Normalize::Peak { target_db } => {
+            let mut peak = 0.0f32;
+            render_into(
+                &mut |block| {
+                    for sample in block {
+                        peak = peak.max(sample.abs());
+                    }
+                    Ok(())
+                },
+                project,
+                start,
+                total,
+                1.0,
+                cancel,
+                progress,
+            )?;
+            Ok(gain_from_levels(peak_db(peak), target_db))
+        }
+        Normalize::Loudness { target_lufs } => {
+            let mut meter = Meter::new(project.sample_rate);
+            render_into(
+                &mut |block| {
+                    // 混音器给的都是整帧的立体声交错样本，两两成对喂给响度表。
+                    for frame in block.chunks_exact(2) {
+                        meter.push(frame[0], frame[1]);
+                    }
+                    Ok(())
+                },
+                project,
+                start,
+                total,
+                1.0,
+                cancel,
+                progress,
+            )?;
+            Ok(gain_from_levels(meter.reading().integrated, target_lufs))
+        }
+    }
+}
+
+fn peak_db(peak: f32) -> f32 {
+    if peak <= 0.0 {
+        // 静音：让它落进下面同一个分支，别去取 0 的对数。
+        f32::NEG_INFINITY
+    } else {
+        20.0 * peak.log10()
+    }
+}
+
+/// 目标值减实测值，换成增益倍数。实测无效（静音）就原样输出。
+fn gain_from_levels(measured: f32, target: f32) -> f32 {
+    if !measured.is_finite() {
+        return 1.0;
+    }
+    10f32
+        .powf((target.clamp(-60.0, 0.0) - measured) / 20.0)
+        .clamp(0.0, 64.0)
 }
 
 fn write_wav(
@@ -412,8 +466,7 @@ mod tests {
         };
         let output = temp_output("normalize");
         let options = RenderOptions {
-            normalize: true,
-            target_peak_db: -3.0,
+            normalize: Normalize::Peak { target_db: -3.0 },
             ..Default::default()
         };
         render(
@@ -432,6 +485,46 @@ mod tests {
         assert!(
             (peak_db - -3.0).abs() < 0.2,
             "归一化后峰值应约 -3 dBFS，实际 {peak_db}"
+        );
+        let _ = std::fs::remove_file(&output);
+    }
+
+    #[test]
+    fn loudness_normalization_hits_the_target() {
+        let Some(tone) = sample("tone.wav") else {
+            eprintln!("跳过：缺少 testdata/tone.wav");
+            return;
+        };
+        // 3 秒片段（素材只有 1.2 秒，剩下的静音会被响度表的门限滤掉）。
+        let mut project = Project::new("响度", RATE);
+        let track = project.add_track("轨 1");
+        project.add_clip(track, Clip::new(tone, 0, RATE as u64 * 3));
+
+        let output = temp_output("loudness");
+        let options = RenderOptions {
+            normalize: Normalize::Loudness { target_lufs: -20.0 },
+            ..Default::default()
+        };
+        render(
+            &project,
+            None,
+            &output,
+            options,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+
+        // 用同一套响度表去量导出结果：测量口径一致，剩下的差就是归一化的误差。
+        let samples = decode_all(&output);
+        let mut meter = Meter::new(RATE);
+        for frame in samples.chunks_exact(2) {
+            meter.push(frame[0], frame[1]);
+        }
+        let integrated = meter.reading().integrated;
+        assert!(
+            (integrated - -20.0).abs() < 0.5,
+            "积分响度应约 -20 LUFS，实际 {integrated}"
         );
         let _ = std::fs::remove_file(&output);
     }

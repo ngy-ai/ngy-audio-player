@@ -11,10 +11,13 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use ngy_daw::engine::Normalize;
+
 use crate::shell;
 
 use super::settings::write_setting;
 use super::timeline::{FadeEdge, ViewMode};
+use super::timeline_export::{next_normalize, normalize_menu_label, normalize_setting};
 use super::view::PlayerView;
 
 /// 菜单栏里能触发的事情。
@@ -31,8 +34,10 @@ pub(super) enum MenuAction {
     SaveProject,
     /// 时间线：把整份工程离线混成一个 WAV。
     RenderProject,
-    /// 导出前把峰值归一化到 -1 dBFS。
-    ToggleExportNormalize,
+    /// 在「关闭 → 峰值 → 响度」之间轮换导出归一化方式。
+    CycleExportNormalize,
+    /// 在文件管理器里定位上次导出的成品。
+    RevealLastExport,
     /// 在「播放列表」和「多轨时间线」之间切换。
     ToggleTimeline,
     /// 时间线：在播放头处把片段切成两段。
@@ -207,14 +212,15 @@ impl PlayerView {
             MenuAction::OpenProject => self.open_project_dialog(window, cx),
             MenuAction::SaveProject => self.save_project_dialog(window, cx),
             MenuAction::RenderProject => self.render_project_dialog(window, cx),
-            MenuAction::ToggleExportNormalize => {
-                self.export_normalize = !self.export_normalize;
+            MenuAction::CycleExportNormalize => {
+                self.export_normalize = next_normalize(self.export_normalize);
                 write_setting(
                     "daw.export.normalize",
-                    if self.export_normalize { "1" } else { "0" },
+                    normalize_setting(self.export_normalize),
                 );
                 cx.notify();
             }
+            MenuAction::RevealLastExport => self.reveal_last_export(cx),
             MenuAction::ToggleTimeline => {
                 let next = if self.mode == ViewMode::Timeline {
                     ViewMode::Player
@@ -372,10 +378,17 @@ impl PlayerView {
             ))
             .item(menu_item(
                 &file_view,
-                MenuAction::ToggleExportNormalize,
-                "导出时峰值归一化（-1 dBFS）",
+                MenuAction::CycleExportNormalize,
+                normalize_menu_label(export_normalize),
                 None,
-                export_normalize,
+                export_normalize != Normalize::Off,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::RevealLastExport,
+                "定位上次导出的文件",
+                Some(IconName::FolderOpen),
+                false,
             ))
             .separator()
             .item(menu_item(

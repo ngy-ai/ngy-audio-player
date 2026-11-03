@@ -14,7 +14,7 @@ use ngy_audio_engine::engine::same_track;
 use ngy_audio_engine::meta::TrackMeta;
 use ngy_audio_engine::spectral::EditSet;
 use ngy_audio_engine::{PlaybackState, Player, Snapshot};
-use ngy_daw::engine::DawEngine;
+use ngy_daw::engine::{DawEngine, Normalize};
 use ngy_daw::project::Project;
 use ngy_daw::time::{Frames, frames_to_seconds};
 
@@ -126,8 +126,10 @@ pub struct PlayerView {
     pub(super) render_job: Option<RenderJob>,
     /// 标尺上拖出来的导出区间（工程帧）。`None` 表示整条时间线。
     pub(super) export_range: Option<(Frames, Frames)>,
-    /// 导出时是否做峰值归一化。存进设置，下次启动沿用。
-    pub(super) export_normalize: bool,
+    /// 导出时的归一化方式。存进设置，下次启动沿用。
+    pub(super) export_normalize: Normalize,
+    /// 上一次成功导出的文件，用来「定位」。
+    pub(super) last_export: Option<PathBuf>,
     /// 框选的按下点（窗口横坐标）。拖拽要越过阈值才开始，只能在下按时记。
     pub(super) range_anchor: Option<f32>,
     /// 撤销 / 重做栈：存整份工程快照。工程只有几 KB，比维护编辑命令表省事得多。
@@ -313,8 +315,8 @@ impl PlayerView {
             daw_notice: None,
             render_job: None,
             export_range: None,
-            export_normalize: read_setting("daw.export.normalize")
-                .is_some_and(|value| value == "1"),
+            export_normalize: super::timeline_export::saved_normalize(),
+            last_export: None,
             range_anchor: None,
             undo: Vec::new(),
             redo: Vec::new(),

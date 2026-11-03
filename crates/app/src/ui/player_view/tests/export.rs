@@ -13,6 +13,7 @@ use gpui_kit::*;
 use core::prelude::v1::test;
 
 use ngy_audio_engine::meta::TrackMeta;
+use ngy_daw::engine::Normalize;
 
 use super::super::menu::MenuAction;
 use super::super::timeline::ViewMode;
@@ -54,21 +55,44 @@ fn exporting_an_empty_project_reports_instead_of_opening_a_dialog(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn normalize_toggle_flips_the_export_option(cx: &mut TestAppContext) {
+fn export_normalize_cycles_through_the_three_modes(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (handle, view) = open_view(cx);
 
     cx.update_window(handle.into(), |_, window, cx| {
         view.update(cx, |view, cx| {
-            let before = view.export_normalize;
-            view.run_menu_action(MenuAction::ToggleExportNormalize, window, cx);
-            assert_ne!(view.export_normalize, before, "点一下应当翻转归一化开关");
-            // 再点一下要回到原状：这是一次开关，不是单向设置。
-            view.run_menu_action(MenuAction::ToggleExportNormalize, window, cx);
-            assert_eq!(view.export_normalize, before);
+            assert_eq!(view.export_normalize, Normalize::Off, "默认不归一化");
+            view.run_menu_action(MenuAction::CycleExportNormalize, window, cx);
+            assert_eq!(view.export_normalize, Normalize::Peak { target_db: -1.0 });
+            view.run_menu_action(MenuAction::CycleExportNormalize, window, cx);
+            assert_eq!(
+                view.export_normalize,
+                Normalize::Loudness { target_lufs: -14.0 }
+            );
+            // 转一圈要回到关闭，不能卡在最后一个状态上。
+            view.run_menu_action(MenuAction::CycleExportNormalize, window, cx);
+            assert_eq!(view.export_normalize, Normalize::Off);
         });
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn revealing_without_an_export_explains_itself(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (handle, view) = open_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| view.reveal_last_export(cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.update(|app| {
+        let view = view.read(app);
+        let (text, _) = view.notice.clone().expect("应当给一条提示");
+        assert!(text.contains("还没有导出过"), "提示内容：{text}");
+    });
 }
 
 #[gpui_kit::test]

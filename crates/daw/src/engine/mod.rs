@@ -7,7 +7,7 @@ mod mixer;
 mod render;
 mod run;
 
-pub use render::{RenderOptions, render, render_wav};
+pub use render::{Normalize, RenderOptions, render, render_wav};
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

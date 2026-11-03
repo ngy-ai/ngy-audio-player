@@ -15,8 +15,12 @@ use std::time::Instant;
 use gpui_kit::*;
 
 use ngy_audio_engine::export::ExportFormat;
-use ngy_daw::engine::RenderOptions;
+use ngy_daw::engine::{Normalize, RenderOptions};
 use ngy_daw::time::{Frames, frames_to_seconds, seconds_to_frames};
+
+use crate::shell;
+
+use super::settings::read_setting;
 
 use super::timeline::ViewMode;
 use super::view::PlayerView;
@@ -160,7 +164,6 @@ impl PlayerView {
         let options = RenderOptions {
             format,
             normalize: self.export_normalize,
-            ..Default::default()
         };
 
         let project = self.project.clone();
@@ -197,16 +200,20 @@ impl PlayerView {
             let _ = this.update_in(cx, |this, _, cx| {
                 this.render_job = None;
                 let text = match result {
-                    Ok(()) => format!(
-                        "已导出 {}{}：{}",
-                        format.label(),
-                        if options.normalize {
-                            "（归一化）"
-                        } else {
-                            ""
-                        },
-                        path.display()
-                    ),
+                    Ok(()) => {
+                        // 记住成品位置，「定位上次导出的文件」要靠它。
+                        this.last_export = Some(path.clone());
+                        format!(
+                            "已导出 {}{}：{}",
+                            format.label(),
+                            if options.normalize == Normalize::Off {
+                                ""
+                            } else {
+                                "（归一化）"
+                            },
+                            path.display()
+                        )
+                    }
                     Err(_) if cancelled.load(Ordering::Relaxed) => "已取消导出".to_string(),
                     Err(error) => format!("导出失败：{error:#}"),
                 };
@@ -215,6 +222,25 @@ impl PlayerView {
             });
         })
         .detach();
+    }
+
+    /// 在文件管理器里定位上次导出的成品。文件被挪走就顺手忘掉它。
+    pub(super) fn reveal_last_export(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.last_export.clone() else {
+            self.export_notice("还没有导出过文件".into());
+            cx.notify();
+            return;
+        };
+        if !path.is_file() {
+            self.last_export = None;
+            self.export_notice(format!("文件已经不在了：{}", path.display()));
+            cx.notify();
+            return;
+        }
+        if let Err(error) = shell::reveal(&path) {
+            self.export_notice(format!("打开文件管理器失败：{error:#}"));
+            cx.notify();
+        }
     }
 
     /// 导出提示：时间线里挂在时间线的提示条上，播放列表里用通用提示。
@@ -244,6 +270,42 @@ fn range_from_pixels(
     let end = end.min(length);
     let start = start.min(end);
     (end.saturating_sub(start) >= rate as u64 / 20).then_some((start, end))
+}
+
+/// 归一化方式轮换：关闭 → 峰值 → 响度 → 关闭。
+pub(super) fn next_normalize(mode: Normalize) -> Normalize {
+    match mode {
+        Normalize::Off => Normalize::Peak { target_db: -1.0 },
+        Normalize::Peak { .. } => Normalize::Loudness { target_lufs: -14.0 },
+        Normalize::Loudness { .. } => Normalize::Off,
+    }
+}
+
+/// 菜单项的文字：直接把当前状态写在标题里，省得再点开才知道现在是什么。
+pub(super) fn normalize_menu_label(mode: Normalize) -> &'static str {
+    match mode {
+        Normalize::Off => "导出归一化：关闭",
+        Normalize::Peak { .. } => "导出归一化：峰值 -1 dBFS",
+        Normalize::Loudness { .. } => "导出归一化：响度 -14 LUFS",
+    }
+}
+
+/// 设置文件里的值。只存模式名，目标电平是固定的一套。
+pub(super) fn normalize_setting(mode: Normalize) -> &'static str {
+    match mode {
+        Normalize::Off => "off",
+        Normalize::Peak { .. } => "peak",
+        Normalize::Loudness { .. } => "loudness",
+    }
+}
+
+/// 启动时读回上次选的归一化方式。认不出来的值退回关闭。
+pub(super) fn saved_normalize() -> Normalize {
+    match read_setting("daw.export.normalize").as_deref() {
+        Some("peak") => Normalize::Peak { target_db: -1.0 },
+        Some("loudness") => Normalize::Loudness { target_lufs: -14.0 },
+        _ => Normalize::Off,
+    }
 }
 
 /// 保存框给的路径 → 目标格式。扩展名认不出来就当 WAV，并补上 `.wav`。
