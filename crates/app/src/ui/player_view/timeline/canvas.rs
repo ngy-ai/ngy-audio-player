@@ -29,7 +29,9 @@ impl PlayerView {
             .map(|engine| engine.position_seconds())
             .unwrap_or(0.0);
 
-        let mut canvas = v_flex().w(px(width)).relative();
+        // `flex_none` 不能省：外层是横向滚动容器，画布作为 flex 子项会被压回视口宽，
+        // 滚动范围就只剩一屏，时间线后半段拖不过去。
+        let mut canvas = v_flex().w(px(width)).flex_none().relative();
 
         // —— 标尺 ——
         let mut ruler = div()
