@@ -11,6 +11,7 @@ use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 
 use ngy_audio_engine::engine::same_track;
+use ngy_audio_engine::export::BitDepth;
 use ngy_audio_engine::meta::TrackMeta;
 use ngy_audio_engine::spectral::EditSet;
 use ngy_audio_engine::{PlaybackState, Player, Snapshot};
@@ -128,6 +129,8 @@ pub struct PlayerView {
     pub(super) export_range: Option<(Frames, Frames)>,
     /// 导出时的归一化方式。存进设置，下次启动沿用。
     pub(super) export_normalize: Normalize,
+    /// WAV 导出的位深。同样存进设置。
+    pub(super) export_depth: BitDepth,
     /// 上一次成功导出的文件，用来「定位」。
     pub(super) last_export: Option<PathBuf>,
     /// 框选的按下点（窗口横坐标）。拖拽要越过阈值才开始，只能在下按时记。
@@ -316,6 +319,7 @@ impl PlayerView {
             render_job: None,
             export_range: None,
             export_normalize: super::timeline_export::saved_normalize(),
+            export_depth: super::timeline_export::saved_depth(),
             last_export: None,
             range_anchor: None,
             undo: Vec::new(),

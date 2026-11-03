@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::bail;
 
 use ngy_audio_engine::encode::Encoder;
-use ngy_audio_engine::export::{ExportFormat, WavSink};
+use ngy_audio_engine::export::{BitDepth, ExportFormat, WavSink};
 use ngy_audio_engine::loudness::Meter;
 
 use super::BLOCK_FRAMES;
@@ -21,22 +21,15 @@ use super::mixer::Mixer;
 use crate::project::Project;
 use crate::time::Frames;
 
-/// 一帧 16 bit 立体声占多少字节。
-const FRAME_BYTES: u64 = 4;
-
 /// 导出时的归一化方式。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Normalize {
     #[default]
     Off,
     /// 把峰值抬到 `target_db` dBFS。适合素材本身动态不大、只要不削顶的场合。
-    Peak {
-        target_db: f32,
-    },
+    Peak { target_db: f32 },
     /// 把积分响度抬到 `target_lufs` LUFS（EBU R128）。跨曲目音量一致靠它。
-    Loudness {
-        target_lufs: f32,
-    },
+    Loudness { target_lufs: f32 },
 }
 
 /// 导出选项。
@@ -45,6 +38,8 @@ pub struct RenderOptions {
     pub format: ExportFormat,
     /// 要不要归一化、按哪种量归一化。开了要多混一遍测量，渲染时间翻倍。
     pub normalize: Normalize,
+    /// WAV 的位深。压缩格式由编码器决定，这一项不起作用。
+    pub depth: BitDepth,
 }
 
 impl Default for RenderOptions {
@@ -52,6 +47,7 @@ impl Default for RenderOptions {
         Self {
             format: ExportFormat::Wav,
             normalize: Normalize::Off,
+            depth: BitDepth::Bits16,
         }
     }
 }
@@ -103,7 +99,13 @@ pub fn render(
     };
 
     if options.format == ExportFormat::Wav {
-        return write_wav(project, start, total, gain, output, cancel, progress);
+        let take = WavTake {
+            start,
+            total,
+            gain,
+            depth: options.depth,
+        };
+        return write_wav(project, take, output, cancel, progress);
     }
 
     let mut encoder = Encoder::create(options.format, project.sample_rate, output)?;
@@ -142,7 +144,13 @@ pub fn render_wav(
     if total == 0 {
         bail!("没有可导出的内容：工程是空的，或者选区长度为零");
     }
-    write_wav(project, start, total, 1.0, output.into(), cancel, progress)
+    let take = WavTake {
+        start,
+        total,
+        gain: 1.0,
+        depth: BitDepth::Bits16,
+    };
+    write_wav(project, take, output.into(), cancel, progress)
 }
 
 /// 把 `range` 夹到工程范围内，返回 `(起点, 长度)`。
@@ -238,32 +246,40 @@ fn gain_from_levels(measured: f32, target: f32) -> f32 {
         .clamp(0.0, 64.0)
 }
 
-fn write_wav(
-    project: &Project,
+/// 一次 WAV 写出要用的参数，凑在一起省得参数表太长。
+#[derive(Clone, Copy)]
+struct WavTake {
     start: Frames,
     total: Frames,
     gain: f32,
+    depth: BitDepth,
+}
+
+fn write_wav(
+    project: &Project,
+    take: WavTake,
     output: PathBuf,
     cancel: &AtomicBool,
     progress: impl Fn(f32),
 ) -> anyhow::Result<()> {
     // RIFF 的长度字段只有 32 位。等到写满 4 GB 再报错，用户已经白等半天了。
     // 压缩格式不进这里：它们走管道，没有中间文件。
-    if total.saturating_mul(FRAME_BYTES) > u32::MAX as u64 {
-        let minutes = total as f64 / project.sample_rate.max(1) as f64 / 60.0;
+    if take.total.saturating_mul(take.depth.frame_bytes()) > u32::MAX as u64 {
+        let minutes = take.total as f64 / project.sample_rate.max(1) as f64 / 60.0;
         bail!(
-            "要导出的内容有 {minutes:.1} 分钟，16 bit 立体声 WAV 装不下（上限 4 GB）；\
-             缩小选区，或者改用 FLAC 之类的压缩格式"
+            "要导出的内容有 {minutes:.1} 分钟，{} 立体声 WAV 装不下（上限 4 GB）；\
+             缩小选区、把位深换成 16 bit，或者改用 FLAC 之类的压缩格式",
+            take.depth.label()
         );
     }
 
-    let mut sink = WavSink::create(output, project.sample_rate)?;
+    let mut sink = WavSink::create(output, project.sample_rate, take.depth)?;
     let written = render_into(
         &mut |block| sink.write(block),
         project,
-        start,
-        total,
-        gain,
+        take.start,
+        take.total,
+        take.gain,
         cancel,
         progress,
     );
@@ -526,6 +542,48 @@ mod tests {
             (integrated - -20.0).abs() < 0.5,
             "积分响度应约 -20 LUFS，实际 {integrated}"
         );
+        let _ = std::fs::remove_file(&output);
+    }
+
+    #[test]
+    fn twenty_four_bit_wav_has_the_right_header() {
+        let Some(project) = one_second_project() else {
+            eprintln!("跳过：缺少 testdata/tone.wav");
+            return;
+        };
+        let output = temp_output("24bit");
+        let options = RenderOptions {
+            depth: BitDepth::Bits24,
+            ..Default::default()
+        };
+        render(
+            &project,
+            None,
+            &output,
+            options,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+
+        let bytes = std::fs::read(&output).unwrap();
+        // 44 字节头 + 每帧 2 声道 × 3 字节。
+        assert_eq!(bytes.len() as u64, 44 + RATE as u64 * 6);
+        assert_eq!(
+            u16::from_le_bytes([bytes[32], bytes[33]]),
+            6,
+            "头里的块对齐应当是 6 字节"
+        );
+        assert_eq!(
+            u16::from_le_bytes([bytes[34], bytes[35]]),
+            24,
+            "头里的位深应当是 24"
+        );
+
+        let samples = decode_all(&output);
+        assert_eq!(samples.len() / 2, RATE as usize, "24 bit 也要能解回整段");
+        let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+        assert!(peak > 0.01, "24 bit 导出的文件不该是静音");
         let _ = std::fs::remove_file(&output);
     }
 

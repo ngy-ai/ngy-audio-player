@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use gpui_kit::*;
 
-use ngy_audio_engine::export::ExportFormat;
+use ngy_audio_engine::export::{BitDepth, ExportFormat};
 use ngy_daw::engine::{Normalize, RenderOptions};
 use ngy_daw::time::{Frames, frames_to_seconds, seconds_to_frames};
 
@@ -164,6 +164,7 @@ impl PlayerView {
         let options = RenderOptions {
             format,
             normalize: self.export_normalize,
+            depth: self.export_depth,
         };
 
         let project = self.project.clone();
@@ -305,6 +306,37 @@ pub(super) fn saved_normalize() -> Normalize {
         Some("peak") => Normalize::Peak { target_db: -1.0 },
         Some("loudness") => Normalize::Loudness { target_lufs: -14.0 },
         _ => Normalize::Off,
+    }
+}
+
+/// 位深轮换：16 bit ↔ 24 bit。只对 WAV 有意义。
+pub(super) fn next_depth(depth: BitDepth) -> BitDepth {
+    match depth {
+        BitDepth::Bits16 => BitDepth::Bits24,
+        BitDepth::Bits24 => BitDepth::Bits16,
+    }
+}
+
+pub(super) fn depth_menu_label(depth: BitDepth) -> &'static str {
+    match depth {
+        BitDepth::Bits16 => "导出位深（WAV）：16 bit",
+        BitDepth::Bits24 => "导出位深（WAV）：24 bit",
+    }
+}
+
+/// 设置文件里的值。
+pub(super) fn depth_setting(depth: BitDepth) -> &'static str {
+    match depth {
+        BitDepth::Bits16 => "16",
+        BitDepth::Bits24 => "24",
+    }
+}
+
+/// 启动时读回上次选的位深。认不出来的值退回 16 bit。
+pub(super) fn saved_depth() -> BitDepth {
+    match read_setting("daw.export.depth").as_deref() {
+        Some("24") => BitDepth::Bits24,
+        _ => BitDepth::Bits16,
     }
 }
 

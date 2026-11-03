@@ -36,7 +36,7 @@ pub(super) fn encode(
         File::create(output).with_context(|| format!("创建文件失败：{}", output.display()))?;
     let mut writer = BufWriter::new(file);
     // 先写一个长度待定的头，流完了再回填：解码前不知道总帧数。
-    write_header(&mut writer, rate, 0).context("写入 WAV 头失败")?;
+    write_header(&mut writer, rate, 0, BITS).context("写入 WAV 头失败")?;
 
     let mut frames: u64 = 0;
     loop {
@@ -64,7 +64,8 @@ pub(super) fn encode(
     writer.flush().context("写入 WAV 数据失败")?;
     let mut file = writer.into_inner().map_err(|error| error.into_error())?;
     file.seek(SeekFrom::Start(0)).context("回填 WAV 头失败")?;
-    write_header(&mut file, rate, (frames * FRAME_BYTES) as u32).context("回填 WAV 头失败")?;
+    write_header(&mut file, rate, (frames * FRAME_BYTES) as u32, BITS)
+        .context("回填 WAV 头失败")?;
     file.flush().context("写入 WAV 数据失败")?;
     progress(Some(1.0));
     Ok(())
@@ -77,9 +78,10 @@ pub(crate) fn write_header(
     writer: &mut impl Write,
     rate: u32,
     data_len: u32,
+    bits: u16,
 ) -> std::io::Result<()> {
-    let block_align = CHANNELS * BITS / 8;
-    let byte_rate = rate * block_align as u32;
+    let block_align = CHANNELS * bits.div_ceil(8);
+    let byte_rate = rate * u32::from(block_align);
 
     writer.write_all(b"RIFF")?;
     writer.write_all(&(HEADER_LEN - 8 + data_len).to_le_bytes())?;
@@ -91,7 +93,7 @@ pub(crate) fn write_header(
     writer.write_all(&rate.to_le_bytes())?;
     writer.write_all(&byte_rate.to_le_bytes())?;
     writer.write_all(&block_align.to_le_bytes())?;
-    writer.write_all(&BITS.to_le_bytes())?;
+    writer.write_all(&bits.to_le_bytes())?;
     writer.write_all(b"data")?;
     writer.write_all(&data_len.to_le_bytes())?;
     Ok(())

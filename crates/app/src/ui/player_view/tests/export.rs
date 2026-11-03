@@ -12,6 +12,7 @@ use gpui_kit::*;
 // `use gpui_kit::*` 把 gpui 的 `test` 属性带进了作用域，会盖掉 std 的 `#[test]`。
 use core::prelude::v1::test;
 
+use ngy_audio_engine::export::BitDepth;
 use ngy_audio_engine::meta::TrackMeta;
 use ngy_daw::engine::Normalize;
 
@@ -72,6 +73,24 @@ fn export_normalize_cycles_through_the_three_modes(cx: &mut TestAppContext) {
             // 转一圈要回到关闭，不能卡在最后一个状态上。
             view.run_menu_action(MenuAction::CycleExportNormalize, window, cx);
             assert_eq!(view.export_normalize, Normalize::Off);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn export_depth_toggles_between_16_and_24_bit(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (handle, view) = open_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            assert_eq!(view.export_depth, BitDepth::Bits16, "默认 16 bit");
+            view.run_menu_action(MenuAction::CycleExportDepth, window, cx);
+            assert_eq!(view.export_depth, BitDepth::Bits24);
+            // 只有两档，再点一下要回到 16 bit。
+            view.run_menu_action(MenuAction::CycleExportDepth, window, cx);
+            assert_eq!(view.export_depth, BitDepth::Bits16);
         });
     })
     .unwrap();

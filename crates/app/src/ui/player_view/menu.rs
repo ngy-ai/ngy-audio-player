@@ -11,13 +11,17 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use ngy_audio_engine::export::BitDepth;
 use ngy_daw::engine::Normalize;
 
 use crate::shell;
 
 use super::settings::write_setting;
 use super::timeline::{FadeEdge, ViewMode};
-use super::timeline_export::{next_normalize, normalize_menu_label, normalize_setting};
+use super::timeline_export::{
+    depth_menu_label, depth_setting, next_depth, next_normalize, normalize_menu_label,
+    normalize_setting,
+};
 use super::view::PlayerView;
 
 /// 菜单栏里能触发的事情。
@@ -36,6 +40,8 @@ pub(super) enum MenuAction {
     RenderProject,
     /// 在「关闭 → 峰值 → 响度」之间轮换导出归一化方式。
     CycleExportNormalize,
+    /// 在 16 bit 与 24 bit 之间切换 WAV 导出的位深。
+    CycleExportDepth,
     /// 在文件管理器里定位上次导出的成品。
     RevealLastExport,
     /// 在「播放列表」和「多轨时间线」之间切换。
@@ -220,6 +226,11 @@ impl PlayerView {
                 );
                 cx.notify();
             }
+            MenuAction::CycleExportDepth => {
+                self.export_depth = next_depth(self.export_depth);
+                write_setting("daw.export.depth", depth_setting(self.export_depth));
+                cx.notify();
+            }
             MenuAction::RevealLastExport => self.reveal_last_export(cx),
             MenuAction::ToggleTimeline => {
                 let next = if self.mode == ViewMode::Timeline {
@@ -347,6 +358,7 @@ impl PlayerView {
         let file_view = view.clone();
         // 菜单项只能拿 `Copy` 的值，勾选状态在建菜单时就得读出来。
         let export_normalize = self.export_normalize;
+        let export_depth = self.export_depth;
         let file_menu = top("menu-file-button", "文件").dropdown_menu(move |menu, _, _| {
             menu.item(menu_item(
                 &file_view,
@@ -382,6 +394,13 @@ impl PlayerView {
                 normalize_menu_label(export_normalize),
                 None,
                 export_normalize != Normalize::Off,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::CycleExportDepth,
+                depth_menu_label(export_depth),
+                None,
+                export_depth == BitDepth::Bits24,
             ))
             .item(menu_item(
                 &file_view,

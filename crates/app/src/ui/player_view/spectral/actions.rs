@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::*;
 
-use ngy_audio_engine::export::{self, ExportFormat, ExportPlan, WavSink};
+use ngy_audio_engine::export::{self, BitDepth, ExportFormat, ExportPlan, WavSink};
 use ngy_audio_engine::meta::TrackMeta;
 use ngy_audio_engine::spectral::{self, EditSet, Mask, RepairMode, RepairOptions, SpectralConfig};
 
@@ -367,7 +367,7 @@ impl SpectralPanel {
 
             // 两段之间插一小段静音，循环播放时耳朵能立刻分出「这是另一遍」。
             let gap = vec![0.0f32; (rate as f64 * 0.2) as usize * 2];
-            let mut sink = WavSink::create(&output, rate)?;
+            let mut sink = WavSink::create(&output, rate, BitDepth::Bits16)?;
             sink.write(&original)?;
             sink.write(&gap)?;
             sink.write(&fixed)?;

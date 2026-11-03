@@ -25,6 +25,38 @@ const CHANNELS: u16 = 2;
 const BITS: u16 = 16;
 const FRAME_BYTES: u64 = (CHANNELS as u64) * (BITS as u64) / 8;
 
+/// WAV 导出的位深。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BitDepth {
+    #[default]
+    Bits16,
+    /// 母带常用：16 bit 的量化底噪在安静段听得出来。
+    Bits24,
+}
+
+impl BitDepth {
+    pub const ALL: [Self; 2] = [Self::Bits16, Self::Bits24];
+
+    pub fn bits(self) -> u16 {
+        match self {
+            Self::Bits16 => 16,
+            Self::Bits24 => 24,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bits16 => "16 bit",
+            Self::Bits24 => "24 bit",
+        }
+    }
+
+    /// 一帧（2 声道）占的字节数。
+    pub fn frame_bytes(self) -> u64 {
+        (CHANNELS as u64) * u64::from(self.bits()) / 8
+    }
+}
+
 /// 导出目标格式。
 ///
 /// WAV 由本程序直接写；其余格式交给系统 ffmpeg 编码——自己实现 FLAC / MP3
@@ -191,41 +223,44 @@ pub fn transcode(wav: &Path, format: ExportFormat, output: &Path) -> anyhow::Res
     Ok(())
 }
 
-/// 流式写 16 bit 立体声 WAV：先写占位头，边算边写，`finish` 时回填长度。
+/// 流式写立体声 WAV：先写占位头，边算边写，`finish` 时回填长度。
 ///
 /// 给离线渲染用——整首工程先在内存里攒成 `Vec<f32>` 再写，长工程会白吃几百 MB。
 pub struct WavSink {
     path: PathBuf,
     writer: BufWriter<File>,
     rate: u32,
+    depth: BitDepth,
     frames: u64,
 }
 
 impl WavSink {
-    pub fn create(path: impl Into<PathBuf>, rate: u32) -> anyhow::Result<Self> {
+    pub fn create(path: impl Into<PathBuf>, rate: u32, depth: BitDepth) -> anyhow::Result<Self> {
         let path = path.into();
         let file =
             File::create(&path).with_context(|| format!("创建文件失败：{}", path.display()))?;
         let mut writer = BufWriter::new(file);
         let rate = rate.max(1);
-        write_header(&mut writer, rate, 0).context("写入 WAV 头失败")?;
+        write_header(&mut writer, rate, 0, depth.bits()).context("写入 WAV 头失败")?;
         Ok(Self {
             path,
             writer,
             rate,
+            depth,
             frames: 0,
         })
     }
 
     /// 追加一段交错 `f32` 样本，长度不限，按帧对齐。
     pub fn write(&mut self, samples: &[f32]) -> anyhow::Result<()> {
-        let mut bytes = Vec::with_capacity(samples.len() * 2);
+        let depth = self.depth;
+        let mut bytes = Vec::with_capacity(samples.len() * usize::from(depth.bits()) / 8);
         for sample in samples {
-            bytes.extend_from_slice(&quantize(*sample));
+            push_sample(&mut bytes, *sample, depth);
         }
         self.writer.write_all(&bytes).context("写入 WAV 数据失败")?;
         self.frames += (samples.len() / 2) as u64;
-        if self.frames * FRAME_BYTES > u32::MAX as u64 {
+        if self.frames * depth.frame_bytes() > u32::MAX as u64 {
             anyhow::bail!("结果超过 4 GB，超出 WAV 能表示的长度");
         }
         Ok(())
@@ -239,7 +274,8 @@ impl WavSink {
             .into_inner()
             .map_err(|error| error.into_error())?;
         file.seek(SeekFrom::Start(0)).context("回填 WAV 头失败")?;
-        write_header(&mut file, self.rate, (self.frames * FRAME_BYTES) as u32)
+        let data_len = (self.frames * self.depth.frame_bytes()) as u32;
+        write_header(&mut file, self.rate, data_len, self.depth.bits())
             .context("回填 WAV 头失败")?;
         file.flush().context("写入 WAV 数据失败")?;
         Ok(())
@@ -296,7 +332,7 @@ pub fn export_wav(
     let file = File::create(&plan.output)
         .with_context(|| format!("创建文件失败：{}", plan.output.display()))?;
     let mut writer = BufWriter::new(file);
-    write_header(&mut writer, rate, 0).context("写入 WAV 头失败")?;
+    write_header(&mut writer, rate, 0, BITS).context("写入 WAV 头失败")?;
 
     let mut decoder = decode::open_range(&plan.source, 48_000, plan.window)?;
     let mut frames: u64 = 0;
@@ -337,7 +373,8 @@ pub fn export_wav(
     writer.flush().context("写入 WAV 数据失败")?;
     let mut file = writer.into_inner().map_err(|error| error.into_error())?;
     file.seek(SeekFrom::Start(0)).context("回填 WAV 头失败")?;
-    write_header(&mut file, rate, (frames * FRAME_BYTES) as u32).context("回填 WAV 头失败")?;
+    write_header(&mut file, rate, (frames * FRAME_BYTES) as u32, BITS)
+        .context("回填 WAV 头失败")?;
     file.flush().context("写入 WAV 数据失败")?;
     progress(1.0);
     Ok(())
@@ -346,6 +383,18 @@ pub fn export_wav(
 fn quantize(sample: f32) -> [u8; 2] {
     let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
     value.to_le_bytes()
+}
+
+/// 按位深把一个样本压成小端字节。
+fn push_sample(bytes: &mut Vec<u8>, sample: f32, depth: BitDepth) {
+    match depth {
+        BitDepth::Bits16 => bytes.extend_from_slice(&quantize(sample)),
+        BitDepth::Bits24 => {
+            let value = (sample.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32;
+            // 24 bit 就是 i32 的低三个字节，小端顺序下直接取前三个。
+            bytes.extend_from_slice(&value.to_le_bytes()[..3]);
+        }
+    }
 }
 
 /// 淡入 / 淡出系数。两端同时生效时取更小的那个，交叉处不会叠成台阶。
