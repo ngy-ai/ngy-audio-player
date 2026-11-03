@@ -9,6 +9,7 @@ use ngy_audio_engine::meta::{CoverArt, TrackMeta};
 use crate::ui::cover;
 
 use super::seek::seek_target_seconds;
+use super::timeline::ViewMode;
 use super::view::PlayerView;
 
 impl PlayerView {
@@ -87,6 +88,10 @@ impl PlayerView {
     }
 
     pub(super) fn seek_by(&mut self, delta: f64, cx: &mut Context<Self>) {
+        if self.mode == ViewMode::Timeline {
+            self.daw_seek_by(delta, cx);
+            return;
+        }
         let Some(position) = self.snapshot.as_ref().map(|snapshot| snapshot.position) else {
             return;
         };

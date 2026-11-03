@@ -1,11 +1,16 @@
 //! 播放动作：点行、点播放、打开文件、去重。
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::TestAppContext;
+use gpui_kit::component::slider::{SliderEvent, SliderValue};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::*;
+
+use ngy_audio_engine::meta::TrackMeta;
 
 // `use gpui_kit::*` 把 gpui 的 `test` 属性带进了作用域，会盖掉 std 的 `#[test]`。
 // 这一行把 std 的那个拿回来。
@@ -283,4 +288,85 @@ fn timeline_engine_is_idle_until_play_is_pressed(cx: &mut TestAppContext) {
     };
     assert_eq!(error, None, "刚进时间线不该有引擎错误");
     assert!(!playing, "刚进时间线时不该已经在播");
+}
+
+#[gpui_kit::test]
+fn timeline_slider_previews_then_seeks_and_arrow_keys_move(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
+    let handle = {
+        let slot = slot.clone();
+        cx.add_window(move |window, cx| {
+            let view = cx.new(|cx| PlayerView::new(window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            Harness { view }
+        })
+    };
+    let view = slot.borrow().clone().expect("视图没有建出来");
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            let mut meta = TrackMeta::placeholder(Path::new("mix.wav"));
+            meta.duration = Some(Duration::from_secs(30));
+            view.add_track_from_meta(&meta, window, cx);
+            view.set_view_mode(ViewMode::Timeline, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    if cx.update(|app| view.read(app).daw.is_none()) {
+        eprintln!("跳过：没有可用的音频输出设备");
+        return;
+    }
+
+    // 拖到 1/4 只更新预览，不应立刻重开各轨解码器。
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |view, cx| {
+            view.progress.update(cx, |_, cx| {
+                cx.emit(SliderEvent::Change(SliderValue::Single(0.25)));
+            });
+        });
+    })
+    .unwrap();
+    let (scrubbing, preview, actual) = cx.update(|app| {
+        let view = view.read(app);
+        (
+            view.scrubbing,
+            view.daw_position(),
+            view.daw.as_ref().map(|engine| engine.position_seconds()),
+        )
+    });
+    assert!(scrubbing);
+    assert_eq!(preview, 7.5);
+    assert_eq!(actual, Some(0.0), "拖动中不该真的 seek");
+
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |view, cx| {
+            view.progress.update(cx, |_, cx| {
+                cx.emit(SliderEvent::Release(SliderValue::Single(0.5)));
+            });
+        });
+    })
+    .unwrap();
+    assert!(!cx.update(|app| view.read(app).scrubbing));
+
+    let mut actual = 0.0;
+    for _ in 0..50 {
+        actual = cx.update(|app| {
+            view.read(app)
+                .daw
+                .as_ref()
+                .map(|engine| engine.position_seconds())
+                .unwrap_or(0.0)
+        });
+        if (actual - 15.0).abs() < 0.1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!((actual - 15.0).abs() < 0.1, "实际定位到 {actual}");
+
+    // 时间线里的普通左方向键走 DAW，从 15 秒退到 10 秒。
+    cx.simulate_keystrokes(handle.into(), "left");
+    let target = cx.update(|app| view.read(app).daw_position());
+    assert_eq!(target, 10.0);
 }

@@ -120,8 +120,13 @@ impl PlayerView {
         // 频谱视图用的是同一个播放器，不用停。
         let touches_timeline = self.mode == ViewMode::Timeline || mode == ViewMode::Timeline;
         self.mode = mode;
-        if touches_timeline && let Some(player) = &self.player {
-            player.set_paused(true);
+        if touches_timeline {
+            // 两套引擎的秒数不能互相沿用，切换时把预览与待落定命令一起丢掉。
+            self.scrubbing = false;
+            self.seek_pending = None;
+            if let Some(player) = &self.player {
+                player.set_paused(true);
+            }
         }
         match mode {
             ViewMode::Timeline => {
@@ -165,6 +170,8 @@ impl PlayerView {
         // 新工程不是「上一份工程的一步编辑」，撤销不该退回去。
         self.undo.clear();
         self.redo.clear();
+        self.scrubbing = false;
+        self.seek_pending = None;
         self.track_sliders.clear();
         if let Some(engine) = &self.daw {
             engine.set_project(self.project.clone());
@@ -181,11 +188,41 @@ impl PlayerView {
         cx.notify();
     }
 
-    pub(super) fn daw_rewind(&mut self, cx: &mut Context<Self>) {
-        if let Some(engine) = &self.daw {
-            engine.seek(0);
+    /// 界面显示的播放头：拖动预览或刚发出的定位命令优先于尚未落定的引擎读数。
+    pub(super) fn daw_position(&self) -> f64 {
+        if let Some((target, _)) = self.seek_pending {
+            return target;
         }
+        self.daw
+            .as_ref()
+            .map(|engine| engine.position_seconds())
+            .unwrap_or(0.0)
+    }
+
+    pub(super) fn daw_seek_to(&mut self, seconds: f64, cx: &mut Context<Self>) {
+        let length = self.project.length();
+        if length == 0 {
+            return;
+        }
+        let rate = self.project.sample_rate;
+        let seconds = if seconds.is_finite() { seconds } else { 0.0 };
+        let frames = seconds_to_frames(seconds, rate).min(length);
+        let Some(engine) = &self.daw else {
+            return;
+        };
+        engine.seek(frames);
+        self.seek_pending = Some((frames_to_seconds(frames, rate), Instant::now()));
+        self.scrubbing = false;
         cx.notify();
+    }
+
+    pub(super) fn daw_seek_by(&mut self, delta: f64, cx: &mut Context<Self>) {
+        let target = self.daw_position() + delta;
+        self.daw_seek_to(target, cx);
+    }
+
+    pub(super) fn daw_rewind(&mut self, cx: &mut Context<Self>) {
+        self.daw_seek_to(0.0, cx);
     }
 
     pub(super) fn zoom_timeline(&mut self, factor: f32, cx: &mut Context<Self>) {
@@ -208,11 +245,7 @@ impl PlayerView {
 
     /// 把视口滚到播放头附近。留 120px 左边距，播放头不会贴在视口边缘。
     pub(super) fn follow_playhead(&mut self, cx: &mut Context<Self>) {
-        let seconds = self
-            .daw
-            .as_ref()
-            .map(|engine| engine.position_seconds())
-            .unwrap_or(0.0);
+        let seconds = self.daw_position();
         let x = (seconds as f32 * self.timeline_zoom - 120.0).max(0.0);
         self.timeline_scroll.set_offset(point(px(x), px(0.0)));
         cx.notify();

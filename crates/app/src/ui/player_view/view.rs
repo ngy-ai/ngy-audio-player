@@ -205,6 +205,29 @@ impl PlayerView {
                     SliderEvent::Release(value) => (value_value(value), true),
                 };
                 let Some(ratio) = value else { return };
+                if this.mode == ViewMode::Timeline {
+                    let duration =
+                        frames_to_seconds(this.project.length(), this.project.sample_rate);
+                    if duration <= 0.0 || this.daw.is_none() {
+                        this.scrubbing = false;
+                        this.seek_pending = None;
+                        return;
+                    }
+                    let target = if ratio.is_finite() {
+                        (ratio as f64 * duration).clamp(0.0, duration)
+                    } else {
+                        0.0
+                    };
+                    if released {
+                        this.daw_seek_to(target, cx);
+                    } else {
+                        // 只预览，不发命令；松手才重建各轨解码器。
+                        this.scrubbing = true;
+                        this.seek_pending = Some((target, Instant::now()));
+                        cx.notify();
+                    }
+                    return;
+                }
                 // 没有在播的曲目、或者时长还没出来时，滑块本来就该是灰的；
                 // 这里再守一道，免得叠在上面的键盘 / 无障碍操作把它拨出个假位置。
                 if !this.can_seek() {
@@ -418,11 +441,19 @@ impl PlayerView {
             if !self.scrubbing {
                 let rate = self.project.sample_rate;
                 let total = frames_to_seconds(self.project.length(), rate);
-                let head = self
+                let mut head = self
                     .daw
                     .as_ref()
                     .map(|engine| engine.position_seconds())
                     .unwrap_or(0.0);
+                // 与播放器一样，等混音线程真正落到目标附近再交回真实位置。
+                if let Some((target, at)) = self.seek_pending {
+                    if (head - target).abs() < 0.25 || at.elapsed() > SEEK_SETTLE_TIMEOUT {
+                        self.seek_pending = None;
+                    } else {
+                        head = target;
+                    }
+                }
                 let ratio = if total > 0.0 {
                     (head / total).clamp(0.0, 1.0)
                 } else {

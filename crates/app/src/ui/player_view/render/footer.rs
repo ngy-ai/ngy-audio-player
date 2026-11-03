@@ -25,13 +25,14 @@ impl PlayerView {
         // 时间线模式下播放列表的 snapshot 不更新，位置要改读 DAW 的播放头。
         let (position, duration, can_seek) = if timeline {
             let rate = self.project.sample_rate;
-            let head = self
-                .daw
-                .as_ref()
-                .map(|engine| engine.position_seconds())
-                .unwrap_or(0.0);
-            // 进度条还没接 DAW 的 seek，先置灰，免得拖出一个假位置。
-            (head, frames_to_seconds(self.project.length(), rate), false)
+            let length = self.project.length();
+            let head = self.daw_position();
+            // 有工程且有输出引擎时，拖动预览、松手定位。
+            (
+                head,
+                frames_to_seconds(length, rate),
+                length > 0 && self.daw.is_some(),
+            )
         } else {
             (
                 self.snapshot
