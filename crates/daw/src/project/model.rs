@@ -274,6 +274,44 @@ impl Track {
     pub fn end(&self) -> Frames {
         self.clips.iter().map(Clip::end).max().unwrap_or_default()
     }
+
+    /// 相邻片段的重叠区间，交叉淡化按这个算。
+    ///
+    /// 只比较按起点排序后的相邻两段：三段首尾相接式的重叠，中间那段会和
+    /// 前后各算一次，已经够用，不必处理更复杂的拓扑。
+    pub fn overlaps(&self) -> Vec<ClipOverlap> {
+        let mut clips: Vec<&Clip> = self.clips.iter().filter(|clip| clip.length > 0).collect();
+        clips.sort_by_key(|clip| clip.start);
+
+        let mut overlaps = Vec::new();
+        for pair in clips.windows(2) {
+            let (before, after) = (pair[0], pair[1]);
+            // 后段起点落进前段区间才算重叠；后段整段都在前段里时取后段长度。
+            let length = before.end().saturating_sub(after.start).min(after.length);
+            if length > 0 {
+                overlaps.push(ClipOverlap {
+                    before: before.id,
+                    after: after.id,
+                    start: after.start,
+                    length,
+                });
+            }
+        }
+        overlaps
+    }
+}
+
+/// 同轨相邻片段的重叠区间。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipOverlap {
+    /// 先开始的那段。
+    pub before: u64,
+    /// 后开始的那段。
+    pub after: u64,
+    /// 重叠起点（工程帧）。
+    pub start: Frames,
+    /// 重叠长度（工程帧）。
+    pub length: Frames,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -564,6 +602,56 @@ mod tests {
         let clips = &project.track(track).unwrap().clips;
         assert_eq!(clips[0].fade_in, 300);
         assert_eq!(clips[1].fade_out, 700);
+    }
+
+    #[test]
+    fn overlapping_clips_report_the_crossfade_span() {
+        let mut project = project();
+        let track = project.add_track("轨 1");
+        let first = project
+            .add_clip(track, Clip::new("a.wav".into(), 0, 1000))
+            .unwrap();
+        let second = project
+            .add_clip(track, Clip::new("b.wav".into(), 800, 1000))
+            .unwrap();
+
+        let overlaps = project.track(track).unwrap().overlaps();
+        assert_eq!(overlaps.len(), 1);
+        assert_eq!(overlaps[0].before, first);
+        assert_eq!(overlaps[0].after, second);
+        assert_eq!(overlaps[0].start, 800);
+        assert_eq!(overlaps[0].length, 200);
+    }
+
+    #[test]
+    fn clips_that_only_touch_do_not_crossfade() {
+        let mut project = project();
+        let track = project.add_track("轨 1");
+        project
+            .add_clip(track, Clip::new("a.wav".into(), 0, 1000))
+            .unwrap();
+        project
+            .add_clip(track, Clip::new("b.wav".into(), 1000, 500))
+            .unwrap();
+
+        assert!(project.track(track).unwrap().overlaps().is_empty());
+    }
+
+    #[test]
+    fn a_clip_inside_another_is_clamped_to_its_own_length() {
+        let mut project = project();
+        let track = project.add_track("轨 1");
+        project
+            .add_clip(track, Clip::new("a.wav".into(), 0, 4000))
+            .unwrap();
+        project
+            .add_clip(track, Clip::new("b.wav".into(), 500, 1000))
+            .unwrap();
+
+        let overlaps = project.track(track).unwrap().overlaps();
+        assert_eq!(overlaps.len(), 1);
+        // 后段整段都在前段里，重叠长度只能是后段自己的长度。
+        assert_eq!(overlaps[0].length, 1000);
     }
 
     #[test]

@@ -327,6 +327,24 @@ impl PlayerView {
             row = row.child(element);
         }
 
+        // 重叠区画一层淡色：这里会自动做等功率交叉淡化，不写进片段的淡化字段。
+        for overlap in track.overlaps() {
+            let left = frames_to_seconds(overlap.start, rate) as f32 * zoom;
+            let width = (frames_to_seconds(overlap.length, rate) as f32 * zoom).max(1.0);
+            row = row.child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(8.0))
+                    .w(px(width))
+                    .h(px(TRACK_HEIGHT - 20.0))
+                    .bg(primary.opacity(0.12))
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(primary.opacity(0.35)),
+            );
+        }
+
         row.into_any_element()
     }
 }

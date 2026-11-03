@@ -112,13 +112,28 @@ impl TrackStream {
     fn new(track: &Track, any_solo: bool, project_rate: u32, from: Frames) -> Self {
         let gain = track.gain_factor(any_solo);
         let (left, right) = track.balance();
+        // 同轨相邻片段重叠的地方做自动交叉淡化，不写进工程数据：
+        // 拖动片段时重叠随位置变化，存下来反而会和用户手设的淡化打架。
+        let overlaps = track.overlaps();
         Self {
             id: track.id,
             clips: track
                 .clips
                 .iter()
                 .filter(|clip| clip.length > 0)
-                .map(|clip| ClipStream::new(clip, project_rate, from))
+                .map(|clip| {
+                    let cross_in = overlaps
+                        .iter()
+                        .find(|overlap| overlap.after == clip.id)
+                        .map(|overlap| overlap.length)
+                        .unwrap_or(0);
+                    let cross_out = overlaps
+                        .iter()
+                        .find(|overlap| overlap.before == clip.id)
+                        .map(|overlap| overlap.length)
+                        .unwrap_or(0);
+                    ClipStream::new(clip, project_rate, from, cross_in, cross_out)
+                })
                 .collect(),
             left_gain: gain * left,
             right_gain: gain * right,
@@ -155,6 +170,10 @@ struct ClipStream {
     cursor: Frames,
     /// 片段自己的线性增益，避免每帧算一次 `powf`。
     clip_gain: f32,
+    /// 与前一段重叠的长度，重叠区做淡入。
+    cross_in: Frames,
+    /// 与后一段重叠的长度，重叠区做淡出。
+    cross_out: Frames,
     decoder: Option<Box<dyn Decoder>>,
     resampler: Option<StreamResampler>,
     /// 重采样之后、还没被混音取走的交错样本。
@@ -163,7 +182,13 @@ struct ClipStream {
 }
 
 impl ClipStream {
-    fn new(clip: &Clip, project_rate: u32, from: Frames) -> Self {
+    fn new(
+        clip: &Clip,
+        project_rate: u32,
+        from: Frames,
+        cross_in: Frames,
+        cross_out: Frames,
+    ) -> Self {
         // 从 `from` 开始播时，片段内游标要跟着跳到对应位置，
         // 否则 seek 之后会先把片段开头再放一遍。
         let cursor = from.saturating_sub(clip.start).min(clip.length);
@@ -172,11 +197,32 @@ impl ClipStream {
             project_rate: project_rate.max(1),
             cursor,
             clip_gain: clip.gain_factor(),
+            cross_in,
+            cross_out,
             decoder: None,
             resampler: None,
             ready: Vec::new(),
             eof: false,
         }
+    }
+
+    /// 重叠区的等功率交叉淡化系数。
+    ///
+    /// 不相关信号做线性交叉会在中点掉 3 dB，`sin` 曲线让两段功率之和保持恒定。
+    fn crossfade_gain(&self, position: Frames) -> f32 {
+        let mut gain = 1.0f32;
+        if self.cross_in > 0 && position < self.cross_in {
+            let t = position as f32 / self.cross_in as f32;
+            gain = (t * std::f32::consts::FRAC_PI_2).sin();
+        }
+        if self.cross_out > 0 {
+            let remaining = self.clip.length.saturating_sub(position);
+            if remaining < self.cross_out {
+                let t = remaining as f32 / self.cross_out as f32;
+                gain = gain.min((t * std::f32::consts::FRAC_PI_2).sin());
+            }
+        }
+        gain
     }
 
     fn mix_into(
@@ -207,7 +253,11 @@ impl ClipStream {
         let base = offset_in_block * 2;
         for index in 0..available {
             let position = self.cursor + index as u64;
-            let fade = self.clip.fade_factor(position);
+            // 手设的淡化和自动交叉各自衰减，取更小的那个：谁淡得多听谁的。
+            let fade = self
+                .clip
+                .fade_factor(position)
+                .min(self.crossfade_gain(position));
             let gain = self.clip_gain * fade;
             out[base + index * 2] += self.ready[index * 2] * gain * left_gain;
             out[base + index * 2 + 1] += self.ready[index * 2 + 1] * gain * right_gain;
@@ -443,5 +493,26 @@ mod tests {
         assert!(soft_limit(4.0) <= 1.0);
         assert!(soft_limit(-4.0) >= -1.0);
         assert!(soft_limit(0.95) > 0.9);
+    }
+
+    #[test]
+    fn crossfade_in_rises_as_a_quarter_sine() {
+        let clip = Clip::new("a.wav".into(), 0, 1000);
+        let stream = ClipStream::new(&clip, RATE, 0, 1000, 0);
+
+        assert!(stream.crossfade_gain(0).abs() < 1e-6, "起点应当静音");
+        // 中点：sin(45°) ≈ 0.7071，两段功率加起来才恒定。
+        assert!((stream.crossfade_gain(500) - 0.707_106_77).abs() < 1e-4);
+        assert!(stream.crossfade_gain(999) > 0.999, "快到末端应当接近满音量");
+    }
+
+    #[test]
+    fn crossfade_out_falls_to_silence_at_the_end() {
+        let clip = Clip::new("a.wav".into(), 0, 1000);
+        let stream = ClipStream::new(&clip, RATE, 0, 0, 1000);
+
+        assert!(stream.crossfade_gain(0) > 0.999);
+        assert!((stream.crossfade_gain(500) - 0.707_106_77).abs() < 1e-4);
+        assert!(stream.crossfade_gain(1000).abs() < 1e-6);
     }
 }

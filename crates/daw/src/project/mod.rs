@@ -5,5 +5,5 @@
 mod model;
 mod persist;
 
-pub use model::{Clip, FORMAT_VERSION, MAX_GAIN_DB, MIN_GAIN_DB, Project, Track};
+pub use model::{Clip, ClipOverlap, FORMAT_VERSION, MAX_GAIN_DB, MIN_GAIN_DB, Project, Track};
 pub use persist::{load, save};
