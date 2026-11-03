@@ -3,6 +3,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use ngy_daw::time::frames_to_seconds;
@@ -126,12 +127,31 @@ impl PlayerView {
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_render(cx))),
                     )
                     .into_any_element(),
-                None => Button::new("daw-render")
-                    .ghost()
-                    .label("导出…")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.render_project_dialog(window, cx)),
+                None => h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Button::new("daw-render")
+                            .ghost()
+                            .label(if self.export_range.is_some() {
+                                "导出区间…"
+                            } else {
+                                "导出…"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.render_project_dialog(window, cx)
+                            })),
                     )
+                    .when(self.export_range.is_some(), |row| {
+                        row.child(
+                            Button::new("daw-render-range-clear")
+                                .ghost()
+                                .label("清除选区")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.clear_export_range(cx)),
+                                ),
+                        )
+                    })
                     .into_any_element(),
             })
             .child(

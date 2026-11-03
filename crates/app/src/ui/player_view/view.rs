@@ -15,7 +15,7 @@ use ngy_audio_engine::meta::TrackMeta;
 use ngy_audio_engine::{PlaybackState, Player, Snapshot};
 use ngy_daw::engine::DawEngine;
 use ngy_daw::project::Project;
-use ngy_daw::time::frames_to_seconds;
+use ngy_daw::time::{Frames, frames_to_seconds};
 
 use crate::instance;
 use crate::shell;
@@ -121,6 +121,8 @@ pub struct PlayerView {
     pub(super) daw_notice: Option<(String, Instant)>,
     /// 正在跑的工程导出。`None` 表示没有导出在跑。
     pub(super) render_job: Option<RenderJob>,
+    /// 标尺上拖出来的导出区间（工程帧）。`None` 表示整条时间线。
+    pub(super) export_range: Option<(Frames, Frames)>,
     /// 撤销 / 重做栈：存整份工程快照。工程只有几 KB，比维护编辑命令表省事得多。
     pub(super) undo: Vec<Project>,
     pub(super) redo: Vec<Project>,
@@ -302,6 +304,7 @@ impl PlayerView {
             timeline_fade_x: Rc::new(Cell::new(None)),
             daw_notice: None,
             render_job: None,
+            export_range: None,
             undo: Vec::new(),
             redo: Vec::new(),
             timeline_scroll: ScrollHandle::new(),

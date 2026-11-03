@@ -1,5 +1,8 @@
 //! 右侧画布：标尺、轨道行与播放头，一起横向滚动。
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::*;
 use gpui_kit::*;
 
@@ -7,6 +10,7 @@ use ngy_daw::time::frames_to_seconds;
 
 use super::super::view::PlayerView;
 use super::metrics::{MIN_TICK_GAP, RULER_HEIGHT};
+use super::types::RangeDrag;
 
 impl PlayerView {
     pub(super) fn render_timeline_canvas(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -31,16 +35,45 @@ impl PlayerView {
 
         // `flex_none` 不能省：外层是横向滚动容器，画布作为 flex 子项会被压回视口宽，
         // 滚动范围就只剩一屏，时间线后半段拖不过去。
-        let mut canvas = v_flex().w(px(width)).flex_none().relative();
+        let mut canvas = v_flex()
+            .id("daw-canvas-content")
+            .w(px(width))
+            .flex_none()
+            .relative()
+            // 从标尺拖出来时才知道选区：拖到哪儿就把选区改到哪儿，
+            // 松手时停在最后那个位置上，不需要额外的落点事件。
+            .on_drag_move::<RangeDrag>({
+                let view = cx.entity().downgrade();
+                move |event, _, cx| {
+                    let current: f32 = (event.event.position.x - event.bounds.origin.x).into();
+                    let Some(anchor) = event.drag(cx).anchor.get() else {
+                        return;
+                    };
+                    view.update(cx, |this, cx| this.set_export_range(anchor, current, cx))
+                        .ok();
+                }
+            });
 
         // —— 标尺 ——
         let mut ruler = div()
+            .id("daw-ruler")
             .h(px(RULER_HEIGHT))
             .w_full()
             .relative()
             .border_b_1()
             .border_color(border)
-            .bg(muted.opacity(0.2));
+            .bg(muted.opacity(0.2))
+            .cursor_pointer()
+            .on_drag(
+                RangeDrag {
+                    anchor: Rc::new(Cell::new(None)),
+                },
+                |drag, position, _, cx| {
+                    // `position` 相对画布：画布左边缘就是 0 秒，不用再减偏移。
+                    drag.anchor.set(Some(f32::from(position.x)));
+                    cx.new(|_| drag.clone())
+                },
+            );
         let step = tick_step(zoom);
         let mut tick = 0.0f64;
         // 上限只是防呆：极端缩放时别生成几万个元素。
@@ -72,6 +105,24 @@ impl PlayerView {
         // —— 轨道行 ——
         for track in &self.project.tracks {
             canvas = canvas.child(self.render_track_row(track, rate, zoom, cx));
+        }
+
+        // —— 导出选区 ——
+        if let Some((start, end)) = self.export_range {
+            let left = frames_to_seconds(start, rate) as f32 * zoom;
+            let width = (frames_to_seconds(end.saturating_sub(start), rate) as f32 * zoom).max(1.0);
+            canvas = canvas.child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .w(px(width))
+                    .bg(primary.opacity(0.1))
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(primary.opacity(0.6)),
+            );
         }
 
         // —— 播放头 ——

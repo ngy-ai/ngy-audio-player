@@ -1,4 +1,4 @@
-//! 时间线里跨文件共用的小类型：视图模式与淡化把手的拖拽载荷。
+//! 时间线里跨文件共用的小类型：视图模式与各种拖拽载荷。
 
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -52,5 +52,26 @@ impl Render for FadeDrag {
             .border_color(cx.theme().border)
             .text_xs()
             .child(self.edge.label())
+    }
+}
+
+/// 在标尺上拖出导出区间时带的数据。
+#[derive(Clone)]
+pub(crate) struct RangeDrag {
+    /// 按下点相对画布的横坐标。拖动过程中与当前位置一起换算成帧区间。
+    pub(super) anchor: std::rc::Rc<std::cell::Cell<Option<f32>>>,
+}
+
+impl Render for RangeDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .child("导出区间")
     }
 }

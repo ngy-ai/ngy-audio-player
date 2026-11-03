@@ -50,7 +50,7 @@ fn renders_two_tracks_at_project_rate() {
     );
 
     let output = temp_output("two-tracks");
-    render_wav(&project, &output, &AtomicBool::new(false), |_| {}).unwrap();
+    render_wav(&project, None, &output, &AtomicBool::new(false), |_| {}).unwrap();
 
     // 头里写的长度要和实际数据一致：44 字节头 + 每帧 2 声道 × 2 字节。
     let bytes = std::fs::metadata(&output).unwrap().len();
@@ -98,6 +98,7 @@ fn compressed_formats_go_through_ffmpeg() {
     let output = temp_output("flac").with_extension("flac");
     render(
         &project,
+        None,
         &output,
         ExportFormat::Flac,
         &AtomicBool::new(false),
@@ -126,7 +127,7 @@ fn material_shorter_than_the_clip_leaves_trailing_silence() {
     assert_eq!(project.length(), RATE as u64 * 2);
 
     let output = temp_output("short-material");
-    render_wav(&project, &output, &AtomicBool::new(false), |_| {}).unwrap();
+    render_wav(&project, None, &output, &AtomicBool::new(false), |_| {}).unwrap();
 
     let mut decoder = decode::open(&output, RATE).unwrap();
     let mut samples = Vec::new();

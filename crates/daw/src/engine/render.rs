@@ -1,4 +1,4 @@
-//! 离线渲染：把整份工程混成一个 16 bit 立体声 WAV。
+//! 离线渲染：把整份工程（或其中一段）混成一个 WAV。
 //!
 //! 踩的是实时播放同一套 [`Mixer`]，区别只在时钟——这里自己按块推进，
 //! 不必等设备回调，所以能比实时快得多。
@@ -18,12 +18,14 @@ use super::mixer::Mixer;
 use crate::project::Project;
 use crate::time::Frames;
 
-/// 把整份工程渲染成 `format`。WAV 直接写盘；其余格式先渲染成临时 WAV 再交给 ffmpeg。
+/// 把整份工程（或 `range` 指定的那一段）渲染成 `format`。
 ///
-/// `progress` 到 1.0 就表示混音写完了；编码那一段没有进度可报，也不能取消——
-/// ffmpeg 子进程要跑完，硬杀只会留下一个打不开的文件。
+/// WAV 直接写盘；其余格式先渲染成临时 WAV 再交给 ffmpeg。`progress` 到 1.0
+/// 就表示混音写完了；编码那一段没有进度可报，也不能取消——ffmpeg 子进程要跑完，
+/// 硬杀只会留下一个打不开的文件。
 pub fn render(
     project: &Project,
+    range: Option<(Frames, Frames)>,
     output: impl Into<PathBuf>,
     format: ExportFormat,
     cancel: &AtomicBool,
@@ -31,7 +33,7 @@ pub fn render(
 ) -> anyhow::Result<()> {
     let output = output.into();
     if format == ExportFormat::Wav {
-        return render_wav(project, output, cancel, progress);
+        return render_wav(project, range, output, cancel, progress);
     }
     // 编码器缺失要早点说，别白渲染一遍再失败。
     if !format.available() {
@@ -51,7 +53,7 @@ pub fn render(
             .map(|elapsed| elapsed.as_nanos())
             .unwrap_or(0)
     ));
-    let written = render_wav(project, temp.as_path(), cancel, progress);
+    let written = render_wav(project, range, temp.as_path(), cancel, progress);
     if let Err(error) = written {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
@@ -62,23 +64,31 @@ pub fn render(
     encoded
 }
 
-/// 把整份工程渲染到 `output`。`progress` 收到 0..1 的比例。
+/// 把工程（或 `range` 那一段）渲染成 16 bit 立体声 WAV。`progress` 收到 0..1 的比例。
 ///
+/// `range` 以工程帧给出，超出工程长度的部分会被截掉；`None` 表示整条时间线。
 /// 渲染失败或被取消时删掉半截文件：中途停下的结果对用户没有价值，
 /// 留着只会让人以为导出成功了。
 pub fn render_wav(
     project: &Project,
+    range: Option<(Frames, Frames)>,
     output: impl Into<PathBuf>,
     cancel: &AtomicBool,
     progress: impl Fn(f32),
 ) -> anyhow::Result<()> {
-    let total = project.length();
+    let (start, total) = match range {
+        Some((start, end)) => {
+            let end = end.min(project.length());
+            (start.min(end), end.saturating_sub(start))
+        }
+        None => (0, project.length()),
+    };
     if total == 0 {
-        bail!("工程里还没有片段，没有可导出的内容");
+        bail!("没有可导出的内容：工程是空的，或者选区长度为零");
     }
 
     let mut sink = WavSink::create(output, project.sample_rate)?;
-    match render_into(&mut sink, project, total, cancel, progress) {
+    match render_into(&mut sink, project, start, total, cancel, progress) {
         Ok(()) => sink.finish(),
         Err(error) => {
             sink.abort();
@@ -90,11 +100,13 @@ pub fn render_wav(
 fn render_into(
     sink: &mut WavSink,
     project: &Project,
+    start: Frames,
     total: Frames,
     cancel: &AtomicBool,
     progress: impl Fn(f32),
 ) -> anyhow::Result<()> {
-    let mut mixer = Mixer::new(project, 0);
+    // 从选区开头起步：混音器会把每条轨的解码游标直接对到那里。
+    let mut mixer = Mixer::new(project, start);
     // 复用一个缓冲，别每块都重新分配。
     let mut block = Vec::new();
     let mut written: Frames = 0;
@@ -159,7 +171,7 @@ mod tests {
             return;
         };
         let output = temp_output("basic");
-        render_wav(&project, &output, &AtomicBool::new(false), |_| {}).unwrap();
+        render_wav(&project, None, &output, &AtomicBool::new(false), |_| {}).unwrap();
 
         let samples = decode_all(&output);
         // 工程长度多少就写多少：末尾不补静音，也不多截一段。
@@ -177,7 +189,7 @@ mod tests {
         };
         let output = temp_output("progress");
         let seen = std::cell::Cell::new(0.0f32);
-        render_wav(&project, &output, &AtomicBool::new(false), |value| {
+        render_wav(&project, None, &output, &AtomicBool::new(false), |value| {
             assert!(value >= seen.get(), "进度不该倒退：{value}");
             seen.set(value);
         })
@@ -194,15 +206,62 @@ mod tests {
         };
         let output = temp_output("cancel");
         let cancel = AtomicBool::new(true);
-        assert!(render_wav(&project, &output, &cancel, |_| {}).is_err());
+        assert!(render_wav(&project, None, &output, &cancel, |_| {}).is_err());
         assert!(!output.exists(), "取消后不该留下半截文件");
+    }
+
+    #[test]
+    fn range_limits_what_gets_written() {
+        let Some(project) = one_second_project() else {
+            eprintln!("跳过：缺少 testdata/tone.wav");
+            return;
+        };
+        let output = temp_output("range");
+        // 0.25–0.75 秒：导出 0.5 秒，起点之后的内容才对。
+        let range = (RATE as u64 / 4, RATE as u64 * 3 / 4);
+        render_wav(
+            &project,
+            Some(range),
+            &output,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+
+        let samples = decode_all(&output);
+        assert_eq!(samples.len() / 2, RATE as usize / 2, "只该导出选区长度");
+        let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+        assert!(peak > 0.01, "选区里应当有声音");
+        let _ = std::fs::remove_file(&output);
+    }
+
+    #[test]
+    fn range_past_the_end_is_clamped() {
+        let Some(project) = one_second_project() else {
+            eprintln!("跳过：缺少 testdata/tone.wav");
+            return;
+        };
+        let output = temp_output("clamp");
+        let range = (0, RATE as u64 * 10);
+        render_wav(
+            &project,
+            Some(range),
+            &output,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+
+        let samples = decode_all(&output);
+        assert_eq!(samples.len() / 2, RATE as usize, "超出工程长度的部分要截掉");
+        let _ = std::fs::remove_file(&output);
     }
 
     #[test]
     fn empty_project_is_an_error_and_writes_nothing() {
         let project = Project::new("空", RATE);
         let output = temp_output("empty");
-        assert!(render_wav(&project, &output, &AtomicBool::new(false), |_| {}).is_err());
+        assert!(render_wav(&project, None, &output, &AtomicBool::new(false), |_| {}).is_err());
         assert!(!output.exists());
     }
 }
