@@ -5,6 +5,7 @@
 //! * [`decode`] — 两条解码路径（Symphonia / ffmpeg），统一成 2 声道交错 f32；
 //! * [`resample`] — 设备采样率与素材不一致时做 FFT 重采样；
 //! * [`output`] — cpal 输出与无锁环形缓冲；
+//! * [`input`] — cpal 录音输入，统一成 2 声道 f32，与输出端同构；
 //! * [`state`] — 音频线程与 UI 之间唯一的共享面；
 //! * [`spectral`] — 频谱图、笔刷蒙版与频域重建（离线，不进音频回调）；
 //! * [`engine`] — 把上面几块拼成 `Player`。
@@ -21,6 +22,7 @@ pub mod encode;
 pub mod engine;
 pub mod export;
 pub mod format;
+pub mod input;
 pub mod loudness;
 pub mod meta;
 pub mod output;
