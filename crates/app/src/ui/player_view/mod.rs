@@ -5,10 +5,11 @@
 //! - `view` 持有 [`PlayerView`] 的字段与定时刷新；
 //! - `queue` / `playback` / `import` / `tracks` / `playlists` / `dialogs` /
 //!   `library` / `file_picker` / `file_assoc` / `lyrics` / `menu` /
-//!   `automation_write` 各自管一类动作；
+//!   `automation_write` 各自管一类动作；`automation` 管曲线子轨道的绘制与编辑；
 //! - `render` 只负责把状态画出来，不修改状态；
 //! - `seek` / `settings` 是没有视图依赖的纯工具。
 
+mod automation;
 mod automation_write;
 mod convert;
 mod device_recovery;

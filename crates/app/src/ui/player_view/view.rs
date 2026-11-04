@@ -1,7 +1,7 @@
 //! 视图的状态与生命周期：构造一次，之后靠 [`PlayerView::tick`] 跟着引擎走。
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -164,6 +164,13 @@ pub struct PlayerView {
     pub(super) redo: Vec<Project>,
     /// 正在录进曲线的推子动作。`None` 表示没在录。
     pub(super) automation_write: Option<super::automation_write::WriteSession>,
+    /// 展开了自动化子轨道的轨道 id。折叠时不清空其他字段，选中与滚动都保留。
+    pub(super) automation_open: HashSet<u64>,
+    /// 当前选中的自动化点：曲线 id + 点在排序后 `points` 里的下标。
+    pub(super) automation_selected: Option<(u64, usize)>,
+    /// 子轨道上右键时的命中结果，给上下文菜单用（菜单项在绘制时就固定了，
+    /// 只能靠这个字段把「点的是哪个点」带到分发那一刻）。
+    pub(super) automation_context: Option<(u64, usize)>,
     /// 时间线的横向滚动位置。
     pub(super) timeline_scroll: ScrollHandle,
     /// 时间线的纵向滚动位置。左右两列放在同一个滚动容器里，所以一个句柄就够。
@@ -412,6 +419,9 @@ impl PlayerView {
             undo: Vec::new(),
             redo: Vec::new(),
             automation_write: None,
+            automation_open: HashSet::new(),
+            automation_selected: None,
+            automation_context: None,
             timeline_scroll: ScrollHandle::new(),
             timeline_vscroll: ScrollHandle::new(),
             track_sliders: HashMap::new(),

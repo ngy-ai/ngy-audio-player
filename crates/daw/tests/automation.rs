@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use ngy_audio_engine::decode;
-use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN};
+use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN, value_at};
 use ngy_daw::engine::render_wav;
-use ngy_daw::project::{AutomationMode, AutomationPoint, Clip, Curve, ParamTarget, Project};
+use ngy_daw::project::{
+    AutomationMode, AutomationPoint, Clip, Curve, ParamTarget, Project, fader_factor,
+};
 
 const RATE: u32 = 48_000;
 
@@ -103,6 +105,44 @@ fn a_gain_ramp_shapes_the_rendered_envelope() {
         peaks[0] < peaks[7] * 0.05,
         "开头应当明显小过结尾（-40 dB 与 0 dB 差 100 倍）：{peaks:?}"
     );
+}
+
+#[test]
+fn moving_a_point_changes_the_rendered_envelope_at_every_sample() {
+    // A2-4 的验收：界面上拖完点，离线渲染的包络要跟新曲线逐点吻合。
+    // 界面折线本身也是 `value_at` 采出来的（见 app 的 geometry 单测），
+    // 所以这条同时把「界面画的」和「离线听到的」对齐了。
+    let Some(mut project) = one_second_project() else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let lane = ramp(&mut project, PARAM_GAIN, -6.0, -6.0);
+    let before = window_peaks(&render(&project, "before"), 8);
+
+    let curve = project
+        .automation
+        .iter_mut()
+        .find(|item| item.id == lane)
+        .unwrap();
+    // 相当于把末点从 -6 dB 往下拖到 -18 dB。
+    curve.points[1].value = -18.0;
+    let expected: Vec<f32> = (0..8)
+        .map(|index| {
+            let frames = (index * RATE as usize / 8) as u64;
+            // 每段取左端点：这是一条递减斜坡，窗口峰值就落在开头。
+            fader_factor(value_at(&project.automation[0], frames).unwrap()) / fader_factor(-6.0)
+        })
+        .collect();
+    let after = window_peaks(&render(&project, "after"), 8);
+
+    for index in 0..8 {
+        let actual = after[index] / before[index];
+        assert!(
+            (actual - expected[index]).abs() < 0.05,
+            "第 {index} 段的包络和曲线对不上：渲染 {actual}，曲线 {expected:?}"
+        );
+    }
+    assert!(after[7] < before[7] * 0.4, "末点拖低之后结尾应当明显变轻");
 }
 
 #[test]

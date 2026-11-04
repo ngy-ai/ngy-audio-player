@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use ngy_audio_engine::export::BitDepth;
 use ngy_daw::engine::Normalize;
-use ngy_daw::project::AutomationMode;
+use ngy_daw::project::{AutomationMode, Curve};
 
 use crate::shell;
 
@@ -84,6 +84,12 @@ pub(super) enum MenuAction {
     ToggleSnap,
     /// 时间线：切换某轨增益的自动化模式（关 / 读 / 触摸 / 写）。
     SetAutomationMode(u64, AutomationMode),
+    /// 时间线：展开 / 折叠该轨的自动化子轨道。
+    ToggleAutomationLane(u64),
+    /// 时间线：删掉右键命中的那个自动化点。
+    RemoveSelectedAutomationPoint,
+    /// 时间线：改右键命中的那个点的段间过渡方式。
+    SetSelectedAutomationCurve(Curve),
     /// 时间线：撤销上一步编辑。
     Undo,
     /// 时间线：重做刚撤销的一步。
@@ -311,6 +317,11 @@ impl PlayerView {
                 cx.notify();
             }
             MenuAction::SetAutomationMode(track, mode) => self.set_automation_mode(track, mode, cx),
+            MenuAction::ToggleAutomationLane(track) => self.toggle_automation_lane(track, cx),
+            MenuAction::RemoveSelectedAutomationPoint => self.remove_selected_automation_point(cx),
+            MenuAction::SetSelectedAutomationCurve(curve) => {
+                self.set_selected_automation_curve(curve, cx)
+            }
             MenuAction::Undo => self.undo(window, cx),
             MenuAction::Redo => self.redo(window, cx),
             MenuAction::LoadLyrics => self.pick_lyrics(window, cx),

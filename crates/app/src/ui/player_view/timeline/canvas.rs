@@ -5,6 +5,7 @@ use gpui_kit::*;
 
 use ngy_daw::time::frames_to_seconds;
 
+use super::super::automation::AutoPointDrag;
 use super::super::view::PlayerView;
 use super::metrics::{MIN_TICK_GAP, RULER_HEIGHT};
 use super::types::RangeDrag;
@@ -53,6 +54,11 @@ impl PlayerView {
             })
             .on_drop(cx.listener(|this, _: &RangeDrag, _, cx| {
                 this.apply_selection_loop(cx);
+            }))
+            // 点被拖出子轨道高度时，落点落在外壳上：兜底收一次，`applied`
+            // 保证和子轨道自己的 `on_drop` 不会改两次工程。
+            .on_drop(cx.listener(|this, drag: &AutoPointDrag, _, cx| {
+                this.apply_automation_drop(drag, cx);
             }));
 
         // —— 标尺 ——
@@ -113,8 +119,16 @@ impl PlayerView {
         canvas = canvas.child(ruler);
 
         // —— 轨道行 ——
+        // 每展开一条自动化子轨道，两列都各插一行同高的元素，靠同序号对齐。
         for track in &self.project.tracks {
             canvas = canvas.child(self.render_track_row(track, rate, zoom, cx));
+            if self.automation_open.contains(&track.id) {
+                for lane_id in self.automation_row_lanes(track.id) {
+                    canvas = canvas.child(
+                        self.render_automation_row(track.id, lane_id, rate, zoom, width, cx),
+                    );
+                }
+            }
         }
 
         // —— 导出选区 ——

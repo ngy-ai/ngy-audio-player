@@ -42,6 +42,7 @@ impl PlayerView {
             let mute_active = track.mute;
             let solo_active = track.solo;
             let automation_mode = self.automation_mode(track_id, PARAM_GAIN);
+            let automation_open = self.automation_open.contains(&track_id);
 
             // 推子是按轨道创建的 `Entity`；条目还没补齐时先放空占位，
             // 等 `sync_track_sliders` 跑过就有了。
@@ -82,9 +83,26 @@ impl PlayerView {
                 }
             };
 
+            let auto = {
+                let button =
+                    Button::new(format!("daw-auto-toggle:{track_id}"))
+                        .small()
+                        .compact()
+                        .label("A")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_automation_lane(track_id, cx)
+                        }));
+                if automation_open {
+                    button.primary()
+                } else {
+                    button.ghost()
+                }
+            };
+
             column = column.child(
                 v_flex()
                     .id(format!("daw-track-head:{track_id}"))
+                    .test_support()
                     .h(px(TRACK_HEIGHT))
                     .px_2()
                     .py_1()
@@ -133,6 +151,13 @@ impl PlayerView {
                                 None,
                                 automation_mode == AutomationMode::Write,
                             ))
+                            .item(menu_item(
+                                &view,
+                                MenuAction::ToggleAutomationLane(track_id),
+                                "显示 / 隐藏自动化曲线",
+                                None,
+                                automation_open,
+                            ))
                             .separator()
                             .item(menu_item(
                                 &view,
@@ -156,6 +181,7 @@ impl PlayerView {
                                     .text_color(foreground)
                                     .child(track.name.clone()),
                             )
+                            .child(auto)
                             .child(mute)
                             .child(solo),
                     )
@@ -186,6 +212,13 @@ impl PlayerView {
                             .child(div().flex_1().min_w_0().child(pan_slider)),
                     ),
             );
+
+            // 右侧画布按同样的顺序插子轨道行，两列才逐行对齐。
+            if automation_open {
+                for lane_id in self.automation_row_lanes(track_id) {
+                    column = column.child(self.render_automation_head(track_id, lane_id, cx));
+                }
+            }
         }
 
         // 没有轨道时给一句提示，而不是一片空白。
