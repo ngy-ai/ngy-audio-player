@@ -160,6 +160,16 @@ impl DawEngine {
             .set(ParamKey::effect(track_id, slot_id, param), value);
     }
 
+    /// 主推子。同样只走快照，不重建混音器。
+    pub fn set_master_gain(&self, gain_db: f32) {
+        self.params.set(ParamKey::master_gain(), gain_db);
+    }
+
+    pub fn set_master_effect_param(&self, slot_id: u64, param: u32, value: f32) {
+        self.params
+            .set(ParamKey::master_effect(slot_id, param), value);
+    }
+
     /// 参数快照的当前版本，给诊断面板看「到底有没有写进去」。
     pub fn params_version(&self) -> u64 {
         self.params.version()

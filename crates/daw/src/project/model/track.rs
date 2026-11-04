@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::clip::Clip;
 use super::effect::{EffectSlot, Send};
-use super::gain::{balance_gains, db_to_factor};
+use super::gain::{balance_gains, fader_factor};
 use crate::time::Frames;
 
 /// 轨道的用途。视觉上要能区分，但控件是同一套。
@@ -77,7 +77,7 @@ impl Track {
         if !audible {
             return 0.0;
         }
-        db_to_factor(self.gain_db)
+        fader_factor(self.gain_db)
     }
 
     /// 左右声道的平衡系数。`pan = 0` 时两边都是 1.0。

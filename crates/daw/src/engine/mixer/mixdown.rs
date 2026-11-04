@@ -10,14 +10,17 @@
 
 use std::sync::Arc;
 
-use crate::engine::params::{ParamKind, ParamSnapshot};
+use crate::engine::params::{MASTER_OWNER, ParamKind, ParamSnapshot};
 use crate::project::{Clip, Project};
 use crate::time::Frames;
 
+use super::master::MasterStream;
 use super::track::TrackStream;
 
 pub(crate) struct Mixer {
     pub(super) tracks: Vec<TrackStream>,
+    /// 所有轨道汇总之后过这里：主链 → 主推子 → 软限幅。
+    master: MasterStream,
     /// 下一块要从工程的哪一帧开始。
     position: Frames,
     /// 连续量参数。结构变化不走这里。
@@ -41,6 +44,7 @@ impl Mixer {
                 .iter()
                 .map(|track| TrackStream::new(track, any_solo, project.sample_rate, from))
                 .collect(),
+            master: MasterStream::new(&project.master, project.sample_rate),
             position: from,
             params,
             params_version: None,
@@ -107,6 +111,9 @@ impl Mixer {
             stream.refresh_gains(any_solo);
         }
 
+        // 主总线没有解码器，怎么改都是就地更新，不会让混音器重建。
+        self.master.update_from(&project.master);
+
         true
     }
 
@@ -128,12 +135,9 @@ impl Mixer {
             track.sum_into(out);
         }
 
-        // 多轨叠加很容易越过 0 dBFS。这里做软限幅而不是硬削顶：
-        // 硬削顶会往素材里塞进大量奇次谐波，听感是刺耳的「炸」。
-        // M1-2 起这段挪到主总线，作为主总线的软限幅开关。
-        for sample in out.iter_mut() {
-            *sample = soft_limit(*sample);
-        }
+        // 汇总之后才进主总线：主链 → 主推子 → 软限幅。
+        // 多轨叠加很容易越过 0 dBFS，限幅在最后一段挡住。
+        self.master.process(out);
 
         self.position = block_start.saturating_add(frames as u64);
         Ok(())
@@ -152,9 +156,24 @@ impl Mixer {
         let any_solo = self.any_solo;
 
         {
-            // 拆分借用：闭包只碰 tracks，不动 self 的其它字段。
-            let (tracks, params) = (&mut self.tracks, &self.params);
+            // 拆分借用：闭包只碰轨道、主总线与快照，不动 self 的其它字段。
+            let (tracks, master, params) = (&mut self.tracks, &mut self.master, &self.params);
             params.for_each(|key, value| {
+                if key.owner == MASTER_OWNER {
+                    match key.kind {
+                        ParamKind::Gain => master.gain_db = value,
+                        ParamKind::Effect(index) => {
+                            if let Some(slot) =
+                                master.slots.iter_mut().find(|slot| slot.id == key.slot)
+                            {
+                                slot.set_param(index, value);
+                            }
+                        }
+                        ParamKind::Pan => {}
+                    }
+                    return;
+                }
+
                 let Some(track) = tracks.iter_mut().find(|track| track.id == key.owner) else {
                     return;
                 };
@@ -175,20 +194,6 @@ impl Mixer {
             track.refresh_gains(any_solo);
         }
     }
-}
-
-/// 软限幅：0.9 以下原样，以上平滑压到 1.0。
-///
-/// 和 `decode::to_stereo` 里的下混限幅是同一套思路，但那边是私有实现，
-/// 这里不为了复用十行代码去动播放路径。
-pub(super) fn soft_limit(sample: f32) -> f32 {
-    const KNEE: f32 = 0.9;
-    let magnitude = sample.abs();
-    if magnitude <= KNEE {
-        return sample;
-    }
-    let over = (magnitude - KNEE) / (1.0 - KNEE);
-    sample.signum() * (KNEE + (1.0 - KNEE) * over.tanh())
 }
 
 #[cfg(test)]

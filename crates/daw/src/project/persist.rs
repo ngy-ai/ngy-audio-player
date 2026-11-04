@@ -90,6 +90,8 @@ mod tests {
         let voice = project.tracks[0].id;
         project.add_effect(voice, EffectKind::Eq).unwrap();
         project.add_send(voice, bus, -6.0, false).unwrap();
+        project.add_master_effect(EffectKind::Compressor);
+        project.master_mut().soft_limit = false;
         project.add_marker(4_800, "第一段");
         project.add_automation(ParamTarget::track_param(voice, "gain"));
 
@@ -152,6 +154,10 @@ mod tests {
         assert_eq!(project.tracks[0].kind, TrackKind::Audio);
         assert_eq!(project.tracks[0].output, None);
         assert!(project.automation.is_empty() && project.markers.is_empty());
+        // 没有 master 字段的旧工程：主推子 0 dB、软限幅默认开。
+        assert_eq!(project.master.gain_db, 0.0);
+        assert!(project.master.effects.is_empty());
+        assert!(project.master.soft_limit);
         // 发号器要越过已有的 id，否则下一次 add_track 会撞号。
         assert!(project.next_id > 7);
         let _ = std::fs::remove_file(&path);

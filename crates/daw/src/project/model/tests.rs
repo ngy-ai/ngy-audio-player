@@ -281,13 +281,14 @@ fn new_objects_share_the_same_id_space() {
         .expect("轨道存在，应当加得上");
     let marker = project.add_marker(1_000, "标记");
     let lane = project.add_automation(ParamTarget::track_param(track, "gain"));
+    let master_slot = project.add_master_effect(EffectKind::Gate);
 
-    let mut ids = vec![track, bus, slot, send, marker, lane];
+    let mut ids = vec![track, bus, slot, send, marker, lane, master_slot];
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(
         ids.len(),
-        6,
+        7,
         "效果槽 / 发送 / 标记 / 自动化必须从 take_id 取号"
     );
     assert!(project.validate().is_ok());

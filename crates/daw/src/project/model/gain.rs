@@ -8,6 +8,18 @@ pub fn db_to_factor(db: f32) -> f32 {
     10f32.powf(db.clamp(MIN_GAIN_DB, MAX_GAIN_DB) / 20.0)
 }
 
+/// 推子增益：推到底（≤ [`MIN_GAIN_DB`]）视为 -∞，也就是没有信号。
+///
+/// 直接 `db_to_factor` 在 -60 dB 还剩 0.001，听着是「很轻」而不是「没有」。
+/// 调音台的推子到底就是 -∞，这里按后者处理；片段增益、效果增益不受影响，
+/// 那些量按 dB 精确换算。
+pub fn fader_factor(db: f32) -> f32 {
+    if db <= MIN_GAIN_DB {
+        return 0.0;
+    }
+    db_to_factor(db)
+}
+
 /// 立体声平衡。返回 `(左, 右)`。
 ///
 /// 用平衡而不是等功率声像：音频轨本身已经是立体声，居中时应该原样通过，

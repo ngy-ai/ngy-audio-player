@@ -9,6 +9,7 @@ use super::automation::{AutomationLane, ParamTarget};
 use super::clip::Clip;
 use super::effect::{EffectKind, EffectSlot, Send};
 use super::marker::Marker;
+use super::master::MasterBus;
 use super::track::{Track, TrackKind};
 use crate::time::Frames;
 
@@ -33,6 +34,9 @@ pub struct Project {
     pub sample_rate: u32,
     #[serde(default)]
     pub tracks: Vec<Track>,
+    /// 主总线。固定存在、不可删除，所以不做成 `Track`。
+    #[serde(default)]
+    pub master: MasterBus,
     /// 自动化轨（A2 起生效）。与轨道分开存，删除效果槽时好统一清理。
     #[serde(default)]
     pub automation: Vec<AutomationLane>,
@@ -51,6 +55,7 @@ impl Project {
             name: name.into(),
             sample_rate: sample_rate.max(1),
             tracks: Vec::new(),
+            master: MasterBus::default(),
             automation: Vec::new(),
             markers: Vec::new(),
             next_id: 1,
@@ -113,6 +118,17 @@ impl Project {
         let track = self.tracks.iter_mut().find(|track| track.id == track_id)?;
         track.sends.push(Send::new(id, target, gain_db, pre_fader));
         Some(id)
+    }
+
+    /// 往主总线的插入链末尾加一个效果槽。
+    pub fn add_master_effect(&mut self, kind: EffectKind) -> u64 {
+        let id = self.take_id();
+        self.master.effects.push(EffectSlot::new(id, kind));
+        id
+    }
+
+    pub fn master_mut(&mut self) -> &mut MasterBus {
+        &mut self.master
     }
 
     /// 在 `position` 打一个标记。
@@ -286,6 +302,9 @@ impl Project {
             for send in &track.sends {
                 ids.push((format!("轨道「{}」的发送", track.name), send.id));
             }
+        }
+        for slot in &self.master.effects {
+            ids.push(("主总线的效果槽".to_string(), slot.id));
         }
         for lane in &self.automation {
             ids.push(("自动化轨".to_string(), lane.id));

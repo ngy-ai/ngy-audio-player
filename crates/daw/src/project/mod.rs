@@ -7,7 +7,7 @@ mod persist;
 
 pub use model::{
     AutomationLane, AutomationMode, AutomationPoint, Clip, ClipOverlap, Curve, EffectKind,
-    EffectParams, EffectSlot, FORMAT_VERSION, MAX_GAIN_DB, MIN_GAIN_DB, Marker, ParamTarget,
-    Project, Send, Track, TrackKind, balance_gains, db_to_factor,
+    EffectParams, EffectSlot, FORMAT_VERSION, MAX_GAIN_DB, MIN_GAIN_DB, Marker, MasterBus,
+    ParamTarget, Project, Send, Track, TrackKind, balance_gains, db_to_factor, fader_factor,
 };
 pub use persist::{load, save};

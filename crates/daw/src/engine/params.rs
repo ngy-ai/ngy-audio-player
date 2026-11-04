@@ -69,6 +69,11 @@ impl ParamKind {
     }
 }
 
+/// 主总线在参数快照里的 owner。
+///
+/// 轨道 id 从 1 起发号（0 是「未选中」），永远撞不到 `u64::MAX`。
+pub const MASTER_OWNER: u64 = u64::MAX;
+
 /// 参数的完整定位。`slot` 为 0 表示轨道级参数。
 ///
 /// 寻址用对象 id，不用数组下标：删掉一条轨之后下标会整体错位，
@@ -100,6 +105,24 @@ impl ParamKey {
     pub fn effect(owner: u64, slot: u64, param: u32) -> Self {
         Self {
             owner,
+            slot,
+            kind: ParamKind::Effect(param),
+        }
+    }
+
+    /// 主推子。
+    pub fn master_gain() -> Self {
+        Self {
+            owner: MASTER_OWNER,
+            slot: 0,
+            kind: ParamKind::Gain,
+        }
+    }
+
+    /// 主总线插入链上的参数。
+    pub fn master_effect(slot: u64, param: u32) -> Self {
+        Self {
+            owner: MASTER_OWNER,
             slot,
             kind: ParamKind::Effect(param),
         }

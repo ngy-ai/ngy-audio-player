@@ -1,0 +1,150 @@
+//! 主总线：所有轨道汇总之后、送输出之前的那一段。
+//!
+//! 顺序固定：**主插入链 → 主推子 → 软限幅**。限幅放最后是因为它要挡的是
+//! 主推子之后真正送出去的信号；先限幅再推增益，拉高推子就会重新越界。
+
+use crate::project::{MasterBus, fader_factor};
+
+use super::effect::SlotStream;
+
+pub(super) struct MasterStream {
+    pub(super) slots: Vec<SlotStream>,
+    pub(super) gain_db: f32,
+    pub(super) soft_limit: bool,
+    rate: u32,
+}
+
+impl MasterStream {
+    pub(super) fn new(master: &MasterBus, rate: u32) -> Self {
+        Self {
+            slots: master
+                .effects
+                .iter()
+                .map(|slot| SlotStream::new(slot, rate))
+                .collect(),
+            gain_db: master.gain_db,
+            soft_limit: master.soft_limit,
+            rate,
+        }
+    }
+
+    /// 主总线没有解码器，结构变化就地重建即可，不用让上层重建整个混音器。
+    pub(super) fn update_from(&mut self, master: &MasterBus) {
+        self.gain_db = master.gain_db;
+        self.soft_limit = master.soft_limit;
+
+        let mut reusable = self.slots.len() == master.effects.len();
+        if reusable {
+            for (stream, slot) in self.slots.iter_mut().zip(&master.effects) {
+                if !stream.update_from(slot) {
+                    reusable = false;
+                    break;
+                }
+            }
+        }
+        if !reusable {
+            self.slots = master
+                .effects
+                .iter()
+                .map(|slot| SlotStream::new(slot, self.rate))
+                .collect();
+        }
+    }
+
+    /// 处理一整块（`out` 是 2 声道交错样本），末尾按软限幅开关收尾。
+    pub(super) fn process(&mut self, out: &mut [f32]) {
+        // 全旁通时连逐帧循环都不进，输出与「没接主链」逐位一致。
+        if self.slots.iter().any(|slot| slot.enabled) {
+            for slot in &mut self.slots {
+                slot.prepare();
+            }
+            for frame in out.chunks_exact_mut(2) {
+                let (mut left, mut right) = (frame[0], frame[1]);
+                for slot in &mut self.slots {
+                    let (next_left, next_right) = slot.process(left, right);
+                    left = next_left;
+                    right = next_right;
+                }
+                frame[0] = left;
+                frame[1] = right;
+            }
+        }
+
+        let gain = fader_factor(self.gain_db);
+        if gain == 0.0 {
+            out.fill(0.0);
+        } else if gain != 1.0 {
+            for sample in out.iter_mut() {
+                *sample *= gain;
+            }
+        }
+
+        if self.soft_limit {
+            for sample in out.iter_mut() {
+                *sample = soft_limit(*sample);
+            }
+        }
+    }
+}
+
+/// 软限幅：0.9 以下原样，以上平滑压到 1.0。
+///
+/// 和 `decode::to_stereo` 里的下混限幅是同一套思路，但那边是私有实现，
+/// 这里不为了复用十行代码去动播放路径。硬削顶会塞进大量奇次谐波，
+/// 听感是刺耳的「炸」，所以上限用 `tanh` 平滑收。
+pub(super) fn soft_limit(sample: f32) -> f32 {
+    const KNEE: f32 = 0.9;
+    let magnitude = sample.abs();
+    if magnitude <= KNEE {
+        return sample;
+    }
+    let over = (magnitude - KNEE) / (1.0 - KNEE);
+    sample.signum() * (KNEE + (1.0 - KNEE) * over.tanh())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::EffectKind;
+
+    fn master_with(slots: &[EffectKind]) -> MasterBus {
+        let mut master = MasterBus::default();
+        for (index, kind) in slots.iter().enumerate() {
+            master
+                .effects
+                .push(crate::project::EffectSlot::new(index as u64 + 1, *kind));
+        }
+        master
+    }
+
+    #[test]
+    fn silent_master_fader_zeroes_the_block() {
+        let mut master = MasterStream::new(&master_with(&[]), 48_000);
+        master.gain_db = -60.0;
+        let mut out = vec![0.5, -0.5, 0.25, -0.25];
+        master.process(&mut out);
+        assert!(out.iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn bypassed_master_chain_is_bit_exact() {
+        let mut plain = MasterStream::new(&master_with(&[]), 48_000);
+        let mut bypassed = MasterStream::new(&master_with(&[EffectKind::Eq]), 48_000);
+        bypassed.slots[0].enabled = false;
+
+        let input = vec![0.1, -0.2, 0.3, -0.4];
+        let mut expected = input.clone();
+        plain.process(&mut expected);
+        let mut actual = input;
+        bypassed.process(&mut actual);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn soft_limit_keeps_signals_in_range() {
+        assert!((soft_limit(0.5) - 0.5).abs() < 1e-6);
+        assert!(soft_limit(4.0) <= 1.0);
+        assert!(soft_limit(-4.0) >= -1.0);
+        assert!(soft_limit(0.95) > 0.9);
+    }
+}

@@ -12,6 +12,7 @@ mod clip;
 mod effect;
 mod gain;
 mod marker;
+mod master;
 mod project;
 mod track;
 
@@ -21,7 +22,8 @@ mod tests;
 pub use automation::{AutomationLane, AutomationMode, AutomationPoint, Curve, ParamTarget};
 pub use clip::Clip;
 pub use effect::{EffectKind, EffectParams, EffectSlot, Send};
-pub use gain::{MAX_GAIN_DB, MIN_GAIN_DB, balance_gains, db_to_factor};
+pub use gain::{MAX_GAIN_DB, MIN_GAIN_DB, balance_gains, db_to_factor, fader_factor};
 pub use marker::Marker;
+pub use master::MasterBus;
 pub use project::{FORMAT_VERSION, Project};
 pub use track::{ClipOverlap, Track, TrackKind};
