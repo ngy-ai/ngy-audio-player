@@ -143,6 +143,105 @@ fn update_from_rejects_clip_moves() {
 }
 
 #[test]
+fn single_track_passes_the_source_through_sample_by_sample() {
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    // 工程率和素材一致，链路里就不会掺进重采样，比对才能是逐样本的。
+    let rate = 44_100;
+    let mut project = Project::new("直通", rate);
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new(source.clone(), 0, rate as u64));
+
+    let mut mixer = Mixer::new(&project, 0);
+    let mut out = Vec::new();
+    mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+
+    let mut decoder = ngy_audio_engine::decode::open(&source, rate).unwrap();
+    let mut reference = Vec::new();
+    while reference.len() < out.len() {
+        let Some(chunk) = decoder.next_chunk().unwrap() else {
+            break;
+        };
+        reference.extend_from_slice(&chunk);
+    }
+    reference.truncate(out.len());
+    assert_eq!(reference.len(), out.len(), "参考信号比混音结果短");
+
+    // 这条链上唯一的后处理是主输出软限幅，比对时同样套一遍。
+    let expected: Vec<f32> = reference.iter().map(|sample| soft_limit(*sample)).collect();
+    for (index, (actual, want)) in out.iter().zip(&expected).enumerate() {
+        assert_eq!(actual, want, "第 {index} 个样本被改动");
+    }
+}
+
+#[test]
+fn mixing_a_thousand_blocks_does_not_allocate() {
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let mut project = Project::new("测试", RATE);
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new(source, 0, RATE as u64));
+
+    let mut mixer = Mixer::new(&project, 0);
+    let mut out = Vec::new();
+    mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+
+    let track_capacity: Vec<usize> = mixer.tracks.iter().map(|t| t.buffer.capacity()).collect();
+    let out_capacity = out.capacity();
+    for _ in 0..1_000 {
+        mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+    }
+
+    let after: Vec<usize> = mixer.tracks.iter().map(|t| t.buffer.capacity()).collect();
+    assert_eq!(after, track_capacity, "轨道缓冲在 mix 里重新分配了");
+    assert_eq!(out.capacity(), out_capacity, "输出缓冲在 mix 里重新分配了");
+    assert_eq!(out.len(), BLOCK_FRAMES * 2);
+}
+
+#[test]
+fn muted_track_keeps_its_buffer_empty_and_leaves_others_alone() {
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let build = |mute_second: bool| {
+        let mut project = Project::new("测试", RATE);
+        let first = project.add_track("轨 1");
+        let second = project.add_track("轨 2");
+        project.add_clip(first, Clip::new(source.clone(), 0, RATE as u64));
+        project.add_clip(second, Clip::new(source.clone(), 0, RATE as u64));
+        if mute_second {
+            project.track_mut(second).unwrap().mute = true;
+        }
+        project
+    };
+
+    let solo_project = {
+        let mut project = build(false);
+        project.tracks.truncate(1);
+        project
+    };
+    let mut solo_mixer = Mixer::new(&solo_project, 0);
+    let mut solo_out = Vec::new();
+    solo_mixer.mix(&mut solo_out, BLOCK_FRAMES).unwrap();
+
+    let muted = build(true);
+    let mut mixer = Mixer::new(&muted, 0);
+    let mut out = Vec::new();
+    mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+
+    assert!(
+        mixer.tracks[1].buffer.is_empty(),
+        "静音轨不该填缓冲，白白吃解码开销"
+    );
+    assert_eq!(out, solo_out, "静音一轨不该影响另一轨的输出");
+}
+
+#[test]
 fn update_from_rejects_track_count_changes() {
     let project = Project::new("测试", RATE);
     let mut mixer = Mixer::new(&project, 0);

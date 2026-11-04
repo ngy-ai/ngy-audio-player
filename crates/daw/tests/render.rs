@@ -81,6 +81,56 @@ fn renders_two_tracks_at_project_rate() {
 }
 
 #[test]
+fn independent_track_buffers_sum_correctly() {
+    let Some(tone) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+
+    let build = |tracks: usize, mute_second: bool| {
+        let mut project = Project::new("叠加", RATE);
+        for index in 0..tracks {
+            let id = project.add_track(format!("轨 {index}"));
+            project.add_clip(id, Clip::new(tone.clone(), 0, RATE as u64));
+            if index == 1 && mute_second {
+                project.track_mut(id).unwrap().mute = true;
+            }
+        }
+        project
+    };
+
+    let render_rms = |project: &Project, tag: &str| {
+        let output = temp_output(tag);
+        render_wav(project, None, &output, &AtomicBool::new(false), |_| {}).unwrap();
+        let mut decoder = decode::open(&output, RATE).unwrap();
+        let mut samples = Vec::new();
+        while let Some(chunk) = decoder.next_chunk().unwrap() {
+            samples.extend_from_slice(&chunk);
+        }
+        let _ = std::fs::remove_file(&output);
+        let sum: f32 = samples.iter().map(|sample| sample * sample).sum();
+        (sum / samples.len().max(1) as f32).sqrt()
+    };
+
+    let single = render_rms(&build(1, false), "sum-single");
+    let doubled = render_rms(&build(2, false), "sum-doubled");
+    let muted = render_rms(&build(2, true), "sum-muted");
+
+    // 每轨走自己的缓冲再汇总，结果必须和「同一素材叠两遍」一致。
+    assert!(
+        (doubled / single - 2.0).abs() < 0.01,
+        "两轨相同素材应当是单轨的两倍，实际比值 {}",
+        doubled / single
+    );
+    // 静音第二轨后输出要回到单轨水平：静音轨连缓冲都不该填。
+    assert!(
+        (muted / single - 1.0).abs() < 0.01,
+        "静音一轨不该改变其余轨的输出，实际比值 {}",
+        muted / single
+    );
+}
+
+#[test]
 fn compressed_formats_go_through_ffmpeg() {
     if !ExportFormat::Flac.available() {
         eprintln!("跳过：本机 ffmpeg 没有 flac 编码器");

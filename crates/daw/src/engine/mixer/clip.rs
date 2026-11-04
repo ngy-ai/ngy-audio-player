@@ -70,13 +70,14 @@ impl ClipStream {
         gain
     }
 
+    /// 把本片段这一块的样本累加进轨道缓冲。
+    ///
+    /// 这里只乘片段自己的增益与淡化；推子、插入链、发送都由轨道层负责。
     pub(super) fn mix_into(
         &mut self,
         out: &mut [f32],
         block_start: Frames,
         block_frames: usize,
-        left_gain: f32,
-        right_gain: f32,
     ) -> anyhow::Result<()> {
         if self.cursor >= self.clip.length {
             return Ok(());
@@ -104,8 +105,8 @@ impl ClipStream {
                 .fade_factor(position)
                 .min(self.crossfade_gain(position));
             let gain = self.clip_gain * fade;
-            out[base + index * 2] += self.ready[index * 2] * gain * left_gain;
-            out[base + index * 2 + 1] += self.ready[index * 2 + 1] * gain * right_gain;
+            out[base + index * 2] += self.ready[index * 2] * gain;
+            out[base + index * 2 + 1] += self.ready[index * 2 + 1] * gain;
         }
         self.ready.drain(..available * 2);
         self.cursor += available as u64;

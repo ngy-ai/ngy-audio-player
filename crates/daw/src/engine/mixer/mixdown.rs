@@ -1,4 +1,12 @@
 //! 块级总控：推进游标、判断能否就地更新、把各轨样本汇总输出。
+//!
+//! 处理顺序是固定的，后续加功能只能往里插，不能调换：
+//!
+//! `片段解码 → 片段增益 → 淡入淡出 / 交叉淡化 → 轨道插入链 → 推子（增益 × 声像）
+//!  → 发送 → 主总线`
+//!
+//! 本轮只到推子：插入链与发送、主总线在 M1 接进来。推子放在插入链之后，
+//! 发送默认从推子之后取（post-fader），这样「拉下推子」= 这一轨在哪都听不到。
 
 use crate::project::{Clip, Project};
 use crate::time::Frames;
@@ -80,11 +88,17 @@ impl Mixer {
 
         let block_start = self.position;
         for track in &mut self.tracks {
-            track.mix_into(out, block_start, frames)?;
+            // 静音轨连缓冲都不填：省下解码，也免得效果器在静音时继续积累包络。
+            if track.is_silent() {
+                continue;
+            }
+            track.render(block_start, frames)?;
+            track.sum_into(out);
         }
 
         // 多轨叠加很容易越过 0 dBFS。这里做软限幅而不是硬削顶：
         // 硬削顶会往素材里塞进大量奇次谐波，听感是刺耳的「炸」。
+        // M1-2 起这段挪到主总线，作为主总线的软限幅开关。
         for sample in out.iter_mut() {
             *sample = soft_limit(*sample);
         }

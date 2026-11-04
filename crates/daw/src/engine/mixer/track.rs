@@ -1,5 +1,9 @@
-//! 一条轨：持有该轨所有片段的流，按块把它们的样本累加进输出。
+//! 一条轨：先把本轨片段混进自己的缓冲，再由块级总控按推子系数汇总。
+//!
+//! 轨道缓冲的存在是为了让「每轨处理」和「汇总」分开：插入链、发送、表都要
+//! 用到推子之前的整块信号，直接往主输出上累加就没法回头处理了。
 
+use crate::engine::BLOCK_FRAMES;
 use crate::project::Track;
 use crate::time::Frames;
 
@@ -8,9 +12,11 @@ use super::clip::ClipStream;
 pub(super) struct TrackStream {
     pub(super) id: u64,
     pub(super) clips: Vec<ClipStream>,
-    /// 已经乘上轨道增益与声像平衡的左右系数。
+    /// 已经乘上轨道增益与声像平衡的左右系数（推子）。
     pub(super) left_gain: f32,
     pub(super) right_gain: f32,
+    /// 本轨这一块的样本，推子之前。`new` 时一次分配够一块，之后只清空重填。
+    pub(super) buffer: Vec<f32>,
 }
 
 impl TrackStream {
@@ -42,28 +48,31 @@ impl TrackStream {
                 .collect(),
             left_gain: gain * left,
             right_gain: gain * right,
+            // 按整块预留：`mix` 里只 resize 到这个长度，不再向系统要内存。
+            buffer: Vec::with_capacity(BLOCK_FRAMES * 2),
         }
     }
 
-    pub(super) fn mix_into(
-        &mut self,
-        out: &mut [f32],
-        block_start: Frames,
-        block_frames: usize,
-    ) -> anyhow::Result<()> {
-        // 整轨静音时连解码都省了：独奏别的轨时这里最省。
-        if self.left_gain == 0.0 && self.right_gain == 0.0 {
-            return Ok(());
-        }
+    /// 静音 / 未被独奏选中：这一轨既不解码也不进汇总。
+    pub(super) fn is_silent(&self) -> bool {
+        self.left_gain == 0.0 && self.right_gain == 0.0
+    }
+
+    /// 把本轨这一块的样本填进 `buffer`（片段增益与淡化已乘上，还没过推子）。
+    pub(super) fn render(&mut self, block_start: Frames, frames: usize) -> anyhow::Result<()> {
+        self.buffer.clear();
+        self.buffer.resize(frames * 2, 0.0);
         for clip in &mut self.clips {
-            clip.mix_into(
-                out,
-                block_start,
-                block_frames,
-                self.left_gain,
-                self.right_gain,
-            )?;
+            clip.mix_into(&mut self.buffer, block_start, frames)?;
         }
         Ok(())
+    }
+
+    /// 把轨道缓冲按推子系数叠加到主输出。
+    pub(super) fn sum_into(&self, out: &mut [f32]) {
+        for (pair, samples) in out.chunks_exact_mut(2).zip(self.buffer.chunks_exact(2)) {
+            pair[0] += samples[0] * self.left_gain;
+            pair[1] += samples[1] * self.right_gain;
+        }
     }
 }
