@@ -244,10 +244,7 @@ fn dragging_selection_keeps_loop_and_applies_it_on_drop(cx: &mut TestAppContext)
     let from = cx
         .update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
-            let ruler = window
-                .try_find("daw-ruler")
-                .expect("找不到标尺")
-                .bounds();
+            let ruler = window.try_find("daw-ruler").expect("找不到标尺").bounds();
             point(ruler.origin.x + px(2.0), ruler.center().y)
         })
         .unwrap();
