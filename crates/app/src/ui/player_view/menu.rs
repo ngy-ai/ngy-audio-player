@@ -64,6 +64,10 @@ pub(super) enum MenuAction {
     SetFadeOut(u64),
     /// 时间线：在三种淡化曲线之间轮换。
     CycleFadeCurve(u64),
+    /// 时间线：在播放头处设一个增益包络点。
+    SetClipEnvelope(u64),
+    /// 时间线：清除片段的整条包络。
+    ClearClipEnvelope(u64),
     /// 时间线：选文件加一条新轨道。
     AddTrackFromFile,
     /// 时间线：把当前播放列表里第 N 首加到新轨道。
@@ -268,6 +272,8 @@ impl PlayerView {
             MenuAction::SetFadeIn(clip) => self.open_fade_dialog(clip, FadeEdge::In, window, cx),
             MenuAction::SetFadeOut(clip) => self.open_fade_dialog(clip, FadeEdge::Out, window, cx),
             MenuAction::CycleFadeCurve(clip) => self.cycle_fade_curve(clip, cx),
+            MenuAction::SetClipEnvelope(clip) => self.open_envelope_dialog(clip, window, cx),
+            MenuAction::ClearClipEnvelope(clip) => self.clear_clip_envelope(clip, cx),
             MenuAction::AddTrackFromFile => self.add_track_dialog(window, cx),
             MenuAction::AddTrackFromPlaylist(index) => {
                 // 先克隆出来：`add_track_from_meta` 要改工程，不能同时借着列表。

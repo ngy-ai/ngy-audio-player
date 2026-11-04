@@ -29,6 +29,7 @@ mod settings;
 mod spectral;
 mod timeline;
 mod timeline_edit;
+mod timeline_envelope;
 mod timeline_export;
 mod timeline_fade;
 mod timeline_loop;

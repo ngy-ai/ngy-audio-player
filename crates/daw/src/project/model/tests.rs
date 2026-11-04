@@ -608,6 +608,41 @@ fn removing_a_slot_drops_the_automation_that_pointed_at_it() {
 }
 
 #[test]
+fn splitting_a_clip_shares_the_envelope_across_the_cut() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let clip = project
+        .add_clip(track, Clip::new("a.wav".into(), 0, 1000))
+        .unwrap();
+    project.clip_mut(clip).unwrap().envelope =
+        vec![EnvelopePoint::new(0, 1.0), EnvelopePoint::new(1000, 0.0)];
+
+    let right = project.split_clip(clip, 400).expect("切点落在片段内");
+
+    let left = project.clip(clip).unwrap();
+    assert_eq!(left.length, 400);
+    assert_eq!(
+        left.envelope.last().unwrap().position,
+        400,
+        "左段末尾要补上切点"
+    );
+
+    let right = project.clip(right).unwrap();
+    assert_eq!(right.length, 600);
+    assert_eq!(
+        right.envelope.first().unwrap().position,
+        0,
+        "右段从切点重新算位置"
+    );
+    assert_eq!(right.envelope.last().unwrap().position, 600);
+
+    // 切点两侧的值必须相同（0.6），否则切完立刻跳一下。
+    let left_edge = left.envelope_factor(400);
+    assert!((left_edge - 0.6).abs() < 1e-6, "实际 {left_edge}");
+    assert!((right.envelope_factor(0) - left_edge).abs() < 1e-6);
+}
+
+#[test]
 fn removing_an_effect_keeps_other_automation_on_the_same_track() {
     let mut project = project();
     let track = project.add_track("轨 1");

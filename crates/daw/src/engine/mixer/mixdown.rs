@@ -152,6 +152,8 @@ impl Mixer {
                 current.clip.fade_in = next.fade_in;
                 current.clip.fade_out = next.fade_out;
                 current.clip.fade_curve = next.fade_curve;
+                // 包络是逐帧查表的纯数据，克隆一次就能生效，不用重建解码器。
+                current.clip.envelope = next.envelope.clone();
                 current.clip_gain = next.gain_factor();
             }
 

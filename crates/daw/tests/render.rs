@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use ngy_audio_engine::decode;
 use ngy_audio_engine::export::ExportFormat;
 use ngy_daw::engine::{RenderOptions, render, render_wav};
-use ngy_daw::project::{Clip, EffectKind, Project};
+use ngy_daw::project::{Clip, EffectKind, EnvelopePoint, Project};
 
 const RATE: u32 = 48_000;
 
@@ -165,6 +165,53 @@ fn inserted_effects_reach_the_exported_file() {
         boosted > plain * 1.12,
         "插入链没有进导出路径：{plain} → {boosted}"
     );
+}
+
+#[test]
+fn a_clip_envelope_scales_the_rendered_level() {
+    let Some(tone) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+
+    let mut project = Project::new("包络", RATE);
+    let track = project.add_track("A");
+    let clip = project
+        .add_clip(track, Clip::new(tone, 0, RATE as u64))
+        .unwrap();
+    // 压低 12 dB：整条混音留在软限幅的透明区，包络才是一条干净的乘法。
+    project.track_mut(track).unwrap().gain_db = -12.0;
+
+    let render_samples = |project: &Project, tag: &str| {
+        let output = temp_output(tag);
+        render_wav(project, None, &output, &AtomicBool::new(false), |_| {}).unwrap();
+        let mut decoder = decode::open(&output, RATE).unwrap();
+        let mut samples = Vec::new();
+        while let Some(chunk) = decoder.next_chunk().unwrap() {
+            samples.extend_from_slice(&chunk);
+        }
+        let _ = std::fs::remove_file(&output);
+        samples
+    };
+
+    let plain = render_samples(&project, "env-plain");
+    project.clip_mut(clip).unwrap().envelope = vec![
+        EnvelopePoint::new(0, 1.0),
+        EnvelopePoint::new(RATE as u64, 0.0),
+    ];
+    let ramped = render_samples(&project, "env-ramp");
+
+    // 手算：第 i 帧的系数是 1 - i/N，渲染结果应当是原样乘以它。
+    let mut worst = 0.0f32;
+    for (index, value) in plain.iter().enumerate() {
+        let frame = (index / 2) as f32;
+        let gain = (1.0 - frame / RATE as f32).clamp(0.0, 1.0);
+        worst = worst.max((value * gain - ramped[index]).abs());
+    }
+    assert!(worst < 2e-3, "包络与手算对不上：最大偏差 {worst}");
+
+    let quarter = (RATE as usize / 4) * 2;
+    assert!(peak_of(&ramped[ramped.len() - quarter..]) < peak_of(&ramped[..quarter]) * 0.3);
 }
 
 #[test]

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::automation::{AutomationLane, ParamTarget};
 use super::clip::Clip;
 use super::effect::{EffectKind, EffectSlot, Send};
+use super::envelope;
 use super::marker::Marker;
 use super::master::MasterBus;
 use super::track::{Track, TrackKind};
@@ -255,10 +256,16 @@ impl Project {
         // 外侧淡化跟着半段缩：900 帧的淡出不能挂在只剩 700 帧的右段上。
         right.fade_out = right.fade_out.min(right.length);
 
+        // 包络按切点分给两段，各自保留自己那部分；切点处补插值点，
+        // 否则两段都按端点值延展，切完立刻多一个跳变。
+        let (left_envelope, right_envelope) = envelope::split(&clip.envelope, left_length);
+        right.envelope = right_envelope;
+
         let left = &mut self.tracks[track_index].clips[clip_index];
         left.length = left_length;
         left.fade_in = left.fade_in.min(left_length);
         left.fade_out = SPLIT_FADE.min(left_length / 2);
+        left.envelope = left_envelope;
 
         self.tracks[track_index].clips.insert(clip_index + 1, right);
         Some(new_id)

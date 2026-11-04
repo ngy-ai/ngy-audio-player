@@ -10,6 +10,7 @@
 mod automation;
 mod clip;
 mod effect;
+mod envelope;
 mod fade;
 mod gain;
 mod marker;
@@ -23,6 +24,7 @@ mod tests;
 pub use automation::{AutomationLane, AutomationMode, AutomationPoint, Curve, ParamTarget};
 pub use clip::Clip;
 pub use effect::{EffectKind, EffectParams, EffectSlot, Send};
+pub use envelope::{EnvelopePoint, MAX_ENVELOPE};
 pub use fade::FadeCurve;
 pub use gain::{
     MAX_GAIN_DB, MAX_SEND_DB, MIN_GAIN_DB, balance_gains, db_to_factor, fader_factor, send_factor,

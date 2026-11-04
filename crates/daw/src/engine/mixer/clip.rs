@@ -102,13 +102,13 @@ impl ClipStream {
 
         let available = (self.ready.len() / 2).min(frames);
         let base = offset_in_block * 2;
-        // 本块的手设淡化系数先算成表：三种曲线各有各的算式，
-        // 每帧一次 match + 乘幂不值当，内层只留取值。
+        // 本块的「淡化 × 包络」先算成表：曲线要 match、包络要二分，
+        // 每帧各来一次不值当，内层只留取值。
         if self.fade_table.len() < available {
             self.fade_table.resize(available, 1.0);
         }
         for index in 0..available {
-            self.fade_table[index] = self.clip.fade_factor(self.cursor + index as u64);
+            self.fade_table[index] = self.clip.shape_factor(self.cursor + index as u64);
         }
         for index in 0..available {
             let position = self.cursor + index as u64;

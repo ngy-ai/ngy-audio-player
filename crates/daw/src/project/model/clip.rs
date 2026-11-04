@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::envelope::{self, EnvelopePoint};
 use super::fade::FadeCurve;
 use super::gain::db_to_factor;
 use crate::time::Frames;
@@ -29,6 +30,9 @@ pub struct Clip {
     /// 手设淡化的曲线形状。缺省是线性，旧工程读进来就是这个。
     #[serde(default)]
     pub fade_curve: FadeCurve,
+    /// 片段内部的增益包络，位置相对片段起点。空表示不改变音量。
+    #[serde(default)]
+    pub envelope: Vec<EnvelopePoint>,
     #[serde(default)]
     pub gain_db: f32,
 }
@@ -44,6 +48,7 @@ impl Clip {
             fade_in: 0,
             fade_out: 0,
             fade_curve: FadeCurve::Linear,
+            envelope: Vec::new(),
             gain_db: 0.0,
         }
     }
@@ -76,6 +81,18 @@ impl Clip {
         }
         factor.clamp(0.0, 1.0)
     }
+
+    /// 片段内第 `position` 帧的包络系数。没有点时是 1.0。
+    ///
+    /// 与淡化是**相乘**关系：淡化决定怎么进出，包络决定中间怎么走。
+    pub fn envelope_factor(&self, position: Frames) -> f32 {
+        envelope::value_at(&self.envelope, position)
+    }
+
+    /// 混音时要乘的总系数：淡化 × 包络。片段自身的 `gain_db` 另乘。
+    pub fn shape_factor(&self, position: Frames) -> f32 {
+        self.fade_factor(position) * self.envelope_factor(position)
+    }
 }
 
 #[cfg(test)]
@@ -104,6 +121,22 @@ mod tests {
         assert_eq!(clip.fade_factor(100), 1.0, "淡入结束后仍是满音量");
         // 中点：sin(45°) ≈ 0.7071，比线性曲线的 0.5 高约 3 dB。
         assert!((clip.fade_factor(50) - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn envelope_multiplies_with_the_fades() {
+        let mut clip = Clip::new("a.wav".into(), 0, 1000);
+        clip.fade_in = 100;
+        clip.envelope = vec![EnvelopePoint::new(0, 0.5), EnvelopePoint::new(1000, 0.5)];
+
+        // 淡入中点是 0.5，包络也是 0.5，相乘得 0.25。
+        assert!((clip.shape_factor(50) - 0.25).abs() < 1e-6);
+        // 淡入结束之后只剩包络。
+        assert!((clip.shape_factor(500) - 0.5).abs() < 1e-6);
+        // 清掉包络就回到纯淡化，旧工程行为不变。
+        clip.envelope.clear();
+        assert!((clip.shape_factor(50) - 0.5).abs() < 1e-6);
+        assert_eq!(clip.envelope_factor(50), 1.0);
     }
 
     #[test]
