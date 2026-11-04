@@ -25,6 +25,9 @@ struct ClipDrag {
     /// 鼠标在片段内的抓取位置（像素）。拖拽预览构造时才拿得到，靠共享单元回填，
     /// 落点减去它，片段左边缘才不会跳到鼠标下面。
     grab: Rc<Cell<f32>>,
+    /// 拖动中是否按住 `Shift`（临时关掉吸附）。`on_drop` 拿不到修饰键，
+    /// 只能从 `on_drag_move` 里记下来。
+    fine: Rc<Cell<bool>>,
 }
 
 /// 把包络采样成归一化折线：x 是片段内进度 0..1，y 是画布高度比例。
@@ -90,9 +93,10 @@ impl PlayerView {
             .border_color(border)
             .on_drag_move::<ClipDrag>({
                 let drop_x = drop_x.clone();
-                move |event, _, _| {
+                move |event, _, cx| {
                     let x: f32 = (event.event.position.x - event.bounds.origin.x).into();
                     drop_x.set(x);
+                    event.drag(cx).fine.set(event.event.modifiers.shift);
                 }
             })
             .on_drag_move::<FadeDrag>({
@@ -130,7 +134,14 @@ impl PlayerView {
             .on_drop({
                 let drop_x = drop_x.clone();
                 cx.listener(move |this, drag: &ClipDrag, _, cx| {
-                    this.drop_clip(drag.clip_id, track_id, drop_x.get(), drag.grab.get(), cx);
+                    this.drop_clip(
+                        drag.clip_id,
+                        track_id,
+                        drop_x.get(),
+                        drag.grab.get(),
+                        drag.fine.get(),
+                        cx,
+                    );
                 })
             })
             .on_drop({
@@ -171,6 +182,7 @@ impl PlayerView {
                         clip_id,
                         title: title.clone(),
                         grab: Rc::new(Cell::new(0.0)),
+                        fine: Rc::new(Cell::new(false)),
                     },
                     |drag, position, _, cx| {
                         drag.grab.set(f32::from(position.x));

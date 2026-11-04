@@ -151,6 +151,8 @@ pub struct PlayerView {
     pub(super) export_stems: bool,
     /// 分轨要不要连带下游总线与主链。关着是「推子后、发送前、不含总线」。
     pub(super) stem_include_bus: bool,
+    /// 时间线上拖动片段时是否吸附到标记 / 片段边界 / 播放头 / 整秒。
+    pub(super) timeline_snap: bool,
     /// 上一次成功导出的文件，用来「定位」。
     pub(super) last_export: Option<PathBuf>,
     /// 框选的按下点（窗口横坐标）。拖拽要越过阈值才开始，只能在下按时记。
@@ -398,6 +400,8 @@ impl PlayerView {
             export_depth: super::timeline_export::saved_depth(),
             export_stems: super::timeline_export::saved_stems(),
             stem_include_bus: super::timeline_export::saved_stem_bus(),
+            // 吸附默认开：绝大多数拖动都该对齐，关掉要走菜单。
+            timeline_snap: super::settings::read_setting("daw.snap").as_deref() != Some("0"),
             last_export: None,
             range_anchor: None,
             undo: Vec::new(),

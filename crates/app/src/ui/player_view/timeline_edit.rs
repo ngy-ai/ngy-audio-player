@@ -376,6 +376,7 @@ impl PlayerView {
         track_id: u64,
         x: f32,
         grab: f32,
+        fine: bool,
         cx: &mut Context<Self>,
     ) {
         // 先确认片段和目标轨都还在，避免往撤销栈里塞一步空操作。
@@ -387,13 +388,21 @@ impl PlayerView {
         self.push_undo();
 
         let seconds = ((x - grab).max(0.0) / self.timeline_zoom) as f64;
-        let start = seconds_to_frames(seconds, self.project.sample_rate);
+        let raw = seconds_to_frames(seconds, self.project.sample_rate);
+        // 吸附放在换算之后：先把鼠标位置换成帧，再决定要不要贴到边界上。
+        let snapped = self.snap_frame(raw, Some(clip_id), fine);
+        let start = snapped.position;
         if self.project.move_clip_to_track(clip_id, track_id, start) {
             self.sync_project();
-            // 给条提示，用户才分得清刚才拖的是片段还是淡化把手。
+            // 给条提示，用户才分得清刚才拖的是片段还是淡化把手；
+            // 吸到东西时说一声，免得以为拖动失灵（片段自己跑了一格）。
+            let hint = snapped
+                .target
+                .map(|target| format!("，吸到{}", target.label()))
+                .unwrap_or_default();
             self.daw_notice = Some((
                 format!(
-                    "片段移到 {:.2} 秒",
+                    "片段移到 {:.2} 秒{hint}",
                     frames_to_seconds(start, self.project.sample_rate)
                 ),
                 Instant::now(),

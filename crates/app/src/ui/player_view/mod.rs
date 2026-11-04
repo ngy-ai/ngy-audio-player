@@ -33,6 +33,7 @@ mod timeline_envelope;
 mod timeline_export;
 mod timeline_fade;
 mod timeline_loop;
+mod timeline_snap;
 mod tracks;
 mod view;
 

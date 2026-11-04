@@ -36,7 +36,7 @@ impl PlayerView {
         }
 
         // 默认落在播放头（夹在片段内），增益取该处现在的值，改起来最省事。
-        let playhead = self.playhead_frame();
+        let playhead = self.playhead_frames().unwrap_or(0);
         let local = playhead.saturating_sub(clip.start).min(length);
         let current = clip.envelope_factor(local);
         let longest = frames_to_seconds(length, rate);
@@ -161,14 +161,6 @@ impl PlayerView {
             Instant::now(),
         ));
         cx.notify();
-    }
-
-    /// 播放头在工程里的帧位置。没有引擎时按 0 处理。
-    fn playhead_frame(&self) -> Frames {
-        self.daw
-            .as_ref()
-            .map(|engine| seconds_to_frames(engine.position_seconds(), self.project.sample_rate))
-            .unwrap_or(0)
     }
 }
 

@@ -76,6 +76,8 @@ pub(super) enum MenuAction {
     ResetTrackGain(u64),
     /// 时间线：删掉整条轨道。
     RemoveTimelineTrack(u64),
+    /// 时间线：开关拖动时的吸附。
+    ToggleSnap,
     /// 时间线：撤销上一步编辑。
     Undo,
     /// 时间线：重做刚撤销的一步。
@@ -284,6 +286,19 @@ impl PlayerView {
             }
             MenuAction::ResetTrackGain(track) => self.reset_track_gain(track, window, cx),
             MenuAction::RemoveTimelineTrack(track) => self.remove_timeline_track(track, cx),
+            MenuAction::ToggleSnap => {
+                self.timeline_snap = !self.timeline_snap;
+                write_setting("daw.snap", if self.timeline_snap { "1" } else { "0" });
+                self.daw_notice = Some((
+                    if self.timeline_snap {
+                        "吸附：开".into()
+                    } else {
+                        "吸附：关".into()
+                    },
+                    std::time::Instant::now(),
+                ));
+                cx.notify();
+            }
             MenuAction::Undo => self.undo(window, cx),
             MenuAction::Redo => self.redo(window, cx),
             MenuAction::LoadLyrics => self.pick_lyrics(window, cx),
@@ -516,11 +531,24 @@ impl PlayerView {
         let edit_view = view.clone();
         let can_undo = self.can_undo();
         let can_redo = self.can_redo();
+        let snap_on = self.timeline_snap;
         let edit_menu = top("menu-edit-button", "编辑").dropdown_menu(move |menu, _, _| {
             menu.item(
                 menu_item(&edit_view, MenuAction::Undo, "撤销", None, false).disabled(!can_undo),
             )
             .item(menu_item(&edit_view, MenuAction::Redo, "重做", None, false).disabled(!can_redo))
+            .separator()
+            .item(menu_item(
+                &edit_view,
+                MenuAction::ToggleSnap,
+                if snap_on {
+                    "吸附：开（按住 Shift 临时关闭）"
+                } else {
+                    "吸附：关"
+                },
+                None,
+                snap_on,
+            ))
         });
 
         let play_view = view.clone();
