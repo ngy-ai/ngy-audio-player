@@ -10,8 +10,9 @@
 
 use std::sync::Arc;
 
+use crate::automation::{self, PARAM_GAIN, PARAM_PAN};
 use crate::engine::params::{MASTER_OWNER, ParamKind, ParamSnapshot};
-use crate::project::{Clip, Project, send_factor};
+use crate::project::{AutomationLane, AutomationMode, Clip, Project, send_factor};
 use crate::time::Frames;
 
 use super::master::MasterStream;
@@ -35,6 +36,10 @@ pub(crate) struct Mixer {
     destinations: Vec<Option<usize>>,
     /// 侧链检测信号的搬运缓冲。一次分配、每块复用：混音线程里不新申请内存。
     side_scratch: Vec<f32>,
+    /// 自动化曲线。整份快照下发，混音线程不逐块向 UI 要数据。
+    lanes: Vec<AutomationLane>,
+    /// 有没有需要每块求值的曲线。没有就整段跳过，空工程不为它付钱。
+    automation_active: bool,
 }
 
 impl Mixer {
@@ -53,6 +58,8 @@ impl Mixer {
                 TrackStream::new(track, audible[index], project.sample_rate, from)
             })
             .collect();
+        let lanes: Vec<AutomationLane> = project.automation.clone();
+        let automation_active = lanes.iter().any(active_lane);
         let mut mixer = Self {
             tracks,
             master: MasterStream::new(&project.master, project.sample_rate),
@@ -63,6 +70,8 @@ impl Mixer {
             order,
             destinations,
             side_scratch: Vec::new(),
+            lanes,
+            automation_active,
         };
         mixer.fill_sends(project);
         mixer.fill_sidechains(project);
@@ -188,6 +197,10 @@ impl Mixer {
         }
 
         self.audible = audible;
+        // 曲线整份换掉：点变了不用重建解码器，下一块就能听到新形状。
+        // 这里会分配，但它在结构变化路径上，不在 `mix` 里。
+        self.lanes = project.automation.clone();
+        self.automation_active = self.lanes.iter().any(active_lane);
         // 主总线没有解码器，怎么改都是就地更新，不会让混音器重建。
         self.master.update_from(&project.master);
 
@@ -198,6 +211,10 @@ impl Mixer {
     pub(crate) fn mix(&mut self, out: &mut Vec<f32>, frames: usize) -> anyhow::Result<()> {
         // 每块最多读一次快照；版本没变就一个原子量都不多读。
         self.sync_params();
+        let block_start = self.position;
+        // 自动化按「块起始帧」求值一次、块内保持：512 帧约 10.7 ms，听不出台阶，
+        // 而且逐样本求上万点的曲线会把实时路径拖垮。
+        self.apply_automation(block_start);
 
         out.clear();
         out.resize(frames * 2, 0.0);
@@ -209,7 +226,6 @@ impl Mixer {
             }
         }
 
-        let block_start = self.position;
         for step in 0..self.order.len() {
             let index = self.order[step];
             let destination = self.destinations[index];
@@ -347,6 +363,55 @@ impl Mixer {
             track.refresh_gains(*audible);
         }
     }
+
+    /// 把这一块该用的自动化值算出来，覆盖到轨道的推子 / 声像上。
+    ///
+    /// 每块先整体清空再按曲线填：曲线被删掉、模式改成「关」之后，参数要立刻
+    /// 回到手动值，不能停在上一次求值的结果上。
+    fn apply_automation(&mut self, position: Frames) {
+        if !self.automation_active {
+            return;
+        }
+        for track in &mut self.tracks {
+            track.auto_gain_db = None;
+            track.auto_pan = None;
+        }
+        for lane in &self.lanes {
+            if !active_lane(lane) {
+                continue;
+            }
+            let Some(value) = automation::value_at(lane, position) else {
+                // 空曲线等于没写自动化，参数回落到手动值。
+                continue;
+            };
+            let Some(track) = self
+                .tracks
+                .iter_mut()
+                .find(|track| track.id == lane.target.owner_id)
+            else {
+                continue;
+            };
+            match lane.target.param_id.as_str() {
+                PARAM_GAIN => track.auto_gain_db = Some(value),
+                PARAM_PAN => track.auto_pan = Some(value),
+                // 效果槽参数的名字还没统一（接界面的那一步再定），认不出来就不猜。
+                _ => {}
+            }
+        }
+        // dB → 线性只在 `refresh_gains` 里算，自动化值走的是同一条路，
+        // 不会出现「界面按一种换算、自动化为另一种」。
+        for (index, track) in self.tracks.iter_mut().enumerate() {
+            track.refresh_gains(self.audible[index]);
+        }
+    }
+}
+
+/// 这条曲线这一块要不要参与求值。
+///
+/// 效果槽参数（`slot_id != 0`）先跳过：参数名还没统一，此时硬猜会把曲线画在
+/// 一个不存在的参数上，用户看到的和听到的就对不上了。
+fn active_lane(lane: &AutomationLane) -> bool {
+    lane.mode != AutomationMode::Off && lane.target.slot_id == 0
 }
 
 /// 算拓扑序与下游表。

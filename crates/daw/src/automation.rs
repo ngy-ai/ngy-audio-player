@@ -8,6 +8,11 @@
 use crate::project::{AutomationLane, AutomationPoint, Curve};
 use crate::time::Frames;
 
+/// 轨道推子的参数名。工程文件里存字符串，删槽、换效果都不会让指向错位。
+pub const PARAM_GAIN: &str = "gain";
+/// 轨道声像的参数名。
+pub const PARAM_PAN: &str = "pan";
+
 /// 求 `lane` 在 `position` 处的参数值。
 ///
 /// 空曲线返回 `None`：没有点就是没有自动化，调用方要回落到参数的手动值，

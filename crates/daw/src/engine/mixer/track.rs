@@ -35,6 +35,10 @@ pub(super) struct TrackStream {
     /// 推子与声像的原始值，参数快照改的就是这两个。
     pub(super) gain_db: f32,
     pub(super) pan: f32,
+    /// 这一块由自动化接管的值。`None` 表示这条轨这个参数没有自动化，
+    /// 用手动值。每块重算：曲线被关掉之后参数要立刻回到手动值，不能卡住。
+    pub(super) auto_gain_db: Option<f32>,
+    pub(super) auto_pan: Option<f32>,
     /// 这一块该不该出声（已经算进静音与独奏，含总线传播）。
     pub(super) audible: bool,
     /// 已经乘上轨道增益与声像平衡的左右系数（推子）。
@@ -80,6 +84,8 @@ impl TrackStream {
                 .collect(),
             gain_db: track.gain_db,
             pan: track.pan,
+            auto_gain_db: None,
+            auto_pan: None,
             audible,
             left_gain: 0.0,
             right_gain: 0.0,
@@ -102,8 +108,9 @@ impl TrackStream {
             self.right_gain = 0.0;
             return;
         }
-        let gain = fader_factor(self.gain_db);
-        let (left, right) = balance_gains(self.pan);
+        // 自动化接管时用接管值；`output` 那种「推到底」的语义在 fader_factor 里。
+        let gain = fader_factor(self.auto_gain_db.unwrap_or(self.gain_db));
+        let (left, right) = balance_gains(self.auto_pan.unwrap_or(self.pan));
         self.left_gain = gain * left;
         self.right_gain = gain * right;
     }

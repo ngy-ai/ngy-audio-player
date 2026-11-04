@@ -1,0 +1,178 @@
+//! 自动化回放的端到端用例：曲线真的在离线渲染里生效。
+//!
+//! 盯三件事：斜坡画出来的包络和曲线一致；模式关掉之后参数立刻回到手动值；
+//! 空曲线等于没写自动化。实时路径与离线共用同一份求值，这里验的就是那一份。
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use ngy_audio_engine::decode;
+use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN};
+use ngy_daw::engine::render_wav;
+use ngy_daw::project::{AutomationMode, AutomationPoint, Clip, Curve, ParamTarget, Project};
+
+const RATE: u32 = 48_000;
+
+fn sample(name: &str) -> Option<PathBuf> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata")
+        .join(name);
+    path.is_file().then_some(path)
+}
+
+/// 一秒的工程：一条轨、一段样本。调用方自己往上加自动化。
+fn one_second_project() -> Option<Project> {
+    let tone = sample("tone.wav")?;
+    let mut project = Project::new("自动化", RATE);
+    let track = project.add_track("轨");
+    project.add_clip(track, Clip::new(tone, 0, RATE as u64));
+    Some(project)
+}
+
+fn track_id(project: &Project) -> u64 {
+    project.tracks[0].id
+}
+
+/// 给第 0 条轨的某个参数画一条从 `from` 到 `to` 的线性曲线。
+fn ramp(project: &mut Project, param: &str, from: f32, to: f32) -> u64 {
+    let track = track_id(project);
+    let lane = project.add_automation(ParamTarget::track_param(track, param));
+    let lane = project
+        .automation
+        .iter_mut()
+        .find(|item| item.id == lane)
+        .unwrap();
+    lane.points = vec![
+        AutomationPoint::new(0, from),
+        AutomationPoint {
+            position: RATE as u64,
+            value: to,
+            curve: Curve::Linear,
+        },
+    ];
+    lane.id
+}
+
+fn render(project: &Project, tag: &str) -> Vec<f32> {
+    let path = std::env::temp_dir().join(format!(
+        "ngy-daw-automation-{}-{tag}.wav",
+        std::process::id()
+    ));
+    render_wav(project, None, &path, &AtomicBool::new(false), |_| {}).unwrap();
+    let mut decoder = decode::open(&path, RATE).unwrap();
+    let mut samples = Vec::new();
+    while let Some(chunk) = decoder.next_chunk().unwrap() {
+        samples.extend_from_slice(&chunk);
+    }
+    let _ = std::fs::remove_file(&path);
+    samples
+}
+
+/// 把整段按帧切成 `count` 段，返回每段的峰值。
+fn window_peaks(samples: &[f32], count: usize) -> Vec<f32> {
+    let frames = samples.len() / 2;
+    let step = frames / count;
+    (0..count)
+        .map(|index| {
+            let start = index * step * 2;
+            let end = ((index + 1) * step * 2).min(samples.len());
+            samples[start..end]
+                .iter()
+                .fold(0.0f32, |peak, s| peak.max(s.abs()))
+        })
+        .collect()
+}
+
+#[test]
+fn a_gain_ramp_shapes_the_rendered_envelope() {
+    let Some(mut project) = one_second_project() else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    // -40 dB → 0 dB：低处还在 16 bit 的分辨率之上，峰值随曲线单调爬升。
+    ramp(&mut project, PARAM_GAIN, -40.0, 0.0);
+    let peaks = window_peaks(&render(&project, "ramp"), 8);
+
+    for pair in peaks.windows(2) {
+        assert!(
+            pair[1] > pair[0],
+            "推子曲线是单调上升的，包络也该单调：{peaks:?}"
+        );
+    }
+    assert!(
+        peaks[0] < peaks[7] * 0.05,
+        "开头应当明显小过结尾（-40 dB 与 0 dB 差 100 倍）：{peaks:?}"
+    );
+}
+
+#[test]
+fn switching_automation_off_falls_back_to_the_manual_value() {
+    let Some(mut project) = one_second_project() else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let manual = render(&project, "manual");
+
+    let lane = ramp(&mut project, PARAM_GAIN, -40.0, 0.0);
+    assert_ne!(render(&project, "on"), manual, "开着自动化时包络应当变了");
+
+    let lane = project
+        .automation
+        .iter_mut()
+        .find(|item| item.id == lane)
+        .unwrap();
+    lane.mode = AutomationMode::Off;
+    assert_eq!(
+        render(&project, "off"),
+        manual,
+        "关掉之后要立刻回到手动值，不能卡在最后一帧的自动化值上"
+    );
+}
+
+#[test]
+fn an_empty_curve_behaves_like_no_automation() {
+    let Some(mut project) = one_second_project() else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let manual = render(&project, "plain");
+    // 建了轨但一个点都没有：等于没写自动化。
+    let track = track_id(&project);
+    project.add_automation(ParamTarget::track_param(track, PARAM_GAIN));
+    assert_eq!(render(&project, "empty"), manual);
+}
+
+/// 一段交错样本里左右声道各自的峰值。
+fn channel_peaks(samples: &[f32]) -> (f32, f32) {
+    samples
+        .chunks_exact(2)
+        .fold((0.0f32, 0.0f32), |(left, right), frame| {
+            (left.max(frame[0].abs()), right.max(frame[1].abs()))
+        })
+}
+
+#[test]
+fn a_pan_ramp_moves_the_signal_across_the_stereo_field() {
+    let Some(mut project) = one_second_project() else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    // 全左 → 全右：开头左声道响，结尾右声道响。
+    ramp(&mut project, PARAM_PAN, -1.0, 1.0);
+    let samples = render(&project, "pan");
+    let frames = samples.len() / 2;
+    let quarter = frames / 4;
+
+    let (left, right) = channel_peaks(&samples[..quarter * 2]);
+    assert!(
+        left > right,
+        "曲线从全左开始，开头应当左声道更响：左 {left}，右 {right}"
+    );
+
+    // 下标是交错样本，帧数要乘 2；少乘一次会落到曲子中间，测出来当然不对。
+    let (left, right) = channel_peaks(&samples[(frames - quarter) * 2..]);
+    assert!(
+        right > left,
+        "曲线走到全右，结尾应当右声道更响：左 {left}，右 {right}"
+    );
+}
