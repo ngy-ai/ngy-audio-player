@@ -21,6 +21,7 @@ mod lyrics;
 mod menu;
 mod playback;
 mod playlists;
+mod project_recovery;
 mod queue;
 mod render;
 mod seek;

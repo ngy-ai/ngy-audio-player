@@ -12,5 +12,6 @@ mod menu;
 mod playback;
 mod playlists;
 mod queue;
+mod recovery;
 mod rows;
 mod seek;

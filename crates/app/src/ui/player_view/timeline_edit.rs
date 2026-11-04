@@ -170,6 +170,8 @@ impl PlayerView {
         let rate = self.project.sample_rate;
         self.project = Project::new("未命名工程", rate);
         self.project_path = None;
+        self.project_dirty = false;
+        self.autosave_at = None;
         // 新工程不是「上一份工程的一步编辑」，撤销不该退回去。
         self.undo.clear();
         self.redo.clear();
@@ -265,7 +267,8 @@ impl PlayerView {
     ///
     /// 切片二还是「重发整份 + 重建解码器」：拖动松手时会有一下极短的停顿，
     /// 但不会出现界面和声音各说各话。增量更新留给后面。
-    pub(super) fn sync_project(&self) {
+    pub(super) fn sync_project(&mut self) {
+        self.schedule_autosave();
         if let Some(engine) = &self.daw {
             engine.set_project(self.project.clone());
         }
@@ -626,6 +629,7 @@ impl PlayerView {
                         this.project_path = Some(path.clone());
                         this.daw_notice =
                             Some((format!("已保存：{}", path.display()), Instant::now()));
+                        this.clear_recovery_after_save();
                     }
                     Err(error) => {
                         this.daw_notice = Some((format!("保存失败：{error:#}"), Instant::now()));
@@ -665,6 +669,8 @@ impl PlayerView {
                         let rate_changed = project.sample_rate != this.project.sample_rate;
                         this.project = project;
                         this.project_path = Some(path);
+                        this.project_dirty = false;
+                        this.autosave_at = None;
                         // 打开的是另一份工程，之前那份的撤销历史和推子都不该跟过来。
                         this.undo.clear();
                         this.redo.clear();

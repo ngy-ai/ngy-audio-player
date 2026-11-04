@@ -24,6 +24,7 @@ use crate::shell;
 use crate::ui::spectrum::Spectrum;
 
 use super::lyrics::Lyrics;
+use super::project_recovery::RecoveryStore;
 use super::queue::{PlayMode, Playlist, SortKey};
 use super::seek::{SEEK_SETTLE_TIMEOUT, seek_target, snapshot_can_seek, value_value};
 use super::settings::{initial_shell_status, library_path, read_setting};
@@ -118,6 +119,12 @@ pub struct PlayerView {
     pub(super) daw: Option<DawEngine>,
     pub(super) project: Project,
     pub(super) project_path: Option<PathBuf>,
+    pub(super) project_dirty: bool,
+    pub(super) project_revision: u64,
+    pub(super) autosaved_revision: u64,
+    pub(super) autosave_at: Option<Instant>,
+    pub(super) recovery: Option<RecoveryStore>,
+    pub(super) pending_recovery: Option<Project>,
     pub(super) timeline_zoom: f32,
     /// 时间线拖拽的落点（轨道行内像素）。
     ///
@@ -293,6 +300,25 @@ impl PlayerView {
 
         let player_recovery = player.is_none();
         let now = Instant::now();
+        let recovery = RecoveryStore::system();
+        let mut pending_recovery = None;
+        let mut recovery_notice = None;
+        if let Some(store) = &recovery {
+            match store.load() {
+                Ok(Some(project)) => {
+                    pending_recovery = Some(project);
+                    recovery_notice = Some((
+                        "发现上次未保存的工程副本，请到多轨视图选择恢复或丢弃".into(),
+                        now,
+                    ));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    recovery_notice =
+                        Some((format!("恢复副本读取失败：{error:#}；原文件已保留"), now));
+                }
+            }
+        }
         let mut this = Self {
             player,
             device_error,
@@ -331,7 +357,7 @@ impl PlayerView {
             query: String::new(),
             has_ffmpeg: ngy_audio_engine::has_ffmpeg(),
             dark,
-            notice: None,
+            notice: recovery_notice,
             dialog_open: None,
             library_path: library_path(),
             convert_job: None,
@@ -350,6 +376,12 @@ impl PlayerView {
             daw: None,
             project: Project::new("未命名工程", Project::default_rate()),
             project_path: None,
+            project_dirty: false,
+            project_revision: 0,
+            autosaved_revision: 0,
+            autosave_at: None,
+            recovery,
+            pending_recovery,
             timeline_zoom: DEFAULT_ZOOM,
             timeline_drop_x: Rc::new(Cell::new(0.0)),
             timeline_fade_x: Rc::new(Cell::new(None)),
@@ -429,6 +461,7 @@ impl PlayerView {
         self.poll_conversion(cx);
         // 输出错误与默认设备变化都在这里收口，播放列表和时间线共用恢复入口。
         self.recover_devices(cx);
+        self.autosave_project();
         // 导出进度同样是后台线程写的原子量，只能在这一拍读；导出期间每帧重画一次
         // 工具条上的百分比，代价可以忽略。
         if self.render_job.is_some() {

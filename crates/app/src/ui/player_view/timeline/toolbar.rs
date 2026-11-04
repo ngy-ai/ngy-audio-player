@@ -115,7 +115,11 @@ impl PlayerView {
             .child(
                 Button::new("daw-save-project")
                     .ghost()
-                    .label("保存…")
+                    .label(if self.project_dirty {
+                        "保存…*"
+                    } else {
+                        "保存…"
+                    })
                     .on_click(
                         cx.listener(|this, _, window, cx| this.save_project_dialog(window, cx)),
                     ),
@@ -175,6 +179,28 @@ impl PlayerView {
                         )
                     })
                     .into_any_element(),
+            })
+            .when(self.pending_recovery.is_some(), |bar| {
+                bar.child(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(div().text_sm().child("未保存副本"))
+                        .child(
+                            Button::new("daw-recovery-restore")
+                                .ghost()
+                                .label("恢复")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.restore_recovery(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("daw-recovery-discard")
+                                .ghost()
+                                .label("丢弃")
+                                .on_click(cx.listener(|this, _, _, cx| this.discard_recovery(cx))),
+                        ),
+                )
             })
             .child(
                 Button::new("daw-pan-left")
