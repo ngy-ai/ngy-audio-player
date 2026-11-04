@@ -105,6 +105,27 @@ mod tests {
     }
 
     #[test]
+    fn markers_keep_both_positions_and_names() {
+        let path = temp_path("markers");
+        let mut project = sample_project();
+        let first = project.add_marker(0, "");
+        let second = project.add_marker(50_400, "副歌");
+        project.marker_mut(second).unwrap().color = Some("#ff8800".into());
+        project.rename_marker(first, "前奏");
+        project.set_marker_position(first, 2_400);
+
+        save(&project, &path).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.markers.len(), 2, "两个标记都要在 JSON 里");
+        let a = loaded.marker(first).unwrap();
+        assert_eq!((a.position, a.name.as_str()), (2_400, "前奏"));
+        let b = loaded.marker(second).unwrap();
+        assert_eq!((b.position, b.name.as_str()), (50_400, "副歌"));
+        assert_eq!(b.color.as_deref(), Some("#ff8800"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn routing_cycle_is_rejected_on_load() {
         let path = temp_path("cycle");
         let mut project = Project::new("环", 48_000);

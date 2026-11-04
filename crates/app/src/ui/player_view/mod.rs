@@ -6,6 +6,7 @@
 //! - `queue` / `playback` / `import` / `tracks` / `playlists` / `dialogs` /
 //!   `library` / `file_picker` / `file_assoc` / `lyrics` / `menu` /
 //!   `automation_write` 各自管一类动作；`automation` 管曲线子轨道的绘制与编辑；
+//!   `timeline_markers` 管标记带的绘制、命中与增删改；
 //! - `render` 只负责把状态画出来，不修改状态；
 //! - `seek` / `settings` 是没有视图依赖的纯工具。
 
@@ -36,6 +37,7 @@ mod timeline_envelope;
 mod timeline_export;
 mod timeline_fade;
 mod timeline_loop;
+mod timeline_markers;
 mod timeline_snap;
 mod tracks;
 mod view;

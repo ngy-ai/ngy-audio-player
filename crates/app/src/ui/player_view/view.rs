@@ -171,6 +171,10 @@ pub struct PlayerView {
     /// 子轨道上右键时的命中结果，给上下文菜单用（菜单项在绘制时就固定了，
     /// 只能靠这个字段把「点的是哪个点」带到分发那一刻）。
     pub(super) automation_context: Option<(u64, usize)>,
+    /// 当前选中的标记 id。删除 / 重命名以它为目标。
+    pub(super) selected_marker: Option<u64>,
+    /// 标记带上右键的位置（工程帧），给「在此处加标记」用。
+    pub(super) marker_context_frame: Option<Frames>,
     /// 时间线的横向滚动位置。
     pub(super) timeline_scroll: ScrollHandle,
     /// 时间线的纵向滚动位置。左右两列放在同一个滚动容器里，所以一个句柄就够。
@@ -422,6 +426,8 @@ impl PlayerView {
             automation_open: HashSet::new(),
             automation_selected: None,
             automation_context: None,
+            selected_marker: None,
+            marker_context_frame: None,
             timeline_scroll: ScrollHandle::new(),
             timeline_vscroll: ScrollHandle::new(),
             track_sliders: HashMap::new(),

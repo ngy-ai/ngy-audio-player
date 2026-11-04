@@ -9,6 +9,7 @@ mod file_assoc;
 mod harness;
 mod library;
 mod lyrics;
+mod markers;
 mod menu;
 mod playback;
 mod playlists;

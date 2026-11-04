@@ -8,6 +8,40 @@ fn project() -> Project {
 }
 
 #[test]
+fn markers_can_be_renamed_moved_and_removed_by_id() {
+    let mut project = project();
+    let first = project.add_marker(48_000, "前奏");
+    let second = project.add_marker(96_000, "副歌");
+    assert_eq!(project.marker(first).unwrap().position, 48_000);
+    assert_eq!(project.marker(second).unwrap().display_name(), "副歌");
+
+    assert!(project.rename_marker(first, "主歌"));
+    assert!(project.set_marker_position(second, 120_000));
+    assert_eq!(project.marker(first).unwrap().name, "主歌");
+    assert_eq!(project.marker(second).unwrap().position, 120_000);
+
+    assert!(project.remove_marker(first));
+    assert!(project.marker(first).is_none());
+    assert_eq!(project.markers.len(), 1);
+    // 不存在的 id 只回报 false，不误伤别的标记。
+    assert!(!project.rename_marker(first, "不存在"));
+    assert!(!project.set_marker_position(first, 0));
+    assert!(!project.remove_marker(first));
+    assert_eq!(project.marker(second).unwrap().name, "副歌");
+}
+
+#[test]
+fn markers_have_unique_ids_that_validate() {
+    let mut project = project();
+    let ids: Vec<u64> = (0..32)
+        .map(|index| project.add_marker(index * 1_000, format!("标记 {index}")))
+        .collect();
+    let unique: std::collections::HashSet<u64> = ids.iter().copied().collect();
+    assert_eq!(unique.len(), ids.len(), "标记不能和别的标记撞号");
+    project.validate().unwrap();
+}
+
+#[test]
 fn empty_project_has_no_length() {
     assert_eq!(project().length(), 0);
 }

@@ -8,5 +8,7 @@ pub(super) const TRACK_HEAD_WIDTH: f32 = 210.0;
 pub(super) const TRACK_HEIGHT: f32 = 84.0;
 /// 标尺高度。轨道头第一行要跟它对齐。
 pub(super) const RULER_HEIGHT: f32 = 26.0;
+/// 标尺下方的标记带高度。两列各插一行同高元素，靠同序号对齐。
+pub(crate) const MARKER_HEIGHT: f32 = 24.0;
 /// 每个刻度之间至少留这么多像素，免得标签挤成一团。
 pub(super) const MIN_TICK_GAP: f32 = 64.0;

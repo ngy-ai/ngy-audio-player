@@ -162,6 +162,42 @@ impl Project {
         id
     }
 
+    /// 按 id 找标记。标记和片段 / 曲线共用一套发号器，全工程唯一。
+    pub fn marker(&self, id: u64) -> Option<&Marker> {
+        self.markers.iter().find(|marker| marker.id == id)
+    }
+
+    pub fn marker_mut(&mut self, id: u64) -> Option<&mut Marker> {
+        self.markers.iter_mut().find(|marker| marker.id == id)
+    }
+
+    /// 删标记。`false` 表示 id 不存在，界面据此决定要不要压撤销栈。
+    pub fn remove_marker(&mut self, id: u64) -> bool {
+        let Some(index) = self.markers.iter().position(|marker| marker.id == id) else {
+            return false;
+        };
+        self.markers.remove(index);
+        true
+    }
+
+    /// 改名。空名字是合法的，等同「未命名」，界面会显示「标记」。
+    pub fn rename_marker(&mut self, id: u64, name: impl Into<String>) -> bool {
+        let Some(marker) = self.marker_mut(id) else {
+            return false;
+        };
+        marker.name = name.into();
+        true
+    }
+
+    /// 改位置。一律用工程帧；越界由界面在像素换算那层夹住。
+    pub fn set_marker_position(&mut self, id: u64, position: Frames) -> bool {
+        let Some(marker) = self.marker_mut(id) else {
+            return false;
+        };
+        marker.position = position;
+        true
+    }
+
     /// 为一个参数建一条自动化轨。
     pub fn add_automation(&mut self, target: ParamTarget) -> u64 {
         let id = self.take_id();

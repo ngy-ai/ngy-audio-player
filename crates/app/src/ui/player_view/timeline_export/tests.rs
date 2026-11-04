@@ -95,6 +95,18 @@ fn drag_endpoints_snap_to_clip_boundaries() {
 }
 
 #[test]
+fn drag_endpoints_snap_to_marker_positions() {
+    // 标记 62_000 帧（≈1.2917s），落点在 1.25s：标记在阈值内且比整秒近。
+    // `set_export_range` 会把工程里的 marker 位置放进这组候选。
+    let boundaries = [62_000, 504_000];
+    assert_eq!(
+        range_from_pixels(30.0, 249.0, 24.0, 48_000, 48_000 * 30, &boundaries, true),
+        Some((62_000, 504_000)),
+        "标记应当参与选区端点的吸附"
+    );
+}
+
+#[test]
 fn fine_drag_keeps_subsecond_positions() {
     let boundaries = [60_000, 504_000];
     assert_eq!(

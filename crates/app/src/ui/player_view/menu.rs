@@ -90,6 +90,15 @@ pub(super) enum MenuAction {
     RemoveSelectedAutomationPoint,
     /// 时间线：改右键命中的那个点的段间过渡方式。
     SetSelectedAutomationCurve(Curve),
+    /// 时间线：在播放头 / 右键处打一个标记。
+    AddMarkerAtPlayhead,
+    AddMarkerHere,
+    /// 时间线：重命名 / 删除标记。
+    RenameMarker(u64),
+    RemoveMarker(u64),
+    RemoveSelectedMarker,
+    /// 时间线：把播放头所在的标记区间设成导出区间。
+    SelectMarkerSegment,
     /// 时间线：撤销上一步编辑。
     Undo,
     /// 时间线：重做刚撤销的一步。
@@ -321,6 +330,22 @@ impl PlayerView {
             MenuAction::RemoveSelectedAutomationPoint => self.remove_selected_automation_point(cx),
             MenuAction::SetSelectedAutomationCurve(curve) => {
                 self.set_selected_automation_curve(curve, cx)
+            }
+            MenuAction::AddMarkerAtPlayhead => {
+                self.add_marker_at_playhead(cx);
+            }
+            MenuAction::AddMarkerHere => {
+                self.add_marker_here(cx);
+            }
+            MenuAction::RenameMarker(id) => self.open_marker_name_dialog(id, window, cx),
+            MenuAction::RemoveMarker(id) => {
+                self.remove_marker(id, cx);
+            }
+            MenuAction::RemoveSelectedMarker => {
+                self.remove_selected_marker(cx);
+            }
+            MenuAction::SelectMarkerSegment => {
+                self.select_marker_segment(cx);
             }
             MenuAction::Undo => self.undo(window, cx),
             MenuAction::Redo => self.redo(window, cx),

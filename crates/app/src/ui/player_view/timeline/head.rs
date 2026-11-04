@@ -34,6 +34,8 @@ impl PlayerView {
                 .border_color(border)
                 .bg(muted.opacity(0.2)),
         );
+        // 标尺下面还有一条标记带，左列也要插同高的一行，否则两列整体错开。
+        column = column.child(self.render_marker_head(cx));
 
         for track in &self.project.tracks {
             let track_id = track.id;

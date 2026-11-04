@@ -6,6 +6,7 @@ use gpui_kit::*;
 use ngy_daw::time::frames_to_seconds;
 
 use super::super::automation::AutoPointDrag;
+use super::super::timeline_markers::MarkerDrag;
 use super::super::view::PlayerView;
 use super::metrics::{MIN_TICK_GAP, RULER_HEIGHT};
 use super::types::RangeDrag;
@@ -59,6 +60,15 @@ impl PlayerView {
             // 保证和子轨道自己的 `on_drop` 不会改两次工程。
             .on_drop(cx.listener(|this, drag: &AutoPointDrag, _, cx| {
                 this.apply_automation_drop(drag, cx);
+            }))
+            // 标记脱手：窗口横坐标存进载荷，落点换算交给 `apply_marker_drop`。
+            .on_drag_move::<MarkerDrag>(move |event, _, cx| {
+                let drag = event.drag(cx);
+                drag.at.set(Some(f32::from(event.event.position.x)));
+                drag.fine.set(event.event.modifiers.shift);
+            })
+            .on_drop(cx.listener(|this, drag: &MarkerDrag, _, cx| {
+                this.apply_marker_drop(drag, cx);
             }));
 
         // —— 标尺 ——
@@ -117,6 +127,10 @@ impl PlayerView {
             tick += step;
         }
         canvas = canvas.child(ruler);
+
+        // —— 标记带 ——
+        // 独立一行，不叠在标尺上：标尺的单击定位 / 拖框选区照旧工作。
+        canvas = canvas.child(self.render_marker_lane(width, cx));
 
         // —— 轨道行 ——
         // 每展开一条自动化子轨道，两列都各插一行同高的元素，靠同序号对齐。

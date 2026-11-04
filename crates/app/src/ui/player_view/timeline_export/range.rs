@@ -37,13 +37,20 @@ impl PlayerView {
         snap: bool,
         cx: &mut Context<Self>,
     ) {
-        // 吸附点只收集片段首尾；整秒网格由换算函数补上，不必逐秒存一份。
+        // 吸附点：标记在前，片段首尾在后；整秒网格由换算函数补上，不必逐秒存一份。
+        // 距离相同时 `snap_frame` 会留先出现的那个，所以标记能压过整秒与片段边界。
         let boundaries: Vec<Frames> = self
             .project
-            .tracks
+            .markers
             .iter()
-            .flat_map(|track| track.clips.iter())
-            .flat_map(|clip| [clip.start, clip.end()])
+            .map(|marker| marker.position)
+            .chain(
+                self.project
+                    .tracks
+                    .iter()
+                    .flat_map(|track| track.clips.iter())
+                    .flat_map(|clip| [clip.start, clip.end()]),
+            )
             .collect();
         let next = range_from_pixels(
             from,

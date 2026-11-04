@@ -29,7 +29,7 @@ pub use fade::FadeCurve;
 pub use gain::{
     MAX_GAIN_DB, MAX_SEND_DB, MIN_GAIN_DB, balance_gains, db_to_factor, fader_factor, send_factor,
 };
-pub use marker::Marker;
+pub use marker::{Marker, segment_ranges};
 pub use master::MasterBus;
 pub use project::{FORMAT_VERSION, MAX_BUS_DEPTH, Project};
 pub use track::{ClipOverlap, Track, TrackKind};

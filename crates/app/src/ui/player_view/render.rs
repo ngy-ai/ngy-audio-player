@@ -73,6 +73,13 @@ impl Render for PlayerView {
                         }
                     }
                     "l" if this.mode == ViewMode::Timeline => this.toggle_selection_loop(cx),
+                    // M 在播放头打点；Shift+M 顺手开命名框，不用再点一次右键。
+                    "m" if this.mode == ViewMode::Timeline => {
+                        let id = this.add_marker_at_playhead(cx);
+                        if event.keystroke.modifiers.shift {
+                            this.open_marker_name_dialog(id, window, cx);
+                        }
+                    }
                     // Alt 留着给选区：普通方向键仍然是播放位置前后 5 秒。
                     "left" | "right"
                         if this.mode == ViewMode::Timeline && event.keystroke.modifiers.alt =>

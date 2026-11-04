@@ -13,7 +13,7 @@ mod toolbar;
 mod types;
 
 pub(super) use fade::fade_frames_at;
-pub(super) use metrics::DEFAULT_ZOOM;
+pub(super) use metrics::{DEFAULT_ZOOM, MARKER_HEIGHT};
 pub(super) use types::{FadeEdge, ViewMode};
 
 #[cfg(test)]

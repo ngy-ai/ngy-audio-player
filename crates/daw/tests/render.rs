@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use ngy_audio_engine::decode;
 use ngy_audio_engine::export::ExportFormat;
 use ngy_daw::engine::{RenderOptions, render, render_wav};
-use ngy_daw::project::{Clip, EffectKind, EnvelopePoint, Project};
+use ngy_daw::project::{Clip, EffectKind, EnvelopePoint, Project, segment_ranges};
 
 const RATE: u32 = 48_000;
 
@@ -280,4 +280,44 @@ fn material_shorter_than_the_clip_leaves_trailing_silence() {
     );
 
     let _ = std::fs::remove_file(&output);
+}
+
+#[test]
+fn marker_segments_can_drive_ranged_renders() {
+    // E3-1 的「分段导出预留」：标记切出来的区间能直接喂给 render 的 range 参数，
+    // 不用在内核里再存一份「区间」对象。
+    let Some(tone) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let mut project = Project::new("分段", RATE);
+    let track = project.add_track("A");
+    project.add_clip(track, Clip::new(tone, 0, RATE as u64 * 2));
+    project.add_marker(RATE as u64, "中段");
+    project.add_marker(RATE as u64 * 3, "工程外");
+
+    let segments = segment_ranges(&project.markers, project.length());
+    assert_eq!(
+        segments,
+        vec![(0, RATE as u64), (RATE as u64, RATE as u64 * 2)]
+    );
+
+    for (index, range) in segments.iter().enumerate() {
+        let output = temp_output(&format!("segment-{index}"));
+        render_wav(
+            &project,
+            Some(*range),
+            &output,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        let bytes = std::fs::metadata(&output).unwrap().len();
+        assert_eq!(
+            bytes,
+            44 + (range.1 - range.0) * 4,
+            "第 {index} 段的文件长度应当正好是该区间的长度"
+        );
+        let _ = std::fs::remove_file(&output);
+    }
 }
