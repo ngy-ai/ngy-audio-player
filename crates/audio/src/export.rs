@@ -232,6 +232,40 @@ pub struct WavSink {
     rate: u32,
     depth: BitDepth,
     frames: u64,
+    /// 抖动噪声源。`None` 表示这一路不加抖动（24 bit 默认如此）。
+    noise: Option<Xorshift32>,
+}
+
+/// 固定种子的 xorshift32：同一份工程导出两次必须逐字节相同，
+/// 所以不能用系统随机数。
+struct Xorshift32(u32);
+
+impl Xorshift32 {
+    fn new() -> Self {
+        Self(0x9E37_79B9)
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        x
+    }
+
+    /// 均匀分布在 `[0, 1)`。
+    fn uniform(&mut self) -> f32 {
+        (self.next_u32() >> 8) as f32 / 16_777_216.0
+    }
+}
+
+/// 一个量化步长对应多少「1.0 满刻度」。
+fn lsb(depth: BitDepth) -> f32 {
+    match depth {
+        BitDepth::Bits16 => 1.0 / 32_768.0,
+        BitDepth::Bits24 => 1.0 / 8_388_608.0,
+    }
 }
 
 impl WavSink {
@@ -246,17 +280,32 @@ impl WavSink {
             path,
             writer,
             rate,
+            // 16 bit 的量化底噪听得出来，默认就加抖动；24 bit 底噪本来就低，默认不加。
+            noise: (depth == BitDepth::Bits16).then(Xorshift32::new),
             depth,
             frames: 0,
         })
     }
 
+    /// 显式指定要不要抖动。24 bit 想开就开，16 bit 想关也能关。
+    pub fn with_dither(mut self, on: bool) -> Self {
+        self.noise = on.then(Xorshift32::new);
+        self
+    }
+
     /// 追加一段交错 `f32` 样本，长度不限，按帧对齐。
     pub fn write(&mut self, samples: &[f32]) -> anyhow::Result<()> {
         let depth = self.depth;
+        let step = lsb(depth);
         let mut bytes = Vec::with_capacity(samples.len() * usize::from(depth.bits()) / 8);
         for sample in samples {
-            push_sample(&mut bytes, *sample, depth);
+            // TPDF：两个均匀随机数相减，幅度在 ±1 个量化步长内。
+            // 只在最终量化前加这一次——中间处理链上加会越叠越大。
+            let value = match self.noise.as_mut() {
+                Some(noise) => *sample + (noise.uniform() - noise.uniform()) * step,
+                None => *sample,
+            };
+            push_sample(&mut bytes, value, depth);
         }
         self.writer.write_all(&bytes).context("写入 WAV 数据失败")?;
         self.frames += (samples.len() / 2) as u64;

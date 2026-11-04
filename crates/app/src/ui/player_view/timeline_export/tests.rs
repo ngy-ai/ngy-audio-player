@@ -5,9 +5,11 @@
 use std::path::PathBuf;
 
 use ngy_audio_engine::export::ExportFormat;
+use ngy_daw::engine::Dither;
 
 use super::paths::normalize_target;
 use super::range::{range_from_pixels, range_from_seconds};
+use super::settings::{dither_setting, next_dither};
 
 // `gpui_kit` 也有一个 `test` 属性，glob 导入后会盖掉 std 的 `#[test]`。
 use core::prelude::v1::test;
@@ -128,4 +130,16 @@ fn invalid_exact_ranges_are_rejected() {
             "不该接受区间 {start} – {end}"
         );
     }
+}
+
+#[test]
+fn dither_cycle_maps_to_settings_values() {
+    let mut dither = Dither::Auto;
+    let mut values = Vec::new();
+    for _ in 0..3 {
+        values.push(dither_setting(dither));
+        dither = next_dither(dither);
+    }
+    assert_eq!(values, ["auto", "always", "off"]);
+    assert_eq!(dither, Dither::Auto, "转三档后回到起点");
 }

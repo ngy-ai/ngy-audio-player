@@ -116,6 +116,7 @@ impl PlayerView {
             format,
             normalize: self.export_normalize,
             depth: self.export_depth,
+            dither: self.export_dither,
             stems: stems.then_some(StemOptions { include_bus }),
         };
 

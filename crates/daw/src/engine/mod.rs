@@ -10,7 +10,7 @@ mod run;
 mod stems;
 
 pub use params::{ParamKey, ParamKind, ParamSnapshot};
-pub use render::{Normalize, RenderOptions, render, render_wav};
+pub use render::{Dither, Normalize, RenderOptions, render, render_wav};
 pub use stems::{StemOptions, render_stems};
 
 use std::sync::Arc;

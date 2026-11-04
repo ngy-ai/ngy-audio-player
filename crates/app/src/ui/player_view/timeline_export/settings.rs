@@ -4,7 +4,7 @@
 //! 用户改坏一个数字就会得到「响度 -3 LUFS」这种离谱结果。
 
 use ngy_audio_engine::export::BitDepth;
-use ngy_daw::engine::Normalize;
+use ngy_daw::engine::{Dither, Normalize};
 
 use super::super::settings::read_setting;
 
@@ -72,6 +72,34 @@ pub(in crate::ui::player_view) fn saved_depth() -> BitDepth {
     match read_setting("daw.export.depth").as_deref() {
         Some("24") => BitDepth::Bits24,
         _ => BitDepth::Bits16,
+    }
+}
+
+/// 抖动档位轮换：自动 → 始终开 → 关闭。
+pub(in crate::ui::player_view) fn next_dither(dither: Dither) -> Dither {
+    dither.next()
+}
+
+/// 菜单标题里直接写当前档位，省得点开才知道。
+pub(in crate::ui::player_view) fn dither_menu_label(dither: Dither) -> String {
+    format!("导出抖动：{}", dither.label())
+}
+
+/// 设置文件里的值。
+pub(in crate::ui::player_view) fn dither_setting(dither: Dither) -> &'static str {
+    match dither {
+        Dither::Auto => "auto",
+        Dither::Off => "off",
+        Dither::Always => "always",
+    }
+}
+
+/// 启动时读回上次选的抖动档位。认不出来的值退回「自动」。
+pub(in crate::ui::player_view) fn saved_dither() -> Dither {
+    match read_setting("daw.export.dither").as_deref() {
+        Some("off") => Dither::Off,
+        Some("always") => Dither::Always,
+        _ => Dither::Auto,
     }
 }
 

@@ -19,8 +19,9 @@ use crate::shell;
 use super::settings::write_setting;
 use super::timeline::{FadeEdge, ViewMode};
 use super::timeline_export::{
-    depth_menu_label, depth_setting, next_depth, next_normalize, normalize_menu_label,
-    normalize_setting, stem_bus_menu_label, stem_bus_setting, stems_menu_label, stems_setting,
+    depth_menu_label, depth_setting, dither_menu_label, dither_setting, next_depth, next_dither,
+    next_normalize, normalize_menu_label, normalize_setting, stem_bus_menu_label, stem_bus_setting,
+    stems_menu_label, stems_setting,
 };
 use super::view::PlayerView;
 
@@ -44,6 +45,8 @@ pub(super) enum MenuAction {
     CycleExportNormalize,
     /// 在 16 bit 与 24 bit 之间切换 WAV 导出的位深。
     CycleExportDepth,
+    /// 在「自动 / 始终开 / 关闭」之间切换量化抖动。
+    CycleExportDither,
     /// 导出成「每轨一个文件」，而不是混成一份。
     ToggleExportStems,
     /// 分轨要不要连带下游总线与主链。
@@ -246,6 +249,11 @@ impl PlayerView {
                 write_setting("daw.export.depth", depth_setting(self.export_depth));
                 cx.notify();
             }
+            MenuAction::CycleExportDither => {
+                self.export_dither = next_dither(self.export_dither);
+                write_setting("daw.export.dither", dither_setting(self.export_dither));
+                cx.notify();
+            }
             MenuAction::ToggleExportStems => {
                 self.export_stems = !self.export_stems;
                 write_setting("daw.export.stems", stems_setting(self.export_stems));
@@ -405,6 +413,7 @@ impl PlayerView {
         let export_depth = self.export_depth;
         let export_stems = self.export_stems;
         let export_stem_bus = self.stem_include_bus;
+        let export_dither = self.export_dither;
         let file_menu = top("menu-file-button", "文件").dropdown_menu(move |menu, _, _| {
             menu.item(menu_item(
                 &file_view,
@@ -454,6 +463,13 @@ impl PlayerView {
                 depth_menu_label(export_depth),
                 None,
                 export_depth == BitDepth::Bits24,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::CycleExportDither,
+                dither_menu_label(export_dither),
+                None,
+                false,
             ))
             .item(menu_item(
                 &file_view,

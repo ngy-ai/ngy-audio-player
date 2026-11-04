@@ -35,6 +35,45 @@ pub enum Normalize {
     Loudness { target_lufs: f32 },
 }
 
+/// 导出时的抖动策略。
+///
+/// 量化到整数采样时，低电平信号的误差会跟信号相关，听感上就是「量化台阶」；
+/// 加一点三角分布噪声（TPDF）能把这种相关性打散成白噪。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dither {
+    /// 16 bit 加、24 bit 不加：24 bit 的量化底噪本来就低到听不见。
+    #[default]
+    Auto,
+    Off,
+    Always,
+}
+
+impl Dither {
+    pub fn enabled_for(self, depth: BitDepth) -> bool {
+        match self {
+            Self::Auto => depth == BitDepth::Bits16,
+            Self::Off => false,
+            Self::Always => true,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Always,
+            Self::Always => Self::Off,
+            Self::Off => Self::Auto,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "自动（16 bit 开）",
+            Self::Off => "关闭",
+            Self::Always => "始终开",
+        }
+    }
+}
+
 /// 导出选项。
 #[derive(Clone, Copy, Debug)]
 pub struct RenderOptions {
@@ -43,6 +82,8 @@ pub struct RenderOptions {
     pub normalize: Normalize,
     /// WAV 的位深。压缩格式由编码器决定，这一项不起作用。
     pub depth: BitDepth,
+    /// 量化抖动的时机。压缩格式由编码器自己处理，这一项只影响 WAV。
+    pub dither: Dither,
     /// 分轨导出。`Some` 时由 [`render_stems`](super::render_stems) 按每一轨各写一个文件，
     /// [`render`] 自己忽略这一项。
     pub stems: Option<StemOptions>,
@@ -54,6 +95,7 @@ impl Default for RenderOptions {
             format: ExportFormat::Wav,
             normalize: Normalize::Off,
             depth: BitDepth::Bits16,
+            dither: Dither::Auto,
             stems: None,
         }
     }
@@ -128,7 +170,15 @@ pub(super) fn render_with_gain(
     progress: impl Fn(f32),
 ) -> anyhow::Result<()> {
     if options.format == ExportFormat::Wav {
-        return write_wav(project, take, options.depth, output, cancel, progress);
+        return write_wav(
+            project,
+            take,
+            options.depth,
+            options.dither,
+            output,
+            cancel,
+            progress,
+        );
     }
 
     let mut encoder = Encoder::create(options.format, project.sample_rate, output)?;
@@ -176,6 +226,7 @@ pub fn render_wav(
         project,
         take,
         BitDepth::Bits16,
+        Dither::Auto,
         output.into(),
         cancel,
         progress,
@@ -292,6 +343,7 @@ fn write_wav(
     project: &Project,
     take: Take,
     depth: BitDepth,
+    dither: Dither,
     output: PathBuf,
     cancel: &AtomicBool,
     progress: impl Fn(f32),
@@ -307,7 +359,8 @@ fn write_wav(
         );
     }
 
-    let mut sink = WavSink::create(output, project.sample_rate, depth)?;
+    let mut sink =
+        WavSink::create(output, project.sample_rate, depth)?.with_dither(dither.enabled_for(depth));
     let written = render_into(
         &mut |block| sink.write(block),
         project,
@@ -371,6 +424,21 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     const RATE: u32 = 48_000;
+
+    #[test]
+    fn dither_rotation_covers_three_states() {
+        assert_eq!(Dither::Auto.next(), Dither::Always);
+        assert_eq!(Dither::Always.next(), Dither::Off);
+        assert_eq!(Dither::Off.next(), Dither::Auto);
+    }
+
+    #[test]
+    fn auto_dither_only_touches_16_bit() {
+        assert!(Dither::Auto.enabled_for(BitDepth::Bits16));
+        assert!(!Dither::Auto.enabled_for(BitDepth::Bits24));
+        assert!(Dither::Always.enabled_for(BitDepth::Bits24));
+        assert!(!Dither::Off.enabled_for(BitDepth::Bits16));
+    }
 
     fn sample(name: &str) -> Option<PathBuf> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
