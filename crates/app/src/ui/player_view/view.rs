@@ -162,6 +162,8 @@ pub struct PlayerView {
     /// 撤销 / 重做栈：存整份工程快照。工程只有几 KB，比维护编辑命令表省事得多。
     pub(super) undo: Vec<Project>,
     pub(super) redo: Vec<Project>,
+    /// 正在录进曲线的推子动作。`None` 表示没在录。
+    pub(super) automation_write: Option<super::automation_write::WriteSession>,
     /// 时间线的横向滚动位置。
     pub(super) timeline_scroll: ScrollHandle,
     /// 时间线的纵向滚动位置。左右两列放在同一个滚动容器里，所以一个句柄就够。
@@ -409,6 +411,7 @@ impl PlayerView {
             range_anchor: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            automation_write: None,
             timeline_scroll: ScrollHandle::new(),
             timeline_vscroll: ScrollHandle::new(),
             track_sliders: HashMap::new(),
@@ -502,6 +505,8 @@ impl PlayerView {
         // 时间线不需要播放器那套快照：位置直接从 `DawEngine` 读，
         // 这里只要定期把界面推一帧，让播放头跟着走。
         if self.mode == ViewMode::Timeline {
+            // 自动化写入：写模式的起停与已录点的合并都靠这一拍。
+            self.tick_automation_write(cx);
             // 底部进度条也跟当前视图走，别停在播放列表的旧位置上。
             if !self.scrubbing {
                 let rate = self.project.sample_rate;

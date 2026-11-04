@@ -11,6 +11,7 @@ use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit::*;
 
 use ngy_audio_engine::meta::TrackMeta;
+use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN};
 use ngy_daw::engine::DawEngine;
 use ngy_daw::project::{Clip, MAX_GAIN_DB, MIN_GAIN_DB, Project};
 use ngy_daw::time::{frames_to_seconds, seconds_to_frames};
@@ -58,7 +59,13 @@ impl PlayerView {
     /// 快照式比命令式省事：不用给每种编辑写 revert，也不会因为漏写 revert
     /// 让撤销把状态改坏。代价是每步几百 KB 内存，100 步封顶。
     pub(super) fn push_undo(&mut self) {
-        self.undo.push(self.project.clone());
+        let snapshot = self.project.clone();
+        self.push_undo_snapshot(snapshot);
+    }
+
+    /// 压一份现成的快照。自动化录制在开录前就抓好了快照，合并时再压进栈。
+    pub(super) fn push_undo_snapshot(&mut self, snapshot: Project) {
+        self.undo.push(snapshot);
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
         }
@@ -134,7 +141,11 @@ impl PlayerView {
                 self.sync_track_sliders(window, cx);
             }
             // 切走时把时间线的输出流放掉，别一直占着设备。
-            ViewMode::Player | ViewMode::Spectral => self.daw = None,
+            ViewMode::Player | ViewMode::Spectral => {
+                // 走之前把还在录的自动化收笔：输出流一放，混音线程就没了。
+                self.finish_automation_write(cx);
+                self.daw = None;
+            }
         }
         if mode != ViewMode::Spectral {
             self.stop_preview(cx);
@@ -316,14 +327,24 @@ impl PlayerView {
                         }
                     };
                     let Some(value) = value else { return };
+                    let value = value.clamp(MIN_GAIN_DB, MAX_GAIN_DB);
+                    // 同时写参数快照：不等整份 `SetProject`，混音线程这一块就跟上了。
+                    if let Some(engine) = &this.daw {
+                        engine.set_track_gain(track_id, value);
+                    }
                     if !released && !dragging.replace(true) {
-                        this.push_undo();
+                        // 要录自动化时，撤销快照由录制自己压一份（它能覆盖整段动作）。
+                        match this.automation_record_lane(track_id, PARAM_GAIN) {
+                            Some(lane) => this.begin_automation_write(lane, false),
+                            None => this.push_undo(),
+                        }
                     }
                     if released {
                         dragging.set(false);
+                        this.end_manual_write(cx);
                     }
                     if let Some(track) = this.project.track_mut(track_id) {
-                        track.gain_db = value.clamp(MIN_GAIN_DB, MAX_GAIN_DB);
+                        track.gain_db = value;
                     }
                     this.sync_project();
                     cx.notify();
@@ -342,14 +363,22 @@ impl PlayerView {
                         }
                     };
                     let Some(value) = value else { return };
+                    let value = value.clamp(-1.0, 1.0);
+                    if let Some(engine) = &this.daw {
+                        engine.set_track_pan(track_id, value);
+                    }
                     if !released && !dragging.replace(true) {
-                        this.push_undo();
+                        match this.automation_record_lane(track_id, PARAM_PAN) {
+                            Some(lane) => this.begin_automation_write(lane, false),
+                            None => this.push_undo(),
+                        }
                     }
                     if released {
                         dragging.set(false);
+                        this.end_manual_write(cx);
                     }
                     if let Some(track) = this.project.track_mut(track_id) {
-                        track.pan = value.clamp(-1.0, 1.0);
+                        track.pan = value;
                     }
                     this.sync_project();
                     cx.notify();

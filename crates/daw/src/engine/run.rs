@@ -17,6 +17,7 @@ use ngy_audio_engine::state::Shared;
 use crate::project::Project;
 use crate::time::{Frames, frames_to_seconds, seconds_to_frames};
 
+use super::automation_write::Recorder;
 use super::mixer::Mixer;
 use super::params::ParamSnapshot;
 use super::{BLOCK_FRAMES, Command};
@@ -28,11 +29,16 @@ pub(super) fn mix_loop(
     project_rate: u32,
     mut device_rate: u32,
     params: Arc<ParamSnapshot>,
+    mut recorder: Recorder,
 ) {
     let mut project: Option<Project> = None;
     let mut mixer: Option<Mixer> = None;
     let mut position: Frames = 0;
     let mut loop_range: Option<(Frames, Frames)> = None;
+    // 正在写入的曲线 id。混音器也存一份：它要据此暂停回放这些曲线。
+    let mut write_armed: Vec<u64> = Vec::new();
+    // 每块采样出来的写入值。复用同一份 Vec，混音线程里不新申请内存。
+    let mut write_scratch: Vec<(u64, f32)> = Vec::with_capacity(64);
 
     // 总线级别的重采样：工程率与设备率不同才需要。
     let mut resampler = if device_rate == project_rate {
@@ -62,7 +68,7 @@ pub(super) fn mix_loop(
                         if !updated {
                             // 工程变短时把播放头夹回范围内，否则会停在时间线之外。
                             position = position.min(next.length());
-                            mixer = Some(Mixer::new(&next, position, params.clone()));
+                            mixer = Some(fresh_mixer(&next, position, &params, &write_armed));
                         }
                         let valid = valid_loop(loop_range, next.length());
                         if valid != loop_range {
@@ -82,9 +88,9 @@ pub(super) fn mix_loop(
                             };
                             if let Some(start) = restart {
                                 position = start;
-                                mixer = Some(Mixer::new(project, start, params.clone()));
+                                mixer = Some(fresh_mixer(project, start, &params, &write_armed));
                             } else if mixer.is_none() {
-                                mixer = Some(Mixer::new(project, position, params.clone()));
+                                mixer = Some(fresh_mixer(project, position, &params, &write_armed));
                             }
                             // 先把播放头与回调计数对齐，再放行，否则会先听到
                             // 缓冲区里上一次的尾巴。
@@ -104,7 +110,7 @@ pub(super) fn mix_loop(
                         pending.clear();
                         // 解码游标已经超前，只能重建。之后可以改成回退而不是重开文件。
                         if let Some(project) = &project {
-                            mixer = Some(Mixer::new(project, position, params.clone()));
+                            mixer = Some(fresh_mixer(project, position, &params, &write_armed));
                         }
                     }
                     Command::Seek(frames) => {
@@ -120,7 +126,7 @@ pub(super) fn mix_loop(
                         flush_and_wait(&shared);
                         pending.clear();
                         if let Some(project) = &project {
-                            mixer = Some(Mixer::new(project, position, params.clone()));
+                            mixer = Some(fresh_mixer(project, position, &params, &write_armed));
                         }
                     }
                     Command::SetLoop(range) => {
@@ -144,7 +150,20 @@ pub(super) fn mix_loop(
                         flush_and_wait(&shared);
                         pending.clear();
                         if let Some(project) = &project {
-                            mixer = Some(Mixer::new(project, position, params.clone()));
+                            mixer = Some(fresh_mixer(project, position, &params, &write_armed));
+                        }
+                    }
+                    Command::SetAutomationWrite(lanes) => {
+                        // 收笔的曲线补一个终点：手一直不动时，录制区间得靠它收住，
+                        // 否则后面那段旧曲线会原样留着。
+                        for lane in &write_armed {
+                            if !lanes.contains(lane) {
+                                recorder.finish(*lane, position);
+                            }
+                        }
+                        write_armed = lanes;
+                        if let Some(mixer) = mixer.as_mut() {
+                            mixer.set_write_armed(&write_armed);
                         }
                     }
                     Command::RestartOutput {
@@ -179,7 +198,7 @@ pub(super) fn mix_loop(
                             {
                                 position = start;
                             }
-                            mixer = Some(Mixer::new(project, position, params.clone()));
+                            mixer = Some(fresh_mixer(project, position, &params, &write_armed));
                         }
                         pending.clear();
                         shared.seek_to(frames_to_seconds(position, project_rate));
@@ -213,19 +232,26 @@ pub(super) fn mix_loop(
         if block_frames == 0 {
             if let (Some((start, _)), Some(project)) = (loop_range, project.as_ref()) {
                 position = start;
-                mixer = Some(Mixer::new(project, start, params.clone()));
+                mixer = Some(fresh_mixer(project, start, &params, &write_armed));
             }
             continue;
         }
         let Some(current) = mixer.as_mut() else {
             continue;
         };
+        let block_start = position;
         if let Err(error) = current.mix(&mut mixed, block_frames) {
             store_error(&shared, &error);
             shared.paused.store(true, Ordering::Relaxed);
             continue;
         }
         position = current.position();
+        // 这一块用到的参数值顺手记给自动化录制。采样在 `mix` 之后做：
+        // 快照已经同步过，读到的是这一块真正生效的值。
+        current.write_values(&mut write_scratch);
+        for &(lane, value) in &write_scratch {
+            recorder.record(lane, block_start, value);
+        }
 
         // —— 5. 工程率 → 设备率 ——
         if let Some(resampler) = resampler.as_mut() {
@@ -242,7 +268,7 @@ pub(super) fn mix_loop(
             && let Some(project) = &project
         {
             position = start;
-            mixer = Some(Mixer::new(project, start, params.clone()));
+            mixer = Some(fresh_mixer(project, start, &params, &write_armed));
         }
 
         // —— 6. 到末尾就停住，等 UI 决定是重播还是不动 ——
@@ -259,6 +285,21 @@ pub(super) fn mix_loop(
 
 fn valid_loop(range: Option<(Frames, Frames)>, length: Frames) -> Option<(Frames, Frames)> {
     range.filter(|(start, end)| start < end && *end <= length)
+}
+
+/// 建混音器并把「正在写入」的曲线带上。
+///
+/// `Mixer::new` 本身不知道录制状态，漏了这一步新混音器会先回放一整块旧曲线，
+/// 录下来的第一个点就成了曲线值而不是手的位置。
+fn fresh_mixer(
+    project: &Project,
+    from: Frames,
+    params: &Arc<ParamSnapshot>,
+    armed: &[u64],
+) -> Mixer {
+    let mut mixer = Mixer::new(project, from, params.clone());
+    mixer.set_write_armed(armed);
+    mixer
 }
 
 /// 请求音频回调清空环形缓冲，并等它真的清完。

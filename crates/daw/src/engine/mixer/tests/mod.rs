@@ -2,7 +2,7 @@
 //!
 //! 这一份只放文档、`mod` 声明、共用的夹具（临时 WAV、整段混音、RMS）与 import；
 //! 具体用例按主题分在 `blocks` / `master` / `params` / `effects` / `routing` /
-//! `sends` / `automation`。子模块用 `use super::*` 拿夹具，别各自再抄一份。
+//! `sends` / `automation` / `write`。子模块用 `use super::*` 拿夹具，别各自再抄一份。
 
 mod automation;
 mod blocks;
@@ -11,6 +11,7 @@ mod master;
 mod params;
 mod routing;
 mod sends;
+mod write;
 
 use std::path::Path;
 use std::sync::Arc;

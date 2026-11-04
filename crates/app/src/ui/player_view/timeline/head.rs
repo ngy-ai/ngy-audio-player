@@ -7,6 +7,9 @@ use gpui_kit::component::slider::Slider;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
+use ngy_daw::automation::PARAM_GAIN;
+use ngy_daw::project::AutomationMode;
+
 use super::super::menu::{MenuAction, menu_item};
 use super::super::timeline_edit::pan_label;
 use super::super::view::PlayerView;
@@ -38,6 +41,7 @@ impl PlayerView {
             let pan_text = pan_label(track.pan);
             let mute_active = track.mute;
             let solo_active = track.solo;
+            let automation_mode = self.automation_mode(track_id, PARAM_GAIN);
 
             // 推子是按轨道创建的 `Entity`；条目还没补齐时先放空占位，
             // 等 `sync_track_sliders` 跑过就有了。
@@ -98,6 +102,36 @@ impl PlayerView {
                                 "增益归零",
                                 None,
                                 false,
+                            ))
+                            .separator()
+                            // 增益自动化：读回放曲线，触摸在拖推子时写，写模式播放中一直写。
+                            .item(menu_item(
+                                &view,
+                                MenuAction::SetAutomationMode(track_id, AutomationMode::Off),
+                                "增益自动化：关",
+                                None,
+                                automation_mode == AutomationMode::Off,
+                            ))
+                            .item(menu_item(
+                                &view,
+                                MenuAction::SetAutomationMode(track_id, AutomationMode::Read),
+                                "增益自动化：读",
+                                None,
+                                automation_mode == AutomationMode::Read,
+                            ))
+                            .item(menu_item(
+                                &view,
+                                MenuAction::SetAutomationMode(track_id, AutomationMode::Touch),
+                                "增益自动化：触摸（拖推子时写）",
+                                None,
+                                automation_mode == AutomationMode::Touch,
+                            ))
+                            .item(menu_item(
+                                &view,
+                                MenuAction::SetAutomationMode(track_id, AutomationMode::Write),
+                                "增益自动化：写（播放中一直写）",
+                                None,
+                                automation_mode == AutomationMode::Write,
                             ))
                             .separator()
                             .item(menu_item(

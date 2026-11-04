@@ -37,6 +37,43 @@ pub fn value_at(lane: &AutomationLane, position: Frames) -> Option<f32> {
     }
 }
 
+/// 把一段录制结果并进曲线，返回被覆盖掉的旧点数。
+///
+/// `points` 必须按位置递增，录制区间取首末两点。区间的旧点会被删掉——写入模式
+/// 的意思就是「这一段以我这次为准」；区间之外的旧点原样保留，用户没碰的地方
+/// 不该被顺手改掉。同一位置新值优先：录制值是刚做的动作。
+pub fn overwrite(lane: &mut AutomationLane, points: &[AutomationPoint]) -> usize {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return 0;
+    };
+    let (start, end) = (first.position, last.position);
+    if end < start {
+        return 0;
+    }
+    let removed = lane
+        .points
+        .iter()
+        .filter(|point| point.position >= start && point.position <= end)
+        .count();
+    let mut merged: Vec<AutomationPoint> =
+        Vec::with_capacity(lane.points.len().saturating_sub(removed) + points.len());
+    merged.extend(lane.points.iter().copied().filter(|p| p.position < start));
+    merged.extend(points.iter().copied());
+    merged.extend(lane.points.iter().copied().filter(|p| p.position > end));
+    merged.sort_by_key(|point| point.position);
+    // 手改文件或两次录制接缝处可能出现同一位置的两个点：留后到的那个。
+    merged.dedup_by(|later, kept| {
+        if later.position == kept.position {
+            *kept = *later;
+            true
+        } else {
+            false
+        }
+    });
+    lane.points = merged;
+    removed
+}
+
 /// 两个相邻点之间的取值。曲线类型由**左边**那个点决定。
 fn interpolate(from: &AutomationPoint, to: &AutomationPoint, position: Frames) -> f32 {
     let span = to.position.saturating_sub(from.position);
@@ -174,5 +211,71 @@ mod tests {
     fn duplicate_positions_do_not_divide_by_zero() {
         let curve = lane(&[(RATE, -6.0, Curve::Linear), (RATE, 0.0, Curve::Linear)]);
         assert_eq!(value_at(&curve, RATE), Some(0.0), "以后一个点为准");
+    }
+
+    fn recorded(points: &[(Frames, f32)]) -> Vec<AutomationPoint> {
+        points
+            .iter()
+            .map(|(position, value)| AutomationPoint::new(*position, *value))
+            .collect()
+    }
+
+    #[test]
+    fn a_recording_replaces_only_its_own_span() {
+        // 原曲线 0..4 秒；录 1..2 秒，两端的旧点必须原样留着。
+        let mut curve = lane(&[
+            (0, -6.0, Curve::Linear),
+            (RATE, -6.0, Curve::Linear),
+            (RATE * 2, -12.0, Curve::Linear),
+            (RATE * 4, -12.0, Curve::Linear),
+        ]);
+        let removed = overwrite(&mut curve, &recorded(&[(RATE, -30.0), (RATE * 2, -18.0)]));
+
+        assert_eq!(removed, 2, "区间内的旧点应当被覆盖");
+        assert_eq!(
+            curve.points.iter().map(|p| p.position).collect::<Vec<_>>(),
+            vec![0, RATE, RATE * 2, RATE * 4],
+            "点的位置不该错位或重复"
+        );
+        assert_eq!(value_at(&curve, 0), Some(-6.0), "录制之前保持不变");
+        assert_eq!(value_at(&curve, RATE), Some(-30.0), "录制区间的起点归录制");
+        assert_eq!(value_at(&curve, RATE * 2), Some(-18.0), "录制区间终点同理");
+        assert_eq!(value_at(&curve, RATE * 4), Some(-12.0), "录制之后保持不变");
+    }
+
+    #[test]
+    fn an_empty_recording_changes_nothing() {
+        let mut curve = lane(&[(0, -6.0, Curve::Linear), (RATE, -12.0, Curve::Linear)]);
+        let before = curve.points.clone();
+        assert_eq!(overwrite(&mut curve, &[]), 0);
+        assert_eq!(curve.points, before);
+    }
+
+    #[test]
+    fn a_flat_recording_flattens_the_span() {
+        // 写模式：手不动，曲线在录制区间内也必须被拉平，否则听起来还是老样子。
+        let mut curve = lane(&[
+            (0, -6.0, Curve::Linear),
+            (RATE, 0.0, Curve::Linear),
+            (RATE * 2, -6.0, Curve::Linear),
+        ]);
+        overwrite(
+            &mut curve,
+            &recorded(&[(RATE / 2, -20.0), (RATE * 3 / 2, -20.0)]),
+        );
+
+        for position in [RATE / 2, RATE, RATE * 3 / 2] {
+            assert_eq!(value_at(&curve, position), Some(-20.0), "位置 {position}");
+        }
+        assert_eq!(value_at(&curve, 0), Some(-6.0), "区间之前不受影响");
+    }
+
+    #[test]
+    fn the_later_point_wins_at_the_same_position() {
+        let mut curve = lane(&[(RATE, -6.0, Curve::Linear)]);
+        overwrite(&mut curve, &recorded(&[(RATE, -30.0), (RATE, -3.0)]));
+
+        assert_eq!(curve.points.len(), 1, "同一位置只该留一个点");
+        assert_eq!(value_at(&curve, RATE), Some(-3.0));
     }
 }

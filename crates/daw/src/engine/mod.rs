@@ -3,21 +3,24 @@
 //! 输出层直接复用播放内核的 cpal 封装：它只认一个「已经混好的 2 声道流」，
 //! 完全不需要知道上游有几条轨。多轨的复杂度全部关在解码侧。
 
+mod automation_write;
 mod mixer;
 mod params;
 mod render;
 mod run;
 mod stems;
 
+pub use automation_write::WritePoint;
 pub use params::{ParamKey, ParamKind, ParamSnapshot};
 pub use render::{Dither, Normalize, RenderOptions, render, render_wav};
 pub use stems::{StemOptions, render_stems};
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 
 use anyhow::Context;
+use ringbuf::traits::Consumer as _;
 
 use ngy_audio_engine::output::{self, OutputConfig, OutputProducer};
 use ngy_audio_engine::state::Shared;
@@ -38,6 +41,8 @@ pub(super) enum Command {
     Seek(Frames),
     /// 选区循环；区间使用工程帧，`None` 关闭。
     SetLoop(Option<(Frames, Frames)>),
+    /// 正在写入自动化的曲线（自动化轨 id，空表示收笔）。
+    SetAutomationWrite(Vec<u64>),
     /// 替换失效的输出设备，并从已经听到的位置继续。
     RestartOutput {
         producer: OutputProducer,
@@ -58,6 +63,10 @@ pub struct DawEngine {
     _stream: cpal::Stream,
     config: OutputConfig,
     project_rate: u32,
+    /// 自动化录制点。混音线程写、UI 线程读，中间是无锁环形队列。
+    writes: ringbuf::HeapCons<WritePoint>,
+    /// 队列满了被丢掉的点数，给界面提示「录漏了」用。
+    writes_dropped: Arc<AtomicU64>,
 }
 
 impl DawEngine {
@@ -77,6 +86,9 @@ impl DawEngine {
         let device_rate = config.rate;
         let params = Arc::new(ParamSnapshot::new());
         let worker_params = params.clone();
+        // 值不变时每半秒落一个录制点：写模式手不动时，录制区间也要跟着往前走。
+        let (recorder, writes, writes_dropped) =
+            automation_write::channel(u64::from(project_rate) / 2);
         std::thread::Builder::new()
             .name("daw-mix".into())
             .spawn(move || {
@@ -87,6 +99,7 @@ impl DawEngine {
                     project_rate,
                     device_rate,
                     worker_params,
+                    recorder,
                 )
             })
             .context("启动混音线程失败")?;
@@ -98,6 +111,8 @@ impl DawEngine {
             _stream: stream,
             config,
             project_rate,
+            writes,
+            writes_dropped,
         })
     }
 
@@ -175,6 +190,28 @@ impl DawEngine {
     /// 参数快照的当前版本，给诊断面板看「到底有没有写进去」。
     pub fn params_version(&self) -> u64 {
         self.params.version()
+    }
+
+    /// 开始 / 停止录制这些自动化轨（传空表示收笔）。
+    ///
+    /// 只发一条结构命令：录制点在混音线程里按块采样，UI 不必逐个事件同步。
+    /// 被接管的曲线在混音线程里暂停回放，参数跟着推子的手动值走。
+    pub fn set_automation_write(&self, lanes: Vec<u64>) {
+        let _ = self.commands.send(Command::SetAutomationWrite(lanes));
+    }
+
+    /// 取走已经录下的点。UI 线程定时调用，不阻塞混音线程。
+    pub fn take_automation_writes(&mut self) -> Vec<WritePoint> {
+        let mut points = Vec::new();
+        while let Some(point) = self.writes.try_pop() {
+            points.push(point);
+        }
+        points
+    }
+
+    /// 队列满时丢掉多少个点。非 0 说明这一趟录漏了，界面要如实提示。
+    pub fn automation_writes_dropped(&self) -> u64 {
+        self.writes_dropped.load(Ordering::Relaxed)
     }
 
     pub fn play(&self) {

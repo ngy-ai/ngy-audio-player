@@ -40,6 +40,8 @@ pub(crate) struct Mixer {
     lanes: Vec<AutomationLane>,
     /// 有没有需要每块求值的曲线。没有就整段跳过，空工程不为它付钱。
     automation_active: bool,
+    /// 正在写入的曲线 id。这一块它们不回放旧曲线，参数跟着推子走。
+    write_armed: Vec<u64>,
 }
 
 impl Mixer {
@@ -72,6 +74,7 @@ impl Mixer {
             side_scratch: Vec::new(),
             lanes,
             automation_active,
+            write_armed: Vec::new(),
         };
         mixer.fill_sends(project);
         mixer.fill_sidechains(project);
@@ -116,6 +119,51 @@ impl Mixer {
 
     pub(crate) fn position(&self) -> Frames {
         self.position
+    }
+
+    /// 更新「正在写入」的曲线集合。
+    ///
+    /// 被接管的曲线这一块不再回放旧曲线：参数要跟着用户手上拖的位置走，
+    /// 否则推子和曲线互相打架，录下来的也不是手的位置。清掉的曲线下一块
+    /// 立刻恢复回放。
+    pub(crate) fn set_write_armed(&mut self, lanes: &[u64]) {
+        self.write_armed.clear();
+        self.write_armed.extend_from_slice(lanes);
+        // 先清掉上一块由曲线接管的值，再重算系数：不清的话，下一块求值之前
+        // 读到的还是曲线值，录进去的第一条就错了。
+        for track in &mut self.tracks {
+            track.auto_gain_db = None;
+            track.auto_pan = None;
+        }
+        for (index, track) in self.tracks.iter_mut().enumerate() {
+            track.refresh_gains(self.audible[index]);
+        }
+    }
+
+    /// 取这一块要写进曲线的参数值，清空后填进 `out`。
+    ///
+    /// 只认轨道级推子 / 声像：效果槽参数名还没统一，录下来也没处放，
+    /// 认不出来就跳过，和求值那边保持一致。
+    pub(crate) fn write_values(&self, out: &mut Vec<(u64, f32)>) {
+        out.clear();
+        for &lane_id in &self.write_armed {
+            let Some(lane) = self.lanes.iter().find(|item| item.id == lane_id) else {
+                continue;
+            };
+            let Some(track) = self
+                .tracks
+                .iter()
+                .find(|track| track.id == lane.target.owner_id)
+            else {
+                continue;
+            };
+            let value = match lane.target.param_id.as_str() {
+                PARAM_GAIN => track.gain_db,
+                PARAM_PAN => track.pan,
+                _ => continue,
+            };
+            out.push((lane_id, value));
+        }
     }
 
     /// 结构没变时只更新参数，别重开解码器。
@@ -390,7 +438,8 @@ impl Mixer {
             track.auto_pan = None;
         }
         for lane in &self.lanes {
-            if !active_lane(lane) {
+            // 正在写入的曲线这一块由推子接管，不回放旧点。
+            if !active_lane(lane) || self.write_armed.contains(&lane.id) {
                 continue;
             }
             let Some(value) = automation::value_at(lane, position) else {

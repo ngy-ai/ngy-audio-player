@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ngy_daw::engine::DawEngine;
+use ngy_daw::project::{AutomationMode, ParamTarget};
 use ngy_daw::time::{frames_to_seconds, seconds_to_frames};
 use ngy_daw::{Clip, Project};
 
@@ -126,5 +127,80 @@ fn dragging_the_fader_never_stalls_playback() {
     assert!(after > before, "拖推子期间播放头停住了：{before} → {after}");
     assert_eq!(engine.error(), None, "拖推子期间出现错误");
     assert!(engine.params_version() > 1, "参数快照没有收到写入");
+    engine.pause();
+}
+
+#[test]
+fn a_fader_move_is_recorded_into_the_lane() {
+    // 录制点在混音线程里按块采样，离线渲染走不到这条路径，只能靠真实设备验。
+    let rate = 48_000;
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/tone.wav");
+    if !sample.exists() {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    }
+    let mut engine = match DawEngine::new(rate) {
+        Ok(engine) => engine,
+        Err(error) => {
+            eprintln!("跳过：没有可用的音频输出设备：{error}");
+            return;
+        }
+    };
+
+    let mut project = Project::new("写入测试", rate);
+    let track = project.add_track("A");
+    project.add_clip(track, Clip::new(sample, 0, rate as u64 * 10));
+    let lane = project.add_automation(ParamTarget::track_param(track, "gain"));
+    project.automation[0].mode = AutomationMode::Touch;
+    engine.set_project(project);
+    engine.seek(0);
+    engine.play();
+    for _ in 0..100 {
+        if engine.is_playing() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(engine.is_playing(), "播放没有启动");
+
+    engine.set_automation_write(vec![lane]);
+    for step in 0..40 {
+        engine.set_track_gain(track, -24.0 + step as f32 * 0.3);
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(engine.is_playing(), "录制期间播放停住了，第 {step} 步");
+    }
+    engine.set_automation_write(Vec::new());
+    std::thread::sleep(Duration::from_millis(50));
+
+    let points = engine.take_automation_writes();
+    assert_eq!(
+        engine.automation_writes_dropped(),
+        0,
+        "队列不该在这么短的一段里溢出"
+    );
+    assert!(
+        points.len() >= 3,
+        "至少应当录到起点、拐点和终点，实际只有 {} 个",
+        points.len()
+    );
+    assert!(
+        points.iter().all(|point| point.lane == lane),
+        "点录到了别的曲线上"
+    );
+    assert!(
+        points
+            .windows(2)
+            .all(|pair| pair[1].position >= pair[0].position),
+        "录制点必须按时间递增"
+    );
+
+    let first = points.first().unwrap().value;
+    let last = points.last().unwrap().value;
+    assert!((first - -24.0).abs() < 1.0, "起点应是 -24 dB，实际 {first}");
+    assert!(
+        (last - -12.3).abs() < 1.0,
+        "终点应接近最后一次设置值 -12.3 dB，实际 {last}"
+    );
+    assert_eq!(engine.error(), None, "录制期间出现错误");
     engine.pause();
 }

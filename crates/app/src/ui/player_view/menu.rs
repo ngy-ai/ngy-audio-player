@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use ngy_audio_engine::export::BitDepth;
 use ngy_daw::engine::Normalize;
+use ngy_daw::project::AutomationMode;
 
 use crate::shell;
 
@@ -81,6 +82,8 @@ pub(super) enum MenuAction {
     RemoveTimelineTrack(u64),
     /// 时间线：开关拖动时的吸附。
     ToggleSnap,
+    /// 时间线：切换某轨增益的自动化模式（关 / 读 / 触摸 / 写）。
+    SetAutomationMode(u64, AutomationMode),
     /// 时间线：撤销上一步编辑。
     Undo,
     /// 时间线：重做刚撤销的一步。
@@ -307,6 +310,7 @@ impl PlayerView {
                 ));
                 cx.notify();
             }
+            MenuAction::SetAutomationMode(track, mode) => self.set_automation_mode(track, mode, cx),
             MenuAction::Undo => self.undo(window, cx),
             MenuAction::Redo => self.redo(window, cx),
             MenuAction::LoadLyrics => self.pick_lyrics(window, cx),

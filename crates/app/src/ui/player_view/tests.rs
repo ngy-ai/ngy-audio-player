@@ -2,6 +2,7 @@
 //!
 //! 依赖 `testdata/` 的用例在样本缺失时跳过，方便没有样本的环境跑其余部分。
 
+mod automation;
 mod convert;
 mod export;
 mod file_assoc;
