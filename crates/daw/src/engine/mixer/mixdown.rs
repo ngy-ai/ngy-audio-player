@@ -198,6 +198,9 @@ impl Mixer {
                     || current.clip.edits != next.edits
                     || current.clip.source_length != next.source_length
                     || current.clip.edit_window != next.edit_window
+                    // 变速 / 变调换的是整条取样链（seek 换算、伸缩器），不能就地改。
+                    || current.clip.rate != next.rate
+                    || current.clip.pitch_semitones != next.pitch_semitones
                 {
                     return false;
                 }

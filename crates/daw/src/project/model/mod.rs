@@ -22,7 +22,7 @@ mod track;
 mod tests;
 
 pub use automation::{AutomationLane, AutomationMode, AutomationPoint, Curve, ParamTarget};
-pub use clip::Clip;
+pub use clip::{Clip, MAX_PITCH, MAX_RATE, MIN_PITCH, MIN_RATE, material_frames, timeline_frames};
 pub use effect::{EffectKind, EffectParams, EffectSlot, Send};
 pub use envelope::{EnvelopePoint, MAX_ENVELOPE};
 pub use fade::FadeCurve;

@@ -11,6 +11,7 @@ mod edit;
 mod effects;
 mod master;
 mod params;
+mod rate;
 mod routing;
 mod sends;
 mod write;

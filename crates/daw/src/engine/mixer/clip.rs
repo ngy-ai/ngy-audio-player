@@ -1,23 +1,29 @@
-//! 单个片段：按需解码、必要时重采样，并按淡化系数混进输出。
+//! 单个片段：按需解码、必要时重采样 / 变速，并按淡化系数混进输出。
 //!
 //! 带样本级编辑的片段走另一条取样路：第一次混到它时把原始素材整段解成 PCM，
 //! 再按 `crate::edit` 的映射表拼一次。两条路都从这里进 `mix_into`，所以实时
 //! 播放、离线渲染、分轨导出（三者共用 `Mixer`）不会听到三种结果。
+//!
+//! 变速 / 变调单独一层（[`super::fit`]）：`rate = 1` 且不变调时完全不建伸缩器，
+//! 解码块原样进 `ready`，逐样本行为与以前一致。
 
 use std::path::Path;
 use std::time::Duration;
 
 use ngy_audio_engine::decode::{self, Decoder};
 use ngy_audio_engine::resample::StreamResampler;
+use ngy_audio_engine::stretch::TimeStretch;
 
 use crate::engine::BLOCK_FRAMES;
 use crate::project::Clip;
 use crate::time::{Frames, frames_to_seconds};
 
+use super::fit::{self, Fit};
+
 pub(super) struct ClipStream {
     pub(super) clip: Clip,
     project_rate: u32,
-    /// 片段内已经混出的帧数。
+    /// 片段内已经混出的帧数（时间线）。
     cursor: Frames,
     /// 片段自己的线性增益，避免每帧算一次 `powf`。
     pub(super) clip_gain: f32,
@@ -35,6 +41,15 @@ pub(super) struct ClipStream {
     /// 编辑后的整段 PCM（懒生成，按 `cursor` 索引，不 drain）。
     /// `None` 表示这个片段没有样本级编辑，走原来的流式解码。
     edited: Option<Vec<f32>>,
+    /// 变速 / 变调参数；`None` 时解码结果直接进 `ready`。
+    fit: Option<Fit>,
+    /// 变调重采样（工程率 → 工程率 / 变调比），在 `open` 里按需创建。
+    pitch: Option<StreamResampler>,
+    /// WSOLA 时间伸缩，在 `open` 里按需创建。
+    stretch: Option<TimeStretch>,
+    /// 解码块与变调后的中间缓冲，按块复用。
+    decoded: Vec<f32>,
+    pitched: Vec<f32>,
     eof: bool,
 }
 
@@ -49,9 +64,10 @@ impl ClipStream {
         // 从 `from` 开始播时，片段内游标要跟着跳到对应位置，
         // 否则 seek 之后会先把片段开头再放一遍。
         let cursor = from.saturating_sub(clip.start).min(clip.length);
+        let project_rate = project_rate.max(1);
         Self {
             clip: clip.clone(),
-            project_rate: project_rate.max(1),
+            project_rate,
             cursor,
             clip_gain: clip.gain_factor(),
             cross_in,
@@ -61,6 +77,11 @@ impl ClipStream {
             ready: Vec::new(),
             fade_table: vec![1.0; BLOCK_FRAMES],
             edited: None,
+            fit: Fit::new(project_rate, clip.rate, clip.pitch_semitones),
+            pitch: None,
+            stretch: None,
+            decoded: Vec::new(),
+            pitched: Vec::new(),
             eof: false,
         }
     }
@@ -195,6 +216,11 @@ impl ClipStream {
             pcm.drain(..from);
             pcm.truncate(len);
         }
+        // 变速 / 变调作用在「编辑完、切分完」的整段内容上。参数与流式路径
+        // 完全一致，区别只是这里一次处理完。
+        if let Some(fit) = self.fit {
+            pcm = fit::process(pcm, self.project_rate, &fit)?;
+        }
         self.edited = Some(pcm);
         Ok(())
     }
@@ -226,26 +252,97 @@ impl ClipStream {
         let Some(chunk) = decoder.next_chunk()? else {
             self.eof = true;
             // 重采样器里还压着 FFT 延迟内的尾巴，必须挤出来，否则片段尾音会断。
+            self.decoded.clear();
             if let Some(resampler) = self.resampler.as_mut() {
-                let mut tail = Vec::new();
-                resampler.finish(&mut tail);
-                self.ready.extend_from_slice(&tail);
+                resampler.finish(&mut self.decoded);
             }
+            self.feed_fit();
+            self.finish_fit();
             return Ok(());
         };
 
-        match self.resampler.as_mut() {
-            Some(resampler) => resampler.process(&chunk, &mut self.ready),
-            None => self.ready.extend_from_slice(&chunk),
+        // 没开变速 / 变调：原来的直通路径，一个样本都不多碰。
+        if self.fit.is_none() {
+            match self.resampler.as_mut() {
+                Some(resampler) => resampler.process(&chunk, &mut self.ready),
+                None => self.ready.extend_from_slice(&chunk),
+            }
+            return Ok(());
         }
+
+        self.decoded.clear();
+        match self.resampler.as_mut() {
+            Some(resampler) => resampler.process(&chunk, &mut self.decoded),
+            None => self.decoded.extend_from_slice(&chunk),
+        }
+        self.feed_fit();
         Ok(())
+    }
+
+    /// 把 `decoded`（工程率）送过变调与伸缩，结果追加进 `ready`。
+    fn feed_fit(&mut self) {
+        if self.fit.is_none() {
+            self.ready.append(&mut self.decoded);
+            return;
+        }
+        let Self {
+            pitch,
+            pitched,
+            decoded,
+            ready,
+            stretch,
+            ..
+        } = self;
+        match pitch.as_mut() {
+            Some(pitch) => {
+                pitched.clear();
+                pitch.process(decoded, pitched);
+                if let Some(stretch) = stretch.as_mut() {
+                    stretch.push(pitched, ready);
+                }
+            }
+            None => {
+                if let Some(stretch) = stretch.as_mut() {
+                    stretch.push(decoded, ready);
+                }
+            }
+        }
+    }
+
+    /// 解码结束后把变调重采样器与伸缩器里压着的尾巴全部挤进 `ready`。
+    fn finish_fit(&mut self) {
+        if self.fit.is_none() {
+            return;
+        }
+        let Self {
+            pitch,
+            pitched,
+            ready,
+            stretch,
+            ..
+        } = self;
+        if let Some(pitch) = pitch.as_mut() {
+            pitched.clear();
+            pitch.finish(pitched);
+            if let Some(stretch) = stretch.as_mut() {
+                stretch.push(pitched, ready);
+            }
+        }
+        if let Some(stretch) = stretch.as_mut() {
+            stretch.finish(ready);
+        }
     }
 
     fn open(&mut self) -> anyhow::Result<()> {
         let mut decoder = decode::open(&self.clip.source, self.project_rate)?;
         let spec = decoder.spec();
         // `offset` 是工程帧，seek 要的是秒，这里换一次。
-        let seek_frames = self.clip.offset.saturating_add(self.cursor);
+        // 变速时每输出一帧要消耗 `rate` 帧素材，游标也要按这个换算。
+        let material = match self.fit {
+            Some(fit) => (self.cursor as f64 * f64::from(fit.material_per_frame)).round() as Frames,
+            None => self.cursor,
+        };
+        let seek_frames = self.clip.offset.saturating_add(material);
         if seek_frames > 0 {
             decoder.seek(Duration::from_secs_f64(frames_to_seconds(
                 seek_frames,
@@ -254,6 +351,10 @@ impl ClipStream {
         }
         if spec.rate != self.project_rate {
             self.resampler = Some(StreamResampler::new(spec.rate, self.project_rate, 2)?);
+        }
+        if let Some(fit) = self.fit {
+            self.pitch = fit.resampler(self.project_rate)?;
+            self.stretch = Some(fit::stretch(self.project_rate, fit.speed));
         }
         self.decoder = Some(decoder);
         Ok(())

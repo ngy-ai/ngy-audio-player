@@ -13,6 +13,7 @@ use ngy_daw::project::{Clip, MAX_ENVELOPE, Track};
 use ngy_daw::time::frames_to_seconds;
 
 use super::super::menu::{MenuAction, menu_item};
+use super::super::timeline_rate::{pitch_text, rate_text};
 use super::super::view::PlayerView;
 use super::metrics::TRACK_HEIGHT;
 use super::types::{FadeDrag, FadeEdge};
@@ -169,6 +170,8 @@ impl PlayerView {
             // 切分出来的半段共用原编辑列表，窗口坐标不能跟着新操作漂移：
             // 样本级编辑先锁住，清掉编辑会恢复整段素材。
             let has_window = clip.has_edit_window();
+            let clip_rate = clip.rate;
+            let clip_pitch = clip.pitch_semitones;
 
             let mut element = div()
                 .id(format!("daw-clip:{clip_id}"))
@@ -255,6 +258,21 @@ impl PlayerView {
                                 )
                                 .disabled(!has_envelope),
                             )
+                            // 变速 / 变调只改取样，不改编辑窗口，切分件也能用。
+                            .item(menu_item(
+                                &view,
+                                MenuAction::SetClipRate(clip_id),
+                                format!("变速…（当前 {}×）", rate_text(clip_rate)),
+                                None,
+                                false,
+                            ))
+                            .item(menu_item(
+                                &view,
+                                MenuAction::SetClipPitch(clip_id),
+                                format!("变调…（当前 {}）", pitch_text(clip_pitch)),
+                                None,
+                                false,
+                            ))
                             .separator();
                         // 窗口化的片段不能继续叠加样本级编辑，这里直接说明原因，
                         // 免得用户对着灰项猜。
@@ -536,10 +554,18 @@ impl PlayerView {
 }
 
 fn clip_label(clip: &Clip) -> String {
-    clip.source
+    let mut label = clip
+        .source
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_else(|| clip.source.display().to_string())
+        .unwrap_or_else(|| clip.source.display().to_string());
+    if (clip.rate - 1.0).abs() > 1e-3 {
+        label.push_str(&format!(" · {}×", rate_text(clip.rate)));
+    }
+    if clip.pitch_semitones.abs() > 1e-3 {
+        label.push_str(&format!(" · {}", pitch_text(clip.pitch_semitones)));
+    }
+    label
 }
 
 /// 滚轮一格算几步：上滚加长，下滚缩短。

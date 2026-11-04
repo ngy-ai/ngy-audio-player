@@ -39,6 +39,7 @@ mod timeline_export;
 mod timeline_fade;
 mod timeline_loop;
 mod timeline_markers;
+mod timeline_rate;
 mod timeline_snap;
 mod tracks;
 mod view;

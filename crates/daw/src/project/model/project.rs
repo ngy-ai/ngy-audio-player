@@ -6,7 +6,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::automation::{AutomationLane, ParamTarget};
-use super::clip::Clip;
+use super::clip::{
+    Clip, MAX_PITCH, MAX_RATE, MIN_PITCH, MIN_RATE, material_frames, timeline_frames,
+};
 use super::effect::{EffectKind, EffectSlot, Send};
 use super::envelope;
 use super::marker::Marker;
@@ -281,6 +283,11 @@ impl Project {
         }
 
         let left_length = at - clip.start;
+        // 切点按时间线给，素材侧要按倍速换算；两半相加仍是整段素材。
+        let material_cut = material_frames(left_length, clip.rate);
+        let edited_len = edit::logical_length(&clip.edits, clip.source_frames());
+        let (window_start, window_end) = clip.edit_window.unwrap_or((0, edited_len));
+        let cut = window_start.saturating_add(material_cut).min(window_end);
         let new_id = self.take_id();
 
         let mut right = clip.clone();
@@ -290,12 +297,10 @@ impl Project {
             // 有样本级编辑时不改 `offset`（编辑坐标相对它），两半共用同一份
             // 操作列表，各自只截取编辑结果的一段。规范化这类要测整段电平的
             // 操作因此仍有同一个系数，切开后拼起来与切分前逐样本相同。
-            let (window_start, window_end) = clip.edit_window.unwrap_or((0, clip.length));
-            let cut = window_start + left_length;
             right.edit_window = Some((cut, window_end));
         } else {
             // 右半段要从素材里「切点对应」的位置接着读，不是从头。
-            right.offset = clip.offset + left_length;
+            right.offset = clip.offset + material_cut;
         }
         right.length = clip.length - left_length;
         right.fade_in = SPLIT_FADE.min(right.length / 2);
@@ -310,8 +315,7 @@ impl Project {
         let left = &mut self.tracks[track_index].clips[clip_index];
         left.length = left_length;
         if clip.has_edits() {
-            let (window_start, _) = clip.edit_window.unwrap_or((0, clip.length));
-            left.edit_window = Some((window_start, window_start + left_length));
+            left.edit_window = Some((window_start, cut));
         }
         left.fade_in = left.fade_in.min(left_length);
         left.fade_out = SPLIT_FADE.min(left_length / 2);
@@ -471,7 +475,33 @@ impl Project {
         self.check_depths()?;
         self.check_bus_clips()?;
         self.check_automation()?;
+        self.check_time_fit()?;
         self.check_edits()?;
+        Ok(())
+    }
+
+    /// 变速 / 变调：范围有限，手改 JSON 写成 0 或 1e9 都会让混音器算出荒唐的
+    /// seek 位置或 WSOLA 跳距，加载时就拒绝。
+    fn check_time_fit(&self) -> Result<(), String> {
+        for track in &self.tracks {
+            for clip in &track.clips {
+                let what = format!("片段「{}」", clip.source.display());
+                if !clip.rate.is_finite() || !(MIN_RATE..=MAX_RATE).contains(&clip.rate) {
+                    return Err(format!(
+                        "{what}的播放速度 {} 超出 {MIN_RATE}–{MAX_RATE} 倍的范围",
+                        clip.rate
+                    ));
+                }
+                if !clip.pitch_semitones.is_finite()
+                    || !(MIN_PITCH..=MAX_PITCH).contains(&clip.pitch_semitones)
+                {
+                    return Err(format!(
+                        "{what}的变调 {} 超出 {MIN_PITCH}–{MAX_PITCH} 半音的范围",
+                        clip.pitch_semitones
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -507,7 +537,7 @@ impl Project {
                 edit::validate(&clip.edits, source_len)
                     .map_err(|reason| format!("{what}：{reason}"))?;
                 let total = edit::logical_length(&clip.edits, source_len);
-                let expected = match clip.edit_window {
+                let material = match clip.edit_window {
                     Some((start, end)) => {
                         if start >= end || end > total {
                             return Err(format!(
@@ -518,9 +548,12 @@ impl Project {
                     }
                     None => total,
                 };
-                if clip.length != expected {
+                let expected = timeline_frames(material, clip.rate);
+                // 变速时素材帧 ↔ 时间线帧要取整，切分后的半段允许差 1 帧。
+                let tolerance = if clip.rate == 1.0 { 0 } else { 1 };
+                if clip.length.abs_diff(expected) > tolerance {
                     return Err(format!(
-                        "{what}的时长 {length} 与编辑结果 {expected} 不一致",
+                        "{what}的时间线长度 {length} 与编辑结果 {expected} 不一致",
                         length = clip.length
                     ));
                 }

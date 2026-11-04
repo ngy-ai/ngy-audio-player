@@ -215,6 +215,40 @@ fn an_overlong_clip_is_refused_with_a_chinese_hint(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn rate_and_pitch_rescale_the_clip_and_undo(cx: &mut TestAppContext) {
+    let (handle, view, clip_id, rate) = view_with_clip(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.set_clip_rate(clip_id, 0.5, cx);
+            assert_eq!(length(this), rate * 20, "10 秒半速 = 20 秒");
+
+            this.set_clip_rate(clip_id, 1.0, cx);
+            assert_eq!(length(this), rate * 10, "回到一倍速恢复原长");
+
+            this.set_clip_pitch(clip_id, 12.0, cx);
+            assert_eq!(length(this), rate * 10, "变调不改变时长");
+            assert_eq!(this.project.clip(clip_id).unwrap().pitch_semitones, 12.0);
+
+            this.set_clip_rate(clip_id, 9.0, cx);
+            assert_eq!(
+                this.project.clip(clip_id).unwrap().rate,
+                1.0,
+                "越界倍速要拒绝，不能改坏片段"
+            );
+
+            this.undo(window, cx);
+            assert_eq!(this.project.clip(clip_id).unwrap().pitch_semitones, 0.0);
+            this.undo(window, cx);
+            assert_eq!(this.project.clip(clip_id).unwrap().rate, 0.5);
+            assert_eq!(length(this), rate * 20);
+            this.undo(window, cx);
+            assert_eq!(length(this), rate * 10);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn splitting_an_edited_clip_tiles_the_edit_window(cx: &mut TestAppContext) {
     let (handle, view, clip_id, rate) = view_with_clip(cx);
     cx.update_window(handle.into(), |_, _, cx| {

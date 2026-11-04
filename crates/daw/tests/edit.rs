@@ -269,5 +269,36 @@ fn an_old_project_without_edits_loads_as_before() {
     assert!(clip.edits.is_empty());
     assert_eq!(clip.source_frames(), 1_000);
     assert_eq!(clip.length, 1_000);
+    assert_eq!(clip.rate, 1.0, "旧工程默认一倍速");
+    assert_eq!(clip.pitch_semitones, 0.0, "旧工程默认不变调");
+    assert!(!clip.is_time_fitted());
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn rate_and_pitch_survive_a_save_load_round_trip() {
+    let path = write_ramp("rate", 600);
+    let project_path = std::env::temp_dir().join(format!(
+        "ngy-daw-edit-it-{}-rate.ngyproj",
+        std::process::id()
+    ));
+    let mut project = project_with(&path, &[], 600);
+    let clip_id = project.tracks[0].clips[0].id;
+    {
+        let clip = project.clip_mut(clip_id).unwrap();
+        clip.set_rate(0.5);
+        clip.set_pitch(3.0);
+    }
+    assert_eq!(project.length(), 1_200, "半速后时间线长度翻倍");
+
+    ngy_daw::project::save(&project, &project_path).unwrap();
+    let loaded = ngy_daw::project::load(&project_path).unwrap();
+    let clip = &loaded.tracks[0].clips[0];
+    assert_eq!(clip.rate, 0.5);
+    assert_eq!(clip.pitch_semitones, 3.0);
+    assert_eq!(clip.length, 1_200);
+    assert_eq!(render(&loaded), render(&project));
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&project_path);
 }

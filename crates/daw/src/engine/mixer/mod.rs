@@ -8,6 +8,7 @@
 
 mod clip;
 mod effect;
+mod fit;
 mod master;
 mod mixdown;
 mod track;

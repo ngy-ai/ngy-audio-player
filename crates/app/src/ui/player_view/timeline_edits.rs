@@ -61,7 +61,7 @@ impl PlayerView {
             .ok_or_else(|| "选区跨过插入的静音或删除点，映射不到一段连续的素材；请缩小选区".into())
     }
 
-    fn edit_notice(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+    pub(super) fn edit_notice(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.daw_notice = Some((text.into(), Instant::now()));
         cx.notify();
     }
