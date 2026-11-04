@@ -613,6 +613,132 @@ fn effect_params_reach_the_slot_through_the_snapshot() {
     );
 }
 
+/// 给某条轨挂一个压得很明显的压缩器，用来看「处理了几次」。
+fn add_compressor(project: &mut Project, track: u64) {
+    let slot = project.add_effect(track, EffectKind::Compressor).unwrap();
+    let slot = project
+        .track_mut(track)
+        .unwrap()
+        .effects
+        .iter_mut()
+        .find(|item| item.id == slot)
+        .unwrap();
+    slot.params.threshold_db = -20.0;
+    slot.params.ratio = 20.0;
+    slot.params.attack_ms = 1.0;
+    slot.params.release_ms = 50.0;
+}
+
+#[test]
+fn a_bus_processes_its_children_sum_once() {
+    let source = write_sine("bus-once", RATE, 1_000.0, 0.3, 0.3);
+    let build = |compressor_per_track: bool| {
+        let mut project = Project::new("总线", RATE);
+        let bus = project.add_bus("总线");
+        let mut tracks = Vec::new();
+        for index in 0..2 {
+            let track = project.add_track(format!("轨 {index}"));
+            project.add_clip(track, Clip::new(source.clone(), 0, RATE as u64 / 4));
+            tracks.push(track);
+        }
+        if compressor_per_track {
+            for track in &tracks {
+                add_compressor(&mut project, *track);
+            }
+        } else {
+            for track in &tracks {
+                project.set_track_output(*track, Some(bus)).unwrap();
+            }
+            add_compressor(&mut project, bus);
+        }
+        project
+    };
+
+    // 每条子轨各压一次：两个 0.11 相加。
+    let per_track = mix_all(&build(true));
+    // 总线只压一次：0.6 被压到 ~0.12。
+    let per_bus = mix_all(&build(false));
+
+    let from = (RATE as usize / 10) * 2;
+    let ratio = rms(&per_bus[from..]) / rms(&per_track[from..]);
+    assert!(
+        ratio < 0.75,
+        "总线应当只处理一次汇总信号，实测比值 {ratio}（接近 1 说明每条子轨各压了一遍）"
+    );
+    let _ = std::fs::remove_file(&source);
+}
+
+#[test]
+fn nested_buses_apply_faders_in_order() {
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+
+    // A → B(-6) → C(-6) → 主总线：总衰减应当是 -12 dB。
+    let mut nested = Project::new("嵌套", RATE);
+    let track = nested.add_track("A");
+    nested.add_clip(track, Clip::new(source.clone(), 0, RATE as u64));
+    let bus_b = nested.add_bus("B");
+    let bus_c = nested.add_bus("C");
+    nested.set_track_output(track, Some(bus_b)).unwrap();
+    nested.set_track_output(bus_b, Some(bus_c)).unwrap();
+    nested.track_mut(bus_b).unwrap().gain_db = -6.0;
+    nested.track_mut(bus_c).unwrap().gain_db = -6.0;
+
+    // 平铺对照：一条轨直接 -12 dB。
+    let mut flat = Project::new("平铺", RATE);
+    let flat_track = flat.add_track("A");
+    flat.add_clip(flat_track, Clip::new(source, 0, RATE as u64));
+    flat.track_mut(flat_track).unwrap().gain_db = -12.0;
+
+    let nested_out = mix_all(&nested);
+    let flat_out = mix_all(&flat);
+    let difference_db = 20.0 * (rms(&nested_out) / rms(&flat_out)).log10();
+    assert!(
+        difference_db.abs() < 0.05,
+        "串联推子应当等价于一次 -12 dB，实测差 {difference_db} dB"
+    );
+}
+
+#[test]
+fn a_hundred_tracks_in_ten_levels_mix_without_panicking() {
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let mut project = Project::new("大工程", RATE);
+
+    // 10 层总线，最外层送主总线。
+    let mut levels = Vec::new();
+    let mut previous: Option<u64> = None;
+    for index in 0..10 {
+        let bus = project.add_bus(format!("层 {index}"));
+        if let Some(previous) = previous {
+            project.set_track_output(bus, Some(previous)).unwrap();
+        }
+        previous = Some(bus);
+        levels.push(bus);
+    }
+
+    for index in 0..100 {
+        let track = project.add_track(format!("轨 {index}"));
+        project.add_clip(track, Clip::new(source.clone(), 0, RATE as u64));
+        project
+            .set_track_output(track, Some(levels[index % levels.len()]))
+            .unwrap();
+    }
+
+    let mut mixer = mixer(&project, 0);
+    let mut out = Vec::new();
+    for _ in 0..4 {
+        mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+    }
+    assert_eq!(out.len(), BLOCK_FRAMES * 2);
+    assert!(out.iter().any(|sample| sample.abs() > 0.0), "应当混出声音");
+    assert_eq!(mixer.position(), 4 * BLOCK_FRAMES as u64);
+}
+
 #[test]
 fn twenty_tracks_with_three_effects_keep_up_with_realtime() {
     let Some(source) = sample("tone.wav") else {

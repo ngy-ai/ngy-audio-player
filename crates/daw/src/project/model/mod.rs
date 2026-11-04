@@ -25,5 +25,5 @@ pub use effect::{EffectKind, EffectParams, EffectSlot, Send};
 pub use gain::{MAX_GAIN_DB, MIN_GAIN_DB, balance_gains, db_to_factor, fader_factor};
 pub use marker::Marker;
 pub use master::MasterBus;
-pub use project::{FORMAT_VERSION, Project};
+pub use project::{FORMAT_VERSION, MAX_BUS_DEPTH, Project};
 pub use track::{ClipOverlap, Track, TrackKind};

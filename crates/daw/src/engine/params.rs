@@ -342,7 +342,8 @@ mod tests {
             }
         }
         writer.join().unwrap();
-        assert_eq!(highest, 200_000.0);
+        // 循环可能在最后一次写入落盘前退出，最终值单独再读一次。
+        assert_eq!(params.value(key), Some(200_000.0));
         assert_eq!(params.claimed(), 1);
     }
 }

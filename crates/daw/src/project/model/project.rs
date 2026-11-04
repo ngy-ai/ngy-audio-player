@@ -25,6 +25,9 @@ pub const FORMAT_VERSION: u32 = 1;
 /// 又足够把阶跃磨掉。按固定帧数而不是秒，是为了让模型不依赖采样率。
 pub(super) const SPLIT_FADE: Frames = 240;
 
+/// 总线嵌套上限。超过这个层数，工程本身就难看清了，链路延迟也越滚越大。
+pub const MAX_BUS_DEPTH: usize = 10;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Project {
     pub version: u32,
@@ -81,8 +84,11 @@ impl Project {
     }
 
     /// 往轨道上放一个片段。`clip.id` 会被重新分配，调用方不用关心。
+    ///
+    /// 总线轨不持有片段：它只汇总子轨，放片段进去没有语义。
     pub fn add_clip(&mut self, track_id: u64, mut clip: Clip) -> Option<u64> {
-        if !self.tracks.iter().any(|track| track.id == track_id) {
+        let track = self.tracks.iter().find(|track| track.id == track_id)?;
+        if track.is_bus() {
             return None;
         }
         let id = self.take_id();
@@ -170,8 +176,10 @@ impl Project {
     /// 把片段挪到 `track_id` 轨的 `start` 帧。目标轨不存在时返回 `false`，
     /// 片段留在原地——不能因为拖到一个已经被删掉的轨上就把片段弄丢。
     pub fn move_clip_to_track(&mut self, clip_id: u64, track_id: u64, start: Frames) -> bool {
-        if !self.tracks.iter().any(|track| track.id == track_id) {
-            return false;
+        match self.tracks.iter().find(|track| track.id == track_id) {
+            Some(track) if !track.is_bus() => {}
+            // 目标轨不存在，或者是个不持有片段的总线轨：片段留在原地。
+            _ => return false,
         }
 
         let mut found = None;
@@ -261,6 +269,100 @@ impl Project {
         self.tracks.iter_mut().find(|track| track.id == track_id)
     }
 
+    /// 改一条轨的输出目标。编辑时就要挡掉成环与过深的嵌套：
+    /// 只在加载时校验的话，用户能点出一个坏工程，再存盘就固化下来了。
+    pub fn set_track_output(&mut self, track_id: u64, output: Option<u64>) -> Result<(), String> {
+        let Some(track) = self.track(track_id) else {
+            return Err(format!("轨道 {track_id} 不存在"));
+        };
+        let name = track.name.clone();
+
+        if let Some(target) = output {
+            if target == track_id {
+                return Err(format!("「{name}」不能输出到自己"));
+            }
+            let Some(bus) = self.track(target) else {
+                return Err(format!("目标轨道 {target} 不存在"));
+            };
+            if !bus.is_bus() {
+                return Err(format!("「{}」不是总线轨，不能作为输出目标", bus.name));
+            }
+            // 从目标往下游走，碰到自己就是要成环。
+            let mut cursor = Some(target);
+            while let Some(id) = cursor {
+                if id == track_id {
+                    return Err(format!("这条连接会绕回来：「{name}」的输出链上出现了自己"));
+                }
+                cursor = self.track(id).and_then(|next| next.output);
+            }
+        }
+
+        let previous = track.output;
+        if let Some(track) = self.track_mut(track_id) {
+            track.output = output;
+        }
+        if let Err(error) = self.check_depths() {
+            if let Some(track) = self.track_mut(track_id) {
+                track.output = previous;
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// 这一块哪些轨应当出声。
+    ///
+    /// 独奏沿路由双向传播：独奏子轨要带上它经过的总线（否则子轨独奏后一路
+    /// 被静音的总线掐掉），独奏总线要带上它的全部子轨。静音永远优先。
+    pub fn audible(&self) -> Vec<bool> {
+        let count = self.tracks.len();
+        if !self.any_solo() {
+            return self.tracks.iter().map(|track| !track.mute).collect();
+        }
+
+        let mut marked = vec![false; count];
+        let output_index = |id: u64| self.tracks.iter().position(|track| track.id == id);
+
+        // 独奏轨以及它的下游链（总线）都算出声。
+        for (index, track) in self.tracks.iter().enumerate() {
+            if !track.solo {
+                continue;
+            }
+            let mut cursor = Some(index);
+            while let Some(node) = cursor {
+                // 走到已经标过的点就停：既能提前收工，也防住意外成环时死循环。
+                if marked[node] {
+                    break;
+                }
+                marked[node] = true;
+                cursor = self.tracks[node].output.and_then(output_index);
+            }
+        }
+
+        // 被独奏的总线，它上游的所有轨也跟着出声。
+        for (index, track) in self.tracks.iter().enumerate() {
+            if !track.solo || !track.is_bus() {
+                continue;
+            }
+            for (candidate, track) in self.tracks.iter().enumerate() {
+                let mut cursor = track.output.and_then(output_index);
+                while let Some(node) = cursor {
+                    if node == index {
+                        marked[candidate] = true;
+                        break;
+                    }
+                    cursor = self.tracks[node].output.and_then(output_index);
+                }
+            }
+        }
+
+        self.tracks
+            .iter()
+            .enumerate()
+            .map(|(index, track)| !track.mute && marked[index])
+            .collect()
+    }
+
     /// 工程总长：最后一个片段的结束位置。没有片段时为 0。
     pub fn length(&self) -> Frames {
         self.tracks
@@ -284,6 +386,8 @@ impl Project {
     pub fn validate(&self) -> Result<(), String> {
         self.check_ids()?;
         self.check_routing()?;
+        self.check_depths()?;
+        self.check_bus_clips()?;
         self.check_automation()?;
         Ok(())
     }
@@ -360,6 +464,35 @@ impl Project {
             )),
             Some(_) => Ok(()),
         }
+    }
+
+    /// 输出链的嵌套层数。超了就把工程结构搞得太绕，链路上的延迟也越滚越大。
+    fn check_depths(&self) -> Result<(), String> {
+        for track in &self.tracks {
+            let mut depth = 0;
+            let mut cursor = track.output;
+            while let Some(id) = cursor {
+                depth += 1;
+                if depth > MAX_BUS_DEPTH {
+                    return Err(format!(
+                        "「{}」的输出嵌套超过 {MAX_BUS_DEPTH} 层",
+                        track.name
+                    ));
+                }
+                cursor = self.track(id).and_then(|next| next.output);
+            }
+        }
+        Ok(())
+    }
+
+    /// 总线轨只汇总子轨，自己不能有片段。
+    fn check_bus_clips(&self) -> Result<(), String> {
+        for track in &self.tracks {
+            if track.is_bus() && !track.clips.is_empty() {
+                return Err(format!("「{}」是总线轨，不能持有片段", track.name));
+            }
+        }
+        Ok(())
     }
 
     /// 路由图：下标是轨道下标，值是它的下游（输出目标 + 发送目标）。

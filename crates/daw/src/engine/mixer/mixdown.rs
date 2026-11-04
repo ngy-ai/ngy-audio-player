@@ -1,12 +1,12 @@
-//! 块级总控：推进游标、判断能否就地更新、把各轨样本汇总输出。
+//! 块级总控：推进游标、判断能否就地更新、按路由把各轨汇总输出。
 //!
 //! 处理顺序是固定的，后续加功能只能往里插，不能调换：
 //!
-//! `片段解码 → 片段增益 → 淡入淡出 / 交叉淡化 → 轨道插入链 → 推子（增益 × 声像）
-//!  → 发送 → 主总线`
+//! `片段解码 → 片段增益 → 淡入淡出 / 交叉淡化 → 轨道插入链 → 推子
+//!  → 总线汇总（父总线的插入链 → 它自己的推子）→ 主总线`
 //!
-//! 本轮只到推子：插入链与发送、主总线在 M1 接进来。推子放在插入链之后，
-//! 发送默认从推子之后取（post-fader），这样「拉下推子」= 这一轨在哪都听不到。
+//! 总线按拓扑序求值：子轨先算完并汇入父总线的缓冲，父总线才跑自己的链与
+//! 推子，因此同一条总线一块只处理一次，不是每条子轨各处理一次。
 
 use std::sync::Arc;
 
@@ -27,8 +27,12 @@ pub(crate) struct Mixer {
     params: Arc<ParamSnapshot>,
     /// 上次同步过的参数版本；`None` 表示还没同步过。
     params_version: Option<u64>,
-    /// 工程里是否有轨被独奏。结构变化时重算，参数同步时直接用。
-    any_solo: bool,
+    /// 每条轨这一块该不该出声（静音、独奏、总线传播都算在这里）。
+    audible: Vec<bool>,
+    /// 求值顺序：子轨在前，父总线在后。
+    order: Vec<usize>,
+    /// 每条轨的下游下标，`None` 是主总线。
+    destinations: Vec<Option<usize>>,
 }
 
 impl Mixer {
@@ -37,18 +41,24 @@ impl Mixer {
         #[cfg(test)]
         BUILD_COUNT.with(|count| count.set(count.get() + 1));
 
-        let any_solo = project.any_solo();
+        let audible = project.audible();
+        let (order, destinations) = build_routing(project);
         Self {
             tracks: project
                 .tracks
                 .iter()
-                .map(|track| TrackStream::new(track, any_solo, project.sample_rate, from))
+                .enumerate()
+                .map(|(index, track)| {
+                    TrackStream::new(track, audible[index], project.sample_rate, from)
+                })
                 .collect(),
             master: MasterStream::new(&project.master, project.sample_rate),
             position: from,
             params,
             params_version: None,
-            any_solo,
+            audible,
+            order,
+            destinations,
         }
     }
 
@@ -59,17 +69,17 @@ impl Mixer {
     /// 结构没变时只更新参数，别重开解码器。
     ///
     /// 拖增益 / 声像滑块会连续发很多次 `SetProject`，每次都重建全部解码器的话
-    /// 声音会一顿一顿。这里检查「轨道身份 + 片段身份、位置、长度」，
+    /// 声音会一顿一顿。这里检查「轨道身份、路由、片段身份与位置」，
     /// 都没变就只改系数；只要有一项变了就返回 `false`，让调用方整份重建。
     pub(crate) fn update_from(&mut self, project: &Project) -> bool {
         if project.tracks.len() != self.tracks.len() {
             return false;
         }
-        let any_solo = project.any_solo();
-        self.any_solo = any_solo;
+        let audible = project.audible();
 
-        for (stream, track) in self.tracks.iter_mut().zip(&project.tracks) {
-            if stream.id != track.id {
+        for (index, (stream, track)) in self.tracks.iter_mut().zip(&project.tracks).enumerate() {
+            // 轨道身份、类型、路由决定缓冲往哪汇，变一个都得重排拓扑序。
+            if stream.id != track.id || stream.kind != track.kind || stream.output != track.output {
                 return false;
             }
             let clips: Vec<&Clip> = track.clips.iter().filter(|clip| clip.length > 0).collect();
@@ -106,11 +116,10 @@ impl Mixer {
             // 推子 / 声像 / 静音 / 独奏同理：改的是系数，不是解码游标。
             stream.gain_db = track.gain_db;
             stream.pan = track.pan;
-            stream.mute = track.mute;
-            stream.solo = track.solo;
-            stream.refresh_gains(any_solo);
+            stream.refresh_gains(audible[index]);
         }
 
+        self.audible = audible;
         // 主总线没有解码器，怎么改都是就地更新，不会让混音器重建。
         self.master.update_from(&project.master);
 
@@ -125,22 +134,61 @@ impl Mixer {
         out.clear();
         out.resize(frames * 2, 0.0);
 
-        let block_start = self.position;
+        // 缓冲必须先整体归零，再让子轨往里汇：总线轨的缓冲是累加器。
         for track in &mut self.tracks {
-            // 静音轨连缓冲都不填：省下解码，也免得效果器在静音时继续积累包络。
+            if !track.is_silent() {
+                track.clear(frames);
+            }
+        }
+
+        let block_start = self.position;
+        for step in 0..self.order.len() {
+            let index = self.order[step];
+            let destination = self.destinations[index];
+            let track = &mut self.tracks[index];
+            // 静音轨连解码都省了：独奏别的轨时这里最省。
             if track.is_silent() {
                 continue;
             }
-            track.render(block_start, frames)?;
-            track.sum_into(out);
+            if track.is_audio() {
+                track.render_clips(block_start, frames)?;
+            }
+            track.run_slots();
+            track.apply_fader();
+
+            match destination {
+                Some(target) => self.accumulate(index, target),
+                None => {
+                    let buffer = &self.tracks[index].buffer;
+                    for (sample, value) in out.iter_mut().zip(buffer.iter()) {
+                        *sample += value;
+                    }
+                }
+            }
         }
 
         // 汇总之后才进主总线：主链 → 主推子 → 软限幅。
-        // 多轨叠加很容易越过 0 dBFS，限幅在最后一段挡住。
         self.master.process(out);
 
         self.position = block_start.saturating_add(frames as u64);
         Ok(())
+    }
+
+    /// 把 `from` 的缓冲加到 `to` 的缓冲上（父总线累加子轨）。
+    fn accumulate(&mut self, from: usize, to: usize) {
+        if from == to {
+            return;
+        }
+        let (source, destination) = if from < to {
+            let (head, tail) = self.tracks.split_at_mut(to);
+            (&head[from].buffer, &mut tail[0].buffer)
+        } else {
+            let (head, tail) = self.tracks.split_at_mut(from);
+            (&tail[0].buffer, &mut head[to].buffer)
+        };
+        for (target, value) in destination.iter_mut().zip(source.iter()) {
+            *target += value;
+        }
     }
 
     /// 把参数快照里的连续量搬到轨道与效果槽上。版本没变就跳过。
@@ -153,7 +201,6 @@ impl Mixer {
             return;
         }
         self.params_version = Some(version);
-        let any_solo = self.any_solo;
 
         {
             // 拆分借用：闭包只碰轨道、主总线与快照，不动 self 的其它字段。
@@ -190,10 +237,56 @@ impl Mixer {
             });
         }
 
-        for track in &mut self.tracks {
-            track.refresh_gains(any_solo);
+        for (track, audible) in self.tracks.iter_mut().zip(&self.audible) {
+            track.refresh_gains(*audible);
         }
     }
+}
+
+/// 算拓扑序与下游表。
+///
+/// 加载时已经校验过无环；这里仍留一条兜底：真拿到环就把剩下的轨按原顺序
+/// 追加，宁可路由不准，也不要漏掉一条轨或者卡住混音线程。
+fn build_routing(project: &Project) -> (Vec<usize>, Vec<Option<usize>>) {
+    let count = project.tracks.len();
+    let destinations: Vec<Option<usize>> = project
+        .tracks
+        .iter()
+        .map(|track| {
+            track
+                .output
+                .and_then(|id| project.tracks.iter().position(|item| item.id == id))
+        })
+        .collect();
+
+    // 入度 = 有多少条子轨把信号送到我这里。
+    let mut indegree = vec![0usize; count];
+    for destination in destinations.iter().flatten() {
+        indegree[*destination] += 1;
+    }
+
+    let mut queue: std::collections::VecDeque<usize> =
+        (0..count).filter(|index| indegree[*index] == 0).collect();
+    let mut order = Vec::with_capacity(count);
+    while let Some(node) = queue.pop_front() {
+        order.push(node);
+        if let Some(destination) = destinations[node] {
+            indegree[destination] = indegree[destination].saturating_sub(1);
+            if indegree[destination] == 0 {
+                queue.push_back(destination);
+            }
+        }
+    }
+
+    if order.len() < count {
+        for index in 0..count {
+            if !order.contains(&index) {
+                order.push(index);
+            }
+        }
+    }
+
+    (order, destinations)
 }
 
 #[cfg(test)]

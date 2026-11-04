@@ -369,6 +369,139 @@ fn send_target_must_be_a_bus() {
 }
 
 #[test]
+fn set_track_output_rejects_cycles_and_non_buses() {
+    let mut project = project();
+    let bus_a = project.add_bus("总线 A");
+    let bus_b = project.add_bus("总线 B");
+    let track = project.add_track("轨 1");
+
+    project.set_track_output(track, Some(bus_a)).unwrap();
+    project.set_track_output(bus_a, Some(bus_b)).unwrap();
+
+    // B 再指回 A：绕回来了。
+    let error = project.set_track_output(bus_b, Some(bus_a)).unwrap_err();
+    assert!(error.contains("绕回来"), "{error}");
+    // 拒绝之后工程结构不该被改动。
+    assert_eq!(project.track(bus_b).unwrap().output, None);
+
+    let error = project.set_track_output(bus_a, Some(track)).unwrap_err();
+    assert!(error.contains("不是总线轨"), "{error}");
+
+    let error = project.set_track_output(bus_a, Some(bus_a)).unwrap_err();
+    assert!(error.contains("自己"), "{error}");
+}
+
+#[test]
+fn deep_nesting_is_rejected() {
+    let mut project = project();
+    let mut previous = None;
+    // 第 0 条总线的链深是 0，每往外接一层 +1；接满 MAX_BUS_DEPTH 层仍然合法。
+    for index in 0..=MAX_BUS_DEPTH {
+        let bus = project.add_bus(format!("总线 {index}"));
+        if let Some(previous) = previous {
+            project.set_track_output(bus, Some(previous)).unwrap();
+        }
+        previous = Some(bus);
+    }
+
+    // 再加一层就越界。
+    let overflow = project.add_bus("超深总线");
+    let error = project.set_track_output(overflow, previous).unwrap_err();
+    assert!(error.contains("嵌套"), "{error}");
+}
+
+#[test]
+fn bus_tracks_refuse_clips() {
+    let mut project = project();
+    let bus = project.add_bus("总线");
+    assert!(
+        project
+            .add_clip(bus, Clip::new("a.wav".into(), 0, 100))
+            .is_none(),
+        "总线轨只汇总子轨，放片段进去没有语义"
+    );
+
+    let track = project.add_track("轨 1");
+    let clip = project
+        .add_clip(track, Clip::new("a.wav".into(), 0, 100))
+        .unwrap();
+    assert!(!project.move_clip_to_track(clip, bus, 0));
+    assert_eq!(project.track(track).unwrap().clips.len(), 1);
+}
+
+#[test]
+fn bus_with_clips_fails_validation() {
+    let mut project = project();
+    let bus = project.add_bus("总线");
+    // 绕过 add_clip 直接把片段塞进去，模拟手改过的工程文件。
+    project.track_mut(bus).unwrap().clips.push({
+        let mut clip = Clip::new("a.wav".into(), 0, 100);
+        clip.id = 99;
+        clip
+    });
+
+    let error = project.validate().unwrap_err();
+    assert!(error.contains("不能持有片段"), "{error}");
+}
+
+#[test]
+fn soloing_a_routed_track_keeps_its_bus_audible() {
+    let mut project = project();
+    let bus = project.add_bus("总线");
+    let track = project.add_track("轨 1");
+    let other = project.add_track("轨 2");
+    project.set_track_output(track, Some(bus)).unwrap();
+    project.track_mut(track).unwrap().solo = true;
+
+    let audible = project.audible();
+    let index = |id: u64| {
+        project
+            .tracks
+            .iter()
+            .position(|item| item.id == id)
+            .unwrap()
+    };
+    assert!(audible[index(track)], "独奏的轨当然出声");
+    assert!(audible[index(bus)], "子轨独奏，它经过的总线也得放行");
+    assert!(!audible[index(other)], "没独奏的轨要静音");
+}
+
+#[test]
+fn soloing_a_bus_keeps_its_children_audible() {
+    let mut project = project();
+    let bus = project.add_bus("总线");
+    let first = project.add_track("轨 1");
+    let second = project.add_track("轨 2");
+    let outsider = project.add_track("轨 3");
+    project.set_track_output(first, Some(bus)).unwrap();
+    project.set_track_output(second, Some(bus)).unwrap();
+    project.track_mut(bus).unwrap().solo = true;
+
+    let audible = project.audible();
+    let index = |id: u64| {
+        project
+            .tracks
+            .iter()
+            .position(|item| item.id == id)
+            .unwrap()
+    };
+    assert!(audible[index(first)] && audible[index(second)]);
+    assert!(!audible[index(outsider)]);
+}
+
+#[test]
+fn muted_tracks_stay_silent_even_when_soloed() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    {
+        let track = project.track_mut(track).unwrap();
+        track.solo = true;
+        track.mute = true;
+    }
+    assert!(!project.audible()[0], "静音优先于独奏");
+}
+
+#[test]
 fn automation_pointing_at_a_missing_slot_is_rejected() {
     let mut project = project();
     let track = project.add_track("轨 1");

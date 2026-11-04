@@ -1,10 +1,13 @@
-//! 一条轨：先把本轨片段混进自己的缓冲，再由块级总控按推子系数汇总。
+//! 一条轨：先把本轨片段混进自己的缓冲，再由块级总控按推子系数往外送。
+//!
+//! 音频轨与总线轨共用这一套结构，区别只在「有没有片段」：总线轨的缓冲由
+//! 子轨汇入，插入链、推子、静音对它一样适用。
 //!
 //! 轨道缓冲的存在是为了让「每轨处理」和「汇总」分开：插入链、发送、表都要
 //! 用到推子之前的整块信号，直接往主输出上累加就没法回头处理了。
 
 use crate::engine::BLOCK_FRAMES;
-use crate::project::{Track, balance_gains, db_to_factor};
+use crate::project::{Track, TrackKind, balance_gains, fader_factor};
 use crate::time::Frames;
 
 use super::clip::ClipStream;
@@ -12,15 +15,17 @@ use super::effect::SlotStream;
 
 pub(super) struct TrackStream {
     pub(super) id: u64,
+    pub(super) kind: TrackKind,
+    /// 下游：`None` = 主总线。
+    pub(super) output: Option<u64>,
     pub(super) clips: Vec<ClipStream>,
     /// 插入链。顺序就是处理顺序，与工程里的 `effects` 一一对应。
     pub(super) slots: Vec<SlotStream>,
     /// 推子与声像的原始值，参数快照改的就是这两个。
     pub(super) gain_db: f32,
     pub(super) pan: f32,
-    /// 可听性由工程决定（结构变化），参数通道不碰。
-    pub(super) mute: bool,
-    pub(super) solo: bool,
+    /// 这一块该不该出声（已经算进静音与独奏，含总线传播）。
+    pub(super) audible: bool,
     /// 已经乘上轨道增益与声像平衡的左右系数（推子）。
     pub(super) left_gain: f32,
     pub(super) right_gain: f32,
@@ -29,12 +34,14 @@ pub(super) struct TrackStream {
 }
 
 impl TrackStream {
-    pub(super) fn new(track: &Track, any_solo: bool, project_rate: u32, from: Frames) -> Self {
+    pub(super) fn new(track: &Track, audible: bool, project_rate: u32, from: Frames) -> Self {
         // 同轨相邻片段重叠的地方做自动交叉淡化，不写进工程数据：
         // 拖动片段时重叠随位置变化，存下来反而会和用户手设的淡化打架。
         let overlaps = track.overlaps();
         let mut stream = Self {
             id: track.id,
+            kind: track.kind,
+            output: track.output,
             clips: track
                 .clips
                 .iter()
@@ -60,26 +67,29 @@ impl TrackStream {
                 .collect(),
             gain_db: track.gain_db,
             pan: track.pan,
-            mute: track.mute,
-            solo: track.solo,
+            audible,
             left_gain: 0.0,
             right_gain: 0.0,
             // 按整块预留：`mix` 里只 resize 到这个长度，不再向系统要内存。
             buffer: Vec::with_capacity(BLOCK_FRAMES * 2),
         };
-        stream.refresh_gains(any_solo);
+        stream.refresh_gains(audible);
         stream
     }
 
+    pub(super) fn is_audio(&self) -> bool {
+        self.kind == TrackKind::Audio
+    }
+
     /// 重算推子系数。结构变化与参数变化都走这里，只有这一处算 dB → 线性。
-    pub(super) fn refresh_gains(&mut self, any_solo: bool) {
-        let audible = !self.mute && (!any_solo || self.solo);
+    pub(super) fn refresh_gains(&mut self, audible: bool) {
+        self.audible = audible;
         if !audible {
             self.left_gain = 0.0;
             self.right_gain = 0.0;
             return;
         }
-        let gain = db_to_factor(self.gain_db);
+        let gain = fader_factor(self.gain_db);
         let (left, right) = balance_gains(self.pan);
         self.left_gain = gain * left;
         self.right_gain = gain * right;
@@ -90,17 +100,23 @@ impl TrackStream {
         self.left_gain == 0.0 && self.right_gain == 0.0
     }
 
-    /// 把本轨这一块的样本填进 `buffer`。
-    ///
-    /// 顺序：片段解码 → 片段增益 → 淡化 / 交叉淡化 → 插入链。推子与发送
-    /// 在 `sum_into` 之后的世界里，不在缓冲里。
-    pub(super) fn render(&mut self, block_start: Frames, frames: usize) -> anyhow::Result<()> {
+    /// 清空本轨缓冲并填成 `frames * 2` 个零。
+    pub(super) fn clear(&mut self, frames: usize) {
         self.buffer.clear();
         self.buffer.resize(frames * 2, 0.0);
+    }
+
+    /// 把本轨这一块的片段样本累加进缓冲（片段增益与淡化已乘上）。
+    ///
+    /// 只有音频轨需要这一步：总线轨的缓冲由子轨汇入，提前清空即可。
+    pub(super) fn render_clips(
+        &mut self,
+        block_start: Frames,
+        frames: usize,
+    ) -> anyhow::Result<()> {
         for clip in &mut self.clips {
             clip.mix_into(&mut self.buffer, block_start, frames)?;
         }
-        self.run_slots();
         Ok(())
     }
 
@@ -108,7 +124,7 @@ impl TrackStream {
     ///
     /// 全部旁通时连逐帧循环都不进：既省 CPU，也保证「全旁通」的输出与
     /// 压根没挂效果时逐位一致（不因为多绕一圈浮点而变形）。
-    fn run_slots(&mut self) {
+    pub(super) fn run_slots(&mut self) {
         if !self.slots.iter().any(|slot| slot.enabled) {
             return;
         }
@@ -127,11 +143,17 @@ impl TrackStream {
         }
     }
 
-    /// 把轨道缓冲按推子系数叠加到主输出。
-    pub(super) fn sum_into(&self, out: &mut [f32]) {
-        for (pair, samples) in out.chunks_exact_mut(2).zip(self.buffer.chunks_exact(2)) {
-            pair[0] += samples[0] * self.left_gain;
-            pair[1] += samples[1] * self.right_gain;
+    /// 推子：把左右系数直接乘进缓冲。
+    ///
+    /// 就地乘而不是汇总时乘，是因为发送要拿「推子之后」的同一份信号；
+    /// 汇总时乘的话，发送还得再乘一遍，两处系数容易走散。
+    pub(super) fn apply_fader(&mut self) {
+        if self.left_gain == 1.0 && self.right_gain == 1.0 {
+            return;
+        }
+        for frame in self.buffer.chunks_exact_mut(2) {
+            frame[0] *= self.left_gain;
+            frame[1] *= self.right_gain;
         }
     }
 }
