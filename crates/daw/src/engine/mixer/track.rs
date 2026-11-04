@@ -8,10 +8,13 @@ use crate::project::{Track, balance_gains, db_to_factor};
 use crate::time::Frames;
 
 use super::clip::ClipStream;
+use super::effect::SlotStream;
 
 pub(super) struct TrackStream {
     pub(super) id: u64,
     pub(super) clips: Vec<ClipStream>,
+    /// 插入链。顺序就是处理顺序，与工程里的 `effects` 一一对应。
+    pub(super) slots: Vec<SlotStream>,
     /// 推子与声像的原始值，参数快照改的就是这两个。
     pub(super) gain_db: f32,
     pub(super) pan: f32,
@@ -50,6 +53,11 @@ impl TrackStream {
                     ClipStream::new(clip, project_rate, from, cross_in, cross_out)
                 })
                 .collect(),
+            slots: track
+                .effects
+                .iter()
+                .map(|slot| SlotStream::new(slot, project_rate))
+                .collect(),
             gain_db: track.gain_db,
             pan: track.pan,
             mute: track.mute,
@@ -82,14 +90,41 @@ impl TrackStream {
         self.left_gain == 0.0 && self.right_gain == 0.0
     }
 
-    /// 把本轨这一块的样本填进 `buffer`（片段增益与淡化已乘上，还没过推子）。
+    /// 把本轨这一块的样本填进 `buffer`。
+    ///
+    /// 顺序：片段解码 → 片段增益 → 淡化 / 交叉淡化 → 插入链。推子与发送
+    /// 在 `sum_into` 之后的世界里，不在缓冲里。
     pub(super) fn render(&mut self, block_start: Frames, frames: usize) -> anyhow::Result<()> {
         self.buffer.clear();
         self.buffer.resize(frames * 2, 0.0);
         for clip in &mut self.clips {
             clip.mix_into(&mut self.buffer, block_start, frames)?;
         }
+        self.run_slots();
         Ok(())
+    }
+
+    /// 跑插入链。
+    ///
+    /// 全部旁通时连逐帧循环都不进：既省 CPU，也保证「全旁通」的输出与
+    /// 压根没挂效果时逐位一致（不因为多绕一圈浮点而变形）。
+    fn run_slots(&mut self) {
+        if !self.slots.iter().any(|slot| slot.enabled) {
+            return;
+        }
+        for slot in &mut self.slots {
+            slot.prepare();
+        }
+        for frame in self.buffer.chunks_exact_mut(2) {
+            let (mut left, mut right) = (frame[0], frame[1]);
+            for slot in &mut self.slots {
+                let (next_left, next_right) = slot.process(left, right);
+                left = next_left;
+                right = next_right;
+            }
+            frame[0] = left;
+            frame[1] = right;
+        }
     }
 
     /// 把轨道缓冲按推子系数叠加到主输出。

@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use ngy_audio_engine::decode;
 use ngy_audio_engine::export::ExportFormat;
 use ngy_daw::engine::{RenderOptions, render, render_wav};
-use ngy_daw::project::{Clip, Project};
+use ngy_daw::project::{Clip, EffectKind, Project};
 
 const RATE: u32 = 48_000;
 
@@ -127,6 +127,43 @@ fn independent_track_buffers_sum_correctly() {
         (muted / single - 1.0).abs() < 0.01,
         "静音一轨不该改变其余轨的输出，实际比值 {}",
         muted / single
+    );
+}
+
+#[test]
+fn inserted_effects_reach_the_exported_file() {
+    let Some(tone) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+
+    let mut project = Project::new("效果导出", RATE);
+    let track = project.add_track("A");
+    project.add_clip(track, Clip::new(tone, 0, RATE as u64));
+
+    let render_rms = |project: &Project, tag: &str| {
+        let output = temp_output(tag);
+        render_wav(project, None, &output, &AtomicBool::new(false), |_| {}).unwrap();
+        let mut decoder = decode::open(&output, RATE).unwrap();
+        let mut samples = Vec::new();
+        while let Some(chunk) = decoder.next_chunk().unwrap() {
+            samples.extend_from_slice(&chunk);
+        }
+        let _ = std::fs::remove_file(&output);
+        let sum: f32 = samples.iter().map(|sample| sample * sample).sum();
+        (sum / samples.len().max(1) as f32).sqrt()
+    };
+
+    let plain = render_rms(&project, "fx-plain");
+
+    project.add_effect(track, EffectKind::Eq).unwrap();
+    // 素材是 440 Hz，离 500 Hz 那段最近，抬 12 dB 之后电平必须明显上去。
+    project.track_mut(track).unwrap().effects[0].params.eq[4] = 12.0;
+    let boosted = render_rms(&project, "fx-boosted");
+
+    assert!(
+        boosted > plain * 1.12,
+        "插入链没有进导出路径：{plain} → {boosted}"
     );
 }
 

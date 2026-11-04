@@ -7,6 +7,7 @@
 //! 若干片段流，`clip` 把单个片段解码成样本。对外只暴露 [`Mixer`]。
 
 mod clip;
+mod effect;
 mod mixdown;
 mod track;
 

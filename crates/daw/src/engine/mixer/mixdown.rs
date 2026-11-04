@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use crate::engine::params::{ParamKey, ParamSnapshot};
+use crate::engine::params::{ParamKind, ParamSnapshot};
 use crate::project::{Clip, Project};
 use crate::time::Frames;
 
@@ -88,6 +88,17 @@ impl Mixer {
                 current.clip_gain = next.gain_factor();
             }
 
+            // 插入链：加槽、删槽、换效果类型会改变 Chain 的语义，得重建；
+            // 只是改参数或旁通开关，就地更新就够。
+            if stream.slots.len() != track.effects.len() {
+                return false;
+            }
+            for (slot_stream, slot) in stream.slots.iter_mut().zip(&track.effects) {
+                if !slot_stream.update_from(slot) {
+                    return false;
+                }
+            }
+
             // 推子 / 声像 / 静音 / 独奏同理：改的是系数，不是解码游标。
             stream.gain_db = track.gain_db;
             stream.pan = track.pan;
@@ -128,25 +139,40 @@ impl Mixer {
         Ok(())
     }
 
-    /// 把参数快照里的连续量搬到轨道系数上。版本没变就跳过。
+    /// 把参数快照里的连续量搬到轨道与效果槽上。版本没变就跳过。
     ///
-    /// 这里按「轨道 × 参数」查表，表是线性扫描：20 轨规模下每次改参数也就
-    /// 几万次比较，可以忽略。轨道数上到几百时再改成按 id 建的索引。
+    /// 只扫一遍快照：逐个参数查表是「参数数 × 槽数」次，扫描是「槽数 ×
+    /// 轨道数」次，后者在 20 轨 × 3 效果这种规模下便宜得多。
     fn sync_params(&mut self) {
         let version = self.params.version();
         if self.params_version == Some(version) {
             return;
         }
         self.params_version = Some(version);
+        let any_solo = self.any_solo;
+
+        {
+            // 拆分借用：闭包只碰 tracks，不动 self 的其它字段。
+            let (tracks, params) = (&mut self.tracks, &self.params);
+            params.for_each(|key, value| {
+                let Some(track) = tracks.iter_mut().find(|track| track.id == key.owner) else {
+                    return;
+                };
+                match key.kind {
+                    ParamKind::Gain => track.gain_db = value,
+                    ParamKind::Pan => track.pan = value,
+                    ParamKind::Effect(index) => {
+                        if let Some(slot) = track.slots.iter_mut().find(|slot| slot.id == key.slot)
+                        {
+                            slot.set_param(index, value);
+                        }
+                    }
+                }
+            });
+        }
 
         for track in &mut self.tracks {
-            if let Some(gain_db) = self.params.value(ParamKey::track_gain(track.id)) {
-                track.gain_db = gain_db;
-            }
-            if let Some(pan) = self.params.value(ParamKey::track_pan(track.id)) {
-                track.pan = pan;
-            }
-            track.refresh_gains(self.any_solo);
+            track.refresh_gains(any_solo);
         }
     }
 }

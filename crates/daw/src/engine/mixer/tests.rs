@@ -3,9 +3,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use ngy_audio_engine::export::{BitDepth, WavSink};
+
 use crate::engine::BLOCK_FRAMES;
-use crate::engine::params::{ParamKey, ParamSnapshot};
-use crate::project::{Clip, Project};
+use crate::engine::params::{ParamKey, ParamSnapshot, effect_param};
+use crate::project::{Clip, EffectKind, Project};
 use crate::time::Frames;
 
 use super::clip::ClipStream;
@@ -23,6 +25,44 @@ fn sample(name: &str) -> Option<std::path::PathBuf> {
 /// 不带参数快照的混音器，多数用例只关心结构。
 fn mixer(project: &Project, from: Frames) -> Mixer {
     Mixer::new(project, from, Arc::new(ParamSnapshot::new()))
+}
+
+/// 现场生成一个正弦 WAV：拿它做数值断言，比「听着对」可靠。
+///
+/// `tag` 要各测试自己给：并行跑的用例共用进程 id，光靠频率会撞名。
+fn write_sine(tag: &str, rate: u32, freq: f32, seconds: f32, amplitude: f32) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "ngy-daw-{}-sine-{tag}-{}.wav",
+        std::process::id(),
+        freq as u32
+    ));
+    let mut sink = WavSink::create(&path, rate, BitDepth::Bits16).unwrap();
+    let frames = (rate as f64 * seconds as f64) as usize;
+    let mut samples = Vec::with_capacity(frames * 2);
+    for index in 0..frames {
+        let phase = index as f64 / rate as f64 * freq as f64 * std::f64::consts::TAU;
+        let value = (phase.sin() * amplitude as f64) as f32;
+        samples.push(value);
+        samples.push(value);
+    }
+    sink.write(&samples).unwrap();
+    sink.finish().unwrap();
+    path
+}
+
+fn mix_all(project: &Project) -> Vec<f32> {
+    let mut mixer = mixer(project, 0);
+    let mut out = Vec::new();
+    let mut all = Vec::new();
+    for _ in 0..project.length().div_ceil(BLOCK_FRAMES as u64) {
+        mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+        all.extend_from_slice(&out);
+    }
+    all
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len().max(1) as f32).sqrt()
 }
 
 #[test]
@@ -364,10 +404,151 @@ fn mix_path_has_no_locks_or_blocking_receives() {
         include_str!("mixdown.rs"),
         include_str!("track.rs"),
         include_str!("clip.rs"),
+        include_str!("effect.rs"),
         include_str!("../params.rs"),
     ] {
         for banned in ["Mutex", "RwLock", "recv(", ".lock("] {
             assert!(!source.contains(banned), "混音路径里出现了 {banned}");
         }
     }
+}
+
+#[test]
+fn eq_slot_boosts_the_level_by_the_band_gain() {
+    let source = write_sine("eq", RATE, 1_000.0, 1.0, 0.25);
+    let mut project = Project::new("EQ", RATE);
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new(source.clone(), 0, RATE as u64));
+
+    let plain = mix_all(&project);
+    project.add_effect(track, EffectKind::Eq).unwrap();
+    // 第 5 段的中心频率正好是 1 kHz。
+    project.track_mut(track).unwrap().effects[0].params.eq[5] = 6.0;
+    let boosted = mix_all(&project);
+
+    // 跳过前 0.1 秒：滤波器起振段不是稳态。
+    let from = (RATE as usize / 10) * 2;
+    let gain_db = 20.0 * (rms(&boosted[from..]) / rms(&plain[from..])).log10();
+    assert!(
+        (gain_db - 6.0).abs() < 0.1,
+        "1 kHz 段 +6 dB 应原样体现，实测 {gain_db} dB"
+    );
+    let _ = std::fs::remove_file(&source);
+}
+
+#[test]
+fn swapping_two_slots_changes_the_output() {
+    let source = write_sine("order", RATE, 1_000.0, 0.5, 0.4);
+    let mut project = Project::new("顺序", RATE);
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new(source.clone(), 0, RATE as u64 / 2));
+    project.add_effect(track, EffectKind::Compressor).unwrap();
+    project.add_effect(track, EffectKind::Eq).unwrap();
+    {
+        let effects = &mut project.track_mut(track).unwrap().effects;
+        effects[0].params.threshold_db = -20.0;
+        effects[0].params.ratio = 10.0;
+        effects[0].params.attack_ms = 1.0;
+        effects[1].params.eq[5] = 9.0;
+    }
+
+    // 先压后推：压缩器看到的是原始电平。
+    let compressed_first = mix_all(&project);
+    project.track_mut(track).unwrap().effects.swap(0, 1);
+    // 先推后压：压缩器看到的是被抬过的电平，压得更狠。
+    let boosted_first = mix_all(&project);
+
+    let from = (RATE as usize / 10) * 2;
+    let difference_db =
+        20.0 * (rms(&boosted_first[from..]) / rms(&compressed_first[from..])).log10();
+    assert!(
+        difference_db.abs() > 1.0,
+        "交换顺序后输出应当明显不同，实测差 {difference_db} dB"
+    );
+    let _ = std::fs::remove_file(&source);
+}
+
+#[test]
+fn bypassed_slots_are_bit_exact() {
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let mut project = Project::new("旁通", RATE);
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new(source, 0, RATE as u64));
+    let plain = mix_all(&project);
+
+    project.add_effect(track, EffectKind::Eq).unwrap();
+    project.add_effect(track, EffectKind::Compressor).unwrap();
+    project.add_effect(track, EffectKind::Gain).unwrap();
+    for slot in &mut project.track_mut(track).unwrap().effects {
+        slot.enabled = false;
+    }
+    let bypassed = mix_all(&project);
+
+    assert_eq!(plain, bypassed, "全旁通时不该多走一圈浮点");
+}
+
+#[test]
+fn effect_params_reach_the_slot_through_the_snapshot() {
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let mut project = Project::new("效果参数", RATE);
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new(source, 0, RATE as u64));
+    project.add_effect(track, EffectKind::Gain).unwrap();
+    let slot = project.track(track).unwrap().effects[0].id;
+
+    let params = Arc::new(ParamSnapshot::new());
+    let mut mixer = Mixer::new(&project, 0, params.clone());
+    let builds = build_count();
+    let mut out = Vec::new();
+
+    // 先空跑几块：重采样器起步的那几毫秒电平还不稳，不能拿来比。
+    for _ in 0..4 {
+        mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+    }
+    // 增益槽在 0 dB 时乘 1.0，输出就是原信号。
+    let before = rms(&out);
+
+    params.set(ParamKey::effect(track, slot, effect_param::GAIN), -20.0);
+    mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+    let after = rms(&out);
+
+    assert_eq!(build_count(), builds, "改效果参数不该重建混音器");
+    let ratio_db = 20.0 * (after / before).log10();
+    assert!(
+        (ratio_db + 20.0).abs() < 0.2,
+        "增益应当降 20 dB，实测 {ratio_db} dB"
+    );
+}
+
+#[test]
+fn twenty_tracks_with_three_effects_keep_up_with_realtime() {
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let mut project = Project::new("压力", RATE);
+    for index in 0..20 {
+        let track = project.add_track(format!("轨 {index}"));
+        project.add_clip(track, Clip::new(source.clone(), 0, RATE as u64 * 10));
+        project.add_effect(track, EffectKind::Eq).unwrap();
+        project.add_effect(track, EffectKind::Compressor).unwrap();
+        project.add_effect(track, EffectKind::Gate).unwrap();
+    }
+
+    let started = std::time::Instant::now();
+    let mixed = mix_all(&project);
+    let elapsed = started.elapsed();
+
+    // 混音按整块推进，最后一块会略微越过工程末尾。
+    assert!(mixed.len() / 2 >= RATE as usize * 10);
+    assert!(
+        elapsed.as_secs_f64() < 10.0,
+        "20 轨 × 3 效果混 10 秒用了 {elapsed:?}，已经慢于实时"
+    );
 }

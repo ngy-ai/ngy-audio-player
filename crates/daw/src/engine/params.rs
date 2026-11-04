@@ -28,12 +28,43 @@ pub enum ParamKind {
     Effect(u32),
 }
 
+/// 效果槽参数的编号。混音器和界面共用这一套常量，避免两边各写一份魔数。
+///
+/// 布尔量在快照里也是 f32：0 表示关，大于等于 0.5 表示开（见 `SlotStream`）。
+pub mod effect_param {
+    /// 槽的旁通开关。
+    pub const ENABLED: u32 = 0;
+    pub const THRESHOLD: u32 = 1;
+    pub const RATIO: u32 = 2;
+    pub const ATTACK: u32 = 3;
+    pub const RELEASE: u32 = 4;
+    pub const MAKEUP: u32 = 5;
+    pub const LIMITER: u32 = 6;
+    pub const GATE_THRESHOLD: u32 = 7;
+    pub const GATE_RANGE: u32 = 8;
+    pub const GATE_ATTACK: u32 = 9;
+    pub const GATE_RELEASE: u32 = 10;
+    /// `EffectKind::Gain` 的增益（dB）。
+    pub const GAIN: u32 = 11;
+    /// EQ 段号的基址：第 `n` 段是 `EQ_BAND_BASE + n`。
+    pub const EQ_BAND_BASE: u32 = 16;
+}
+
 impl ParamKind {
     fn code(&self) -> u32 {
         match self {
             Self::Gain => 0,
             Self::Pan => 1,
             Self::Effect(index) => 0x100 + index,
+        }
+    }
+
+    fn from_code(code: u32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Gain),
+            1 => Some(Self::Pan),
+            code if code >= 0x100 => Some(Self::Effect(code - 0x100)),
+            _ => None,
         }
     }
 }
@@ -151,6 +182,23 @@ impl ParamSnapshot {
         let code = key.kind.code();
         let index = self.find(key, code)?;
         self.read(index).map(|entry| entry.3)
+    }
+
+    /// 遍历所有已写入的参数。
+    ///
+    /// 混音线程在版本变化时用一次扫描把全部改动套上：逐个参数查表是
+    /// 「参数数 × 槽数」次，扫描是「槽数 × 轨道数」，后者更省。
+    pub fn for_each(&self, mut visit: impl FnMut(ParamKey, f32)) {
+        let len = self.len.load(Ordering::Acquire);
+        for index in 0..len {
+            let Some((owner, slot, code, value)) = self.read(index) else {
+                continue;
+            };
+            let Some(kind) = ParamKind::from_code(code) else {
+                continue;
+            };
+            visit(ParamKey { owner, slot, kind }, value);
+        }
     }
 
     /// 已占用的槽数，只给测试和诊断用。
