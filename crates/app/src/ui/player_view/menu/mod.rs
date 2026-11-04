@@ -13,7 +13,6 @@ use gpui_kit::*;
 
 use ngy_audio_engine::export::BitDepth;
 use ngy_daw::engine::Normalize;
-use ngy_daw::project::{AutomationMode, Curve};
 
 use crate::shell;
 
@@ -26,134 +25,9 @@ use super::timeline_export::{
 };
 use super::view::PlayerView;
 
-/// 菜单栏里能触发的事情。
-///
-/// 菜单项的回调只能是 `Fn`，闭包被放进弹层后就无法再按值取用；
-/// 用一个 `Copy` 的枚举回到 `PlayerView::run_menu_action` 统一分发。
-#[derive(Clone, Copy)]
-pub(super) enum MenuAction {
-    OpenFiles,
-    OpenFolder,
-    /// 新建一份空的工程（会丢掉当前工程里未保存的改动）。
-    NewProject,
-    OpenProject,
-    SaveProject,
-    /// 时间线：把整份工程或选区离线混成音频文件。
-    RenderProject,
-    /// 精确输入导出区间的起点与终点。
-    SetExportRange,
-    /// 在「关闭 → 峰值 → 响度」之间轮换导出归一化方式。
-    CycleExportNormalize,
-    /// 在 16 bit 与 24 bit 之间切换 WAV 导出的位深。
-    CycleExportDepth,
-    /// 在「自动 / 始终开 / 关闭」之间切换量化抖动。
-    CycleExportDither,
-    /// 导出成「每轨一个文件」，而不是混成一份。
-    ToggleExportStems,
-    /// 分轨要不要连带下游总线与主链。
-    ToggleStemBus,
-    /// 在文件管理器里定位上次导出的成品。
-    RevealLastExport,
-    /// 在「播放列表」和「多轨时间线」之间切换。
-    ToggleTimeline,
-    /// 时间线：在播放头处把片段切成两段。
-    SplitClip(u64),
-    /// 时间线：片段的样本级编辑（选区来自标尺的导出 / 循环区间）。
-    TrimClipToSelection(u64),
-    DeleteClipSelection(u64),
-    InsertSilenceInClip(u64),
-    /// 时间线：片段变速（倍速）。
-    SetClipRate(u64),
-    /// 时间线：片段变调（半音）。
-    SetClipPitch(u64),
-    /// 时间线：把标尺选区对应的素材倒过来放。
-    ReverseClipSelection(u64),
-    /// 时间线：给整段样本乘一个增益（dB）。
-    GainClip(u64),
-    /// 时间线：把片段峰值提到目标电平（dB）。
-    NormalizeClip(u64),
-    ClearClipEdits(u64),
-    /// 时间线：删掉一个片段。
-    RemoveClip(u64),
-    /// 时间线：把片段的淡入淡出清零。
-    ClearClipFades(u64),
-    /// 时间线：精确输入淡入长度（秒）。
-    SetFadeIn(u64),
-    /// 时间线：精确输入淡出长度（秒）。
-    SetFadeOut(u64),
-    /// 时间线：在三种淡化曲线之间轮换。
-    CycleFadeCurve(u64),
-    /// 时间线：在播放头处设一个增益包络点。
-    SetClipEnvelope(u64),
-    /// 时间线：清除片段的整条包络。
-    ClearClipEnvelope(u64),
-    /// 时间线：选文件加一条新轨道。
-    AddTrackFromFile,
-    /// 时间线：把当前播放列表里第 N 首加到新轨道。
-    AddTrackFromPlaylist(usize),
-    /// 时间线：轨道增益归零。
-    ResetTrackGain(u64),
-    /// 时间线：删掉整条轨道。
-    RemoveTimelineTrack(u64),
-    /// 时间线：开关拖动时的吸附。
-    ToggleSnap,
-    /// 时间线：切换某轨增益的自动化模式（关 / 读 / 触摸 / 写）。
-    SetAutomationMode(u64, AutomationMode),
-    /// 时间线：展开 / 折叠该轨的自动化子轨道。
-    ToggleAutomationLane(u64),
-    /// 时间线：删掉右键命中的那个自动化点。
-    RemoveSelectedAutomationPoint,
-    /// 时间线：改右键命中的那个点的段间过渡方式。
-    SetSelectedAutomationCurve(Curve),
-    /// 时间线：在播放头 / 右键处打一个标记。
-    AddMarkerAtPlayhead,
-    AddMarkerHere,
-    /// 时间线：重命名 / 删除标记。
-    RenameMarker(u64),
-    RemoveMarker(u64),
-    RemoveSelectedMarker,
-    /// 时间线：把播放头所在的标记区间设成导出区间。
-    SelectMarkerSegment,
-    /// 时间线：撤销上一步编辑。
-    Undo,
-    /// 时间线：重做刚撤销的一步。
-    Redo,
-    /// 给当前曲目挑一份 `.lrc`。
-    LoadLyrics,
-    /// 打开格式转换对话框。
-    ConvertFormats,
-    DefaultPlayer,
-    OpenDefaultApps,
-    Unregister,
-    ToggleAutoMaintain,
-    ToggleTheme,
-    ToggleReplayGain,
-    /// 打开音频效果面板（EQ / 压缩 / 噪声门）。
-    AudioEffects,
-    /// 变速播放（音调会跟着变）。
-    SetSpeed(f32),
-    /// 打开波形与导出面板。
-    WaveformEditor,
-    /// 打开频谱修复视图。
-    SpectralRepair,
-    Quit,
-    /// 列表行的右键菜单：删掉第 N 首（N 是列表里的真实下标）。
-    RemoveTrack(usize),
-    /// 列表行的右键菜单：在文件管理器里定位第 N 首。
-    RevealTrack(usize),
-    /// 列表行的右键菜单：把第 N 首再放一份到 `list` 里。
-    ///
-    /// 目标用列表 id 而不是下标：菜单弹出来到点下去之间，用户可能删了别的列表。
-    AddTrackTo {
-        from: usize,
-        list: u64,
-    },
-    /// 列表行的右键菜单：把第 N 首挪到 `list`，并从当前列表删掉。
-    MoveTrackTo {
-        from: usize,
-        list: u64,
-    },
-}
+mod action;
+
+pub(super) use action::MenuAction;
 
 /// 可选的播放速度。不给连续推子：变速会连带变调，档位比「随便拖」好预期。
 const SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];

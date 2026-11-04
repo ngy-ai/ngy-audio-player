@@ -1,14 +1,13 @@
-//! 工程的聚合根：持有轨道、标记、自动化，并负责跨对象校验。
+//! 工程的聚合根：持有轨道、标记、自动化，负责增删改与查找。
 //!
-//! 校验只在加载时跑（`persist::load`），不做静默修补：工程有问题就该明确
-//! 告诉用户，否则下次保存会把错误固化进文件。运行时的防御性断言由混音器自己负责。
+//! 跨对象校验在 [`validate`] 子模块里，只在加载时跑（`persist::load`），
+//! 不做静默修补：工程有问题就该明确告诉用户，否则下次保存会把错误固化进文件。
+//! 运行时的防御性断言由混音器自己负责。
 
 use serde::{Deserialize, Serialize};
 
 use super::automation::{AutomationLane, ParamTarget};
-use super::clip::{
-    Clip, MAX_PITCH, MAX_RATE, MIN_PITCH, MIN_RATE, material_frames, timeline_frames,
-};
+use super::clip::{Clip, material_frames};
 use super::effect::{EffectKind, EffectSlot, Send};
 use super::envelope;
 use super::marker::Marker;
@@ -16,6 +15,8 @@ use super::master::MasterBus;
 use super::track::{Track, TrackKind};
 use crate::edit;
 use crate::time::Frames;
+
+mod validate;
 
 /// 工程文件格式版本。
 ///
@@ -465,103 +466,6 @@ impl Project {
         self.tracks.iter().any(|track| track.solo)
     }
 
-    /// 加载工程后的图结构校验。任何一条不满足都拒绝加载，不静默修补。
-    ///
-    /// 覆盖：id 唯一且非 0、路由目标存在且确实是总线、路由图无环、
-    /// 自动化目标能落到实际对象上、自动化点按时间有序、片段编辑自洽。
-    pub fn validate(&self) -> Result<(), String> {
-        self.check_ids()?;
-        self.check_routing()?;
-        self.check_depths()?;
-        self.check_bus_clips()?;
-        self.check_automation()?;
-        self.check_time_fit()?;
-        self.check_edits()?;
-        Ok(())
-    }
-
-    /// 变速 / 变调：范围有限，手改 JSON 写成 0 或 1e9 都会让混音器算出荒唐的
-    /// seek 位置或 WSOLA 跳距，加载时就拒绝。
-    fn check_time_fit(&self) -> Result<(), String> {
-        for track in &self.tracks {
-            for clip in &track.clips {
-                let what = format!("片段「{}」", clip.source.display());
-                if !clip.rate.is_finite() || !(MIN_RATE..=MAX_RATE).contains(&clip.rate) {
-                    return Err(format!(
-                        "{what}的播放速度 {} 超出 {MIN_RATE}–{MAX_RATE} 倍的范围",
-                        clip.rate
-                    ));
-                }
-                if !clip.pitch_semitones.is_finite()
-                    || !(MIN_PITCH..=MAX_PITCH).contains(&clip.pitch_semitones)
-                {
-                    return Err(format!(
-                        "{what}的变调 {} 超出 {MIN_PITCH}–{MAX_PITCH} 半音的范围",
-                        clip.pitch_semitones
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// 片段编辑：坐标、长度、缓存上限都得对得上。
-    ///
-    /// 这几个字段是手改 JSON 最容易写坏的：`length` 和 `edits` 不一致时，
-    /// 听到的片段会比时间线上画的短一截，而且下一次保存会把错误固化下来。
-    fn check_edits(&self) -> Result<(), String> {
-        let cap = edit::max_source_frames(self.sample_rate);
-        for track in &self.tracks {
-            for clip in &track.clips {
-                if !clip.has_edits() {
-                    // 窗口只对切分过的片段有意义，没编辑却带窗口一定是手改坏了。
-                    if clip.has_edit_window() {
-                        return Err(format!(
-                            "片段「{}」没有样本级编辑，却有切分窗口",
-                            clip.source.display()
-                        ));
-                    }
-                    continue;
-                }
-                let source_len = clip.source_frames();
-                let what = format!("片段「{}」", clip.source.display());
-                if clip.source_length == 0 {
-                    return Err(format!("{what}有样本级编辑，却没记原始素材长度"));
-                }
-                if source_len > cap {
-                    return Err(format!(
-                        "{what}的素材超过 {} 秒，暂不支持样本级编辑（请先在时间线上切分）",
-                        edit::MAX_EDIT_SECONDS
-                    ));
-                }
-                edit::validate(&clip.edits, source_len)
-                    .map_err(|reason| format!("{what}：{reason}"))?;
-                let total = edit::logical_length(&clip.edits, source_len);
-                let material = match clip.edit_window {
-                    Some((start, end)) => {
-                        if start >= end || end > total {
-                            return Err(format!(
-                                "{what}的切分窗口 {start}–{end} 超出编辑结果 {total} 帧"
-                            ));
-                        }
-                        end - start
-                    }
-                    None => total,
-                };
-                let expected = timeline_frames(material, clip.rate);
-                // 变速时素材帧 ↔ 时间线帧要取整，切分后的半段允许差 1 帧。
-                let tolerance = if clip.rate == 1.0 { 0 } else { 1 };
-                if clip.length.abs_diff(expected) > tolerance {
-                    return Err(format!(
-                        "{what}的时间线长度 {length} 与编辑结果 {expected} 不一致",
-                        length = clip.length
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// 所有对象的 `(说明, id)`，查重与修发号共用。
     fn named_ids(&self) -> Vec<(String, u64)> {
         let mut ids = Vec::new();
@@ -589,146 +493,6 @@ impl Project {
         ids
     }
 
-    fn check_ids(&self) -> Result<(), String> {
-        let mut seen: Vec<u64> = Vec::new();
-        for (what, id) in self.named_ids() {
-            if id == 0 {
-                return Err(format!("{what} 的 id 是 0，0 保留给「未选中」"));
-            }
-            if seen.contains(&id) {
-                return Err(format!("id {id} 重复了（{what}），工程文件可能被手工改坏"));
-            }
-            seen.push(id);
-        }
-        Ok(())
-    }
-
-    fn check_routing(&self) -> Result<(), String> {
-        for track in &self.tracks {
-            if let Some(target) = track.output {
-                self.check_bus_target(&track.name, target, "输出")?;
-            }
-            for send in &track.sends {
-                self.check_bus_target(&track.name, send.target, "发送")?;
-            }
-            for slot in &track.effects {
-                if let Some(source) = slot.params.sidechain {
-                    if source == track.id {
-                        return Err(format!("「{}」的侧链不能指向自己", track.name));
-                    }
-                    if self.track(source).is_none() {
-                        return Err(format!("「{}」的侧链源 {source} 不存在", track.name));
-                    }
-                }
-            }
-        }
-
-        let edges = self.routing_edges();
-        if let Some(cycle) = find_cycle(&edges) {
-            let path = cycle
-                .iter()
-                .map(|&index| format!("「{}」", self.tracks[index].name))
-                .collect::<Vec<_>>()
-                .join(" → ");
-            return Err(format!("路由成环：{path}"));
-        }
-        Ok(())
-    }
-
-    fn check_bus_target(&self, owner: &str, target: u64, what: &str) -> Result<(), String> {
-        match self.track(target) {
-            None => Err(format!("轨道「{owner}」的{what}指向不存在的轨道 {target}")),
-            Some(track) if !track.is_bus() => Err(format!(
-                "轨道「{owner}」的{what}目标是「{}」，它不是总线轨",
-                track.name
-            )),
-            Some(_) => Ok(()),
-        }
-    }
-
-    /// 输出链的嵌套层数。超了就把工程结构搞得太绕，链路上的延迟也越滚越大。
-    fn check_depths(&self) -> Result<(), String> {
-        for track in &self.tracks {
-            let mut depth = 0;
-            let mut cursor = track.output;
-            while let Some(id) = cursor {
-                depth += 1;
-                if depth > MAX_BUS_DEPTH {
-                    return Err(format!(
-                        "「{}」的输出嵌套超过 {MAX_BUS_DEPTH} 层",
-                        track.name
-                    ));
-                }
-                cursor = self.track(id).and_then(|next| next.output);
-            }
-        }
-        Ok(())
-    }
-
-    /// 总线轨只汇总子轨，自己不能有片段。
-    fn check_bus_clips(&self) -> Result<(), String> {
-        for track in &self.tracks {
-            if track.is_bus() && !track.clips.is_empty() {
-                return Err(format!("「{}」是总线轨，不能持有片段", track.name));
-            }
-        }
-        Ok(())
-    }
-
-    /// 路由图：下标是轨道下标，值是它的下游（输出目标 + 发送目标 + 侧链源）。
-    ///
-    /// 侧链也算一条边：侧链源必须先于使用它的轨处理，两边互相拿对方的信号
-    /// 就成环了，拓扑序没法排。
-    fn routing_edges(&self) -> Vec<Vec<usize>> {
-        self.tracks
-            .iter()
-            .map(|track| {
-                let sends = track.sends.iter().map(|send| send.target);
-                let sidechains = track
-                    .effects
-                    .iter()
-                    .filter_map(|slot| slot.params.sidechain);
-                track
-                    .output
-                    .into_iter()
-                    .chain(sends)
-                    .chain(sidechains)
-                    .filter_map(|target| self.tracks.iter().position(|item| item.id == target))
-                    .collect()
-            })
-            .collect()
-    }
-
-    fn check_automation(&self) -> Result<(), String> {
-        for lane in &self.automation {
-            let Some(owner) = self.track(lane.target.owner_id) else {
-                return Err(format!("自动化轨指向不存在的轨道 {}", lane.target.owner_id));
-            };
-            if lane.target.slot_id != 0
-                && !owner
-                    .effects
-                    .iter()
-                    .any(|slot| slot.id == lane.target.slot_id)
-            {
-                return Err(format!(
-                    "自动化轨指向轨道「{}」上不存在的效果槽 {}",
-                    owner.name, lane.target.slot_id
-                ));
-            }
-            if lane
-                .points
-                .windows(2)
-                .any(|pair| pair[0].position > pair[1].position)
-            {
-                return Err(format!(
-                    "自动化轨 {} 的点没有按时间排序，曲线无法求值",
-                    lane.id
-                ));
-            }
-        }
-        Ok(())
-    }
-
     /// 读盘后修补发号器：旧文件或手改过的文件可能让 `next_id` 落后于实际 id。
     pub(crate) fn repair_ids(&mut self) {
         let max = self
@@ -748,55 +512,4 @@ impl Project {
         self.next_id = id + 1;
         id
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mark {
-    New,
-    Open,
-    Done,
-}
-
-/// 找一条路由环，返回成环的轨道下标（首尾相同）。没有环就返回 `None`。
-fn find_cycle(edges: &[Vec<usize>]) -> Option<Vec<usize>> {
-    let mut marks = vec![Mark::New; edges.len()];
-    let mut stack = Vec::new();
-    for node in 0..edges.len() {
-        if marks[node] == Mark::New
-            && let Some(cycle) = walk_routing(node, edges, &mut marks, &mut stack)
-        {
-            return Some(cycle);
-        }
-    }
-    None
-}
-
-fn walk_routing(
-    node: usize,
-    edges: &[Vec<usize>],
-    marks: &mut [Mark],
-    stack: &mut Vec<usize>,
-) -> Option<Vec<usize>> {
-    marks[node] = Mark::Open;
-    stack.push(node);
-    for &next in &edges[node] {
-        match marks[next] {
-            Mark::New => {
-                if let Some(cycle) = walk_routing(next, edges, marks, stack) {
-                    return Some(cycle);
-                }
-            }
-            Mark::Open => {
-                // 回到还在栈上的点：栈里从它开始的那一段就是环。
-                let start = stack.iter().position(|&item| item == next).unwrap_or(0);
-                let mut cycle = stack[start..].to_vec();
-                cycle.push(next);
-                return Some(cycle);
-            }
-            Mark::Done => {}
-        }
-    }
-    stack.pop();
-    marks[node] = Mark::Done;
-    None
 }
