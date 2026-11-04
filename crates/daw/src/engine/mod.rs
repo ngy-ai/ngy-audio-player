@@ -12,7 +12,7 @@ mod stems;
 
 pub use automation_write::WritePoint;
 pub use params::{ParamKey, ParamKind, ParamSnapshot};
-pub use render::{Dither, Normalize, RenderOptions, render, render_wav};
+pub use render::{Dither, Normalize, RenderOptions, render, render_samples, render_wav};
 pub use stems::{StemOptions, render_stems};
 
 use std::sync::Arc;

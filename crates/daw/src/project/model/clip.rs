@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::envelope::{self, EnvelopePoint};
 use super::fade::FadeCurve;
 use super::gain::db_to_factor;
+use crate::edit::{self, EditOperation};
 use crate::time::Frames;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -18,9 +19,20 @@ pub struct Clip {
     /// 从素材内部第几帧开始取（工程帧，播放时再按源采样率换算）。
     #[serde(default)]
     pub offset: Frames,
-    /// 时长（工程帧）。0 表示还没探测出来，这种片段不参与混音。
+    /// 时长（工程帧，**编辑之后**的时间线长度）。0 表示还没探测出来，不参与混音。
+    ///
+    /// 有 `edits` 时它是映射表算出来的结果；原始素材长度另存 `source_length`。
     #[serde(default)]
     pub length: Frames,
+    /// 原始素材长度（工程帧）。0 表示「和 `length` 一样」，也就是没有编辑过。
+    ///
+    /// 编辑操作的坐标都相对它，所以一旦开始编辑就把它冻结下来：
+    /// 之后 `length` 会随插入 / 删除变化，坐标却不能跟着漂。
+    #[serde(default)]
+    pub source_length: Frames,
+    /// 样本级编辑，按记录顺序合成一张映射表。源文件自始至终不动。
+    #[serde(default)]
+    pub edits: Vec<EditOperation>,
     /// 淡入长度（工程帧），从片段起点算。
     #[serde(default)]
     pub fade_in: Frames,
@@ -45,6 +57,8 @@ impl Clip {
             start,
             offset: 0,
             length,
+            source_length: 0,
+            edits: Vec::new(),
             fade_in: 0,
             fade_out: 0,
             fade_curve: FadeCurve::Linear,
@@ -55,6 +69,40 @@ impl Clip {
 
     pub fn end(&self) -> Frames {
         self.start.saturating_add(self.length)
+    }
+
+    pub fn has_edits(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
+    /// 编辑操作坐标所参照的原始素材长度。
+    pub fn source_frames(&self) -> Frames {
+        if self.source_length == 0 {
+            self.length
+        } else {
+            self.source_length
+        }
+    }
+
+    /// 追加一个编辑操作，并同步 `length`。这是改写 `edits` 的唯一入口：
+    /// 「冻结原始长度」和「重算时间线长度」两件事必须一起做，漏一件就会错位。
+    pub fn push_edit(&mut self, operation: EditOperation) {
+        let source_len = self.source_frames();
+        if self.edits.is_empty() {
+            self.source_length = source_len;
+        }
+        self.edits.push(operation);
+        self.length = edit::logical_length(&self.edits, source_len);
+    }
+
+    /// 撤销全部样本级编辑：片段长度回到原始素材长度。
+    pub fn clear_edits(&mut self) {
+        if !self.has_edits() {
+            return;
+        }
+        self.length = self.source_frames();
+        self.source_length = 0;
+        self.edits.clear();
     }
 
     pub fn gain_factor(&self) -> f32 {

@@ -469,30 +469,6 @@ impl PlayerView {
         cx.notify();
     }
 
-    pub(super) fn split_clip_at_playhead(&mut self, clip_id: u64, cx: &mut Context<Self>) {
-        let position = self
-            .daw
-            .as_ref()
-            .map(|engine| seconds_to_frames(engine.position_seconds(), self.project.sample_rate))
-            .unwrap_or(0);
-
-        let inside = self
-            .project
-            .clip(clip_id)
-            .is_some_and(|clip| position > clip.start && position < clip.end());
-        if !inside {
-            self.daw_notice = Some(("把播放头移到片段中间再切".into(), Instant::now()));
-            cx.notify();
-            return;
-        }
-
-        self.push_undo();
-        self.project.split_clip(clip_id, position);
-        self.sync_project();
-        self.daw_notice = Some(("已在播放头处切分".into(), Instant::now()));
-        cx.notify();
-    }
-
     pub(super) fn reset_track_gain(
         &mut self,
         track_id: u64,

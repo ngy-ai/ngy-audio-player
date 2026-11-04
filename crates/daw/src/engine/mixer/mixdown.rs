@@ -193,6 +193,10 @@ impl Mixer {
                     || current.clip.start != next.start
                     || current.clip.offset != next.offset
                     || current.clip.length != next.length
+                    // 编辑列表换的是「第 n 帧取哪个源头帧」，缓存好的 PCM
+                    // 会全部作废，必须重建而不是就地改系数。
+                    || current.clip.edits != next.edits
+                    || current.clip.source_length != next.source_length
                 {
                     return false;
                 }

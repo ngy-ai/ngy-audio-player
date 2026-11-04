@@ -416,6 +416,32 @@ fn render_into(
     Ok(())
 }
 
+/// 把工程（或 `range`）渲染成内存里的交错 `f32`，不写盘、不量化。
+///
+/// 和 `render` / `render_wav` 共用 `render_into`，也就是同一个 `Mixer`：
+/// 想验「实时播放与离线导出逐样本一致」时，拿它和混音器的输出直接比即可。
+pub fn render_samples(
+    project: &Project,
+    range: Option<(Frames, Frames)>,
+    cancel: &AtomicBool,
+) -> anyhow::Result<Vec<f32>> {
+    let (start, total) = resolve_range(project, range);
+    let mut out: Vec<f32> = Vec::with_capacity((total as usize).saturating_mul(2));
+    render_into(
+        &mut |block: &[f32]| {
+            out.extend_from_slice(block);
+            Ok(())
+        },
+        project,
+        start,
+        total,
+        1.0,
+        cancel,
+        |_| {},
+    )?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

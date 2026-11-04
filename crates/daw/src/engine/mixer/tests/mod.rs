@@ -2,10 +2,12 @@
 //!
 //! 这一份只放文档、`mod` 声明、共用的夹具（临时 WAV、整段混音、RMS）与 import；
 //! 具体用例按主题分在 `blocks` / `master` / `params` / `effects` / `routing` /
-//! `sends` / `automation` / `write`。子模块用 `use super::*` 拿夹具，别各自再抄一份。
+//! `sends` / `automation` / `write` / `edit`。子模块用 `use super::*` 拿夹具，
+//! 别各自再抄一份。
 
 mod automation;
 mod blocks;
+mod edit;
 mod effects;
 mod master;
 mod params;

@@ -4,6 +4,7 @@
 
 mod automation;
 mod convert;
+mod edits;
 mod export;
 mod file_assoc;
 mod harness;

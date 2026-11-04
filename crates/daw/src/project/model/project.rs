@@ -12,6 +12,7 @@ use super::envelope;
 use super::marker::Marker;
 use super::master::MasterBus;
 use super::track::{Track, TrackKind};
+use crate::edit;
 use crate::time::Frames;
 
 /// 工程文件格式版本。
@@ -278,6 +279,12 @@ impl Project {
         if at <= clip.start || at >= clip.end() {
             return None;
         }
+        // 编辑操作的坐标是「原始素材帧」，切一刀会把映射表劈成两半，
+        // 还要把两半的坐标各自重新对齐。E3-5a 先挡住这个组合，界面给出提示，
+        // 免得切成两段听起来都不对。
+        if clip.has_edits() {
+            return None;
+        }
 
         let left_length = at - clip.start;
         let new_id = self.take_id();
@@ -450,13 +457,50 @@ impl Project {
     /// 加载工程后的图结构校验。任何一条不满足都拒绝加载，不静默修补。
     ///
     /// 覆盖：id 唯一且非 0、路由目标存在且确实是总线、路由图无环、
-    /// 自动化目标能落到实际对象上、自动化点按时间有序。
+    /// 自动化目标能落到实际对象上、自动化点按时间有序、片段编辑自洽。
     pub fn validate(&self) -> Result<(), String> {
         self.check_ids()?;
         self.check_routing()?;
         self.check_depths()?;
         self.check_bus_clips()?;
         self.check_automation()?;
+        self.check_edits()?;
+        Ok(())
+    }
+
+    /// 片段编辑：坐标、长度、缓存上限都得对得上。
+    ///
+    /// 这几个字段是手改 JSON 最容易写坏的：`length` 和 `edits` 不一致时，
+    /// 听到的片段会比时间线上画的短一截，而且下一次保存会把错误固化下来。
+    fn check_edits(&self) -> Result<(), String> {
+        let cap = edit::max_source_frames(self.sample_rate);
+        for track in &self.tracks {
+            for clip in &track.clips {
+                if !clip.has_edits() {
+                    continue;
+                }
+                let source_len = clip.source_frames();
+                let what = format!("片段「{}」", clip.source.display());
+                if clip.source_length == 0 {
+                    return Err(format!("{what}有样本级编辑，却没记原始素材长度"));
+                }
+                if source_len > cap {
+                    return Err(format!(
+                        "{what}的素材超过 {} 秒，暂不支持样本级编辑（请先在时间线上切分）",
+                        edit::MAX_EDIT_SECONDS
+                    ));
+                }
+                edit::validate(&clip.edits, source_len)
+                    .map_err(|reason| format!("{what}：{reason}"))?;
+                let expected = edit::logical_length(&clip.edits, source_len);
+                if clip.length != expected {
+                    return Err(format!(
+                        "{what}的时长 {length} 与编辑结果 {expected} 不一致",
+                        length = clip.length
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 

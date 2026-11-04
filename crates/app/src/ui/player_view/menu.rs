@@ -58,6 +58,11 @@ pub(super) enum MenuAction {
     ToggleTimeline,
     /// 时间线：在播放头处把片段切成两段。
     SplitClip(u64),
+    /// 时间线：片段的样本级编辑（选区来自标尺的导出 / 循环区间）。
+    TrimClipToSelection(u64),
+    DeleteClipSelection(u64),
+    InsertSilenceInClip(u64),
+    ClearClipEdits(u64),
     /// 时间线：删掉一个片段。
     RemoveClip(u64),
     /// 时间线：把片段的淡入淡出清零。
@@ -295,6 +300,10 @@ impl PlayerView {
                 self.set_view_mode(next, window, cx);
             }
             MenuAction::SplitClip(clip) => self.split_clip_at_playhead(clip, cx),
+            MenuAction::TrimClipToSelection(clip) => self.trim_clip_to_selection(clip, cx),
+            MenuAction::DeleteClipSelection(clip) => self.delete_clip_selection(clip, cx),
+            MenuAction::InsertSilenceInClip(clip) => self.insert_silence_in_clip(clip, window, cx),
+            MenuAction::ClearClipEdits(clip) => self.clear_clip_edits(clip, cx),
             MenuAction::RemoveClip(clip) => self.remove_timeline_clip(clip, cx),
             MenuAction::ClearClipFades(clip) => self.clear_clip_fades(clip, cx),
             MenuAction::SetFadeIn(clip) => self.open_fade_dialog(clip, FadeEdge::In, window, cx),

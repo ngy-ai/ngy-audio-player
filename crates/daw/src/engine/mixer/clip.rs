@@ -1,5 +1,10 @@
 //! 单个片段：按需解码、必要时重采样，并按淡化系数混进输出。
+//!
+//! 带样本级编辑的片段走另一条取样路：第一次混到它时把原始素材整段解成 PCM，
+//! 再按 `crate::edit` 的映射表拼一次。两条路都从这里进 `mix_into`，所以实时
+//! 播放、离线渲染、分轨导出（三者共用 `Mixer`）不会听到三种结果。
 
+use std::path::Path;
 use std::time::Duration;
 
 use ngy_audio_engine::decode::{self, Decoder};
@@ -27,6 +32,9 @@ pub(super) struct ClipStream {
     /// 本块每帧的手设淡化系数。曲线的分支与 `sin` 留在表外，
     /// 内层循环只剩取值与相乘；构造时按块长备好，不在混音里扩容。
     fade_table: Vec<f32>,
+    /// 编辑后的整段 PCM（懒生成，按 `cursor` 索引，不 drain）。
+    /// `None` 表示这个片段没有样本级编辑，走原来的流式解码。
+    edited: Option<Vec<f32>>,
     eof: bool,
 }
 
@@ -52,6 +60,7 @@ impl ClipStream {
             resampler: None,
             ready: Vec::new(),
             fade_table: vec![1.0; BLOCK_FRAMES],
+            edited: None,
             eof: false,
         }
     }
@@ -98,28 +107,82 @@ impl ClipStream {
 
         let offset_in_block = (from - block_start) as usize;
         let frames = (to - from) as usize;
-        self.ensure_ready(frames)?;
+        if self.clip.has_edits() {
+            self.ensure_edited()?;
+        } else {
+            self.ensure_ready(frames)?;
+        }
 
-        let available = (self.ready.len() / 2).min(frames);
+        let edited_skip =
+            |pcm: &[f32], cursor: Frames| (cursor as usize).saturating_mul(2).min(pcm.len());
+        let available = match &self.edited {
+            Some(pcm) => ((pcm.len() - edited_skip(pcm, self.cursor)) / 2).min(frames),
+            None => (self.ready.len() / 2).min(frames),
+        };
         let base = offset_in_block * 2;
-        // 本块的「淡化 × 包络」先算成表：曲线要 match、包络要二分，
-        // 每帧各来一次不值当，内层只留取值。
+        // 本块的「淡化 × 包络 × 自动交叉」先算成表：曲线要 match、包络要二分，
+        // 每帧各来一次不值当，内层只留取值与相乘。
         if self.fade_table.len() < available {
             self.fade_table.resize(available, 1.0);
         }
         for index in 0..available {
-            self.fade_table[index] = self.clip.shape_factor(self.cursor + index as u64);
-        }
-        for index in 0..available {
             let position = self.cursor + index as u64;
-            // 手设的淡化和自动交叉各自衰减，取更小的那个：谁淡得多听谁的。
-            let fade = self.fade_table[index].min(self.crossfade_gain(position));
-            let gain = self.clip_gain * fade;
-            out[base + index * 2] += self.ready[index * 2] * gain;
-            out[base + index * 2 + 1] += self.ready[index * 2 + 1] * gain;
+            self.fade_table[index] = self
+                .clip
+                .shape_factor(position)
+                .min(self.crossfade_gain(position));
         }
-        self.ready.drain(..available * 2);
+        if let Some(pcm) = &self.edited {
+            let skip = edited_skip(pcm, self.cursor);
+            accumulate(
+                out,
+                base,
+                pcm,
+                skip,
+                available,
+                self.clip_gain,
+                &self.fade_table,
+            );
+        } else {
+            accumulate(
+                out,
+                base,
+                &self.ready,
+                0,
+                available,
+                self.clip_gain,
+                &self.fade_table,
+            );
+            self.ready.drain(..available * 2);
+        }
         self.cursor += available as u64;
+        Ok(())
+    }
+
+    /// 第一次混到带编辑的片段时，把素材整段解出来并套用映射表。
+    ///
+    /// 上限在这里再挡一次：即使工程是手工拼的、没走 `validate`，也不能让一个
+    /// 两小时的素材吃满内存。错误信息给中文，不静默截断。
+    fn ensure_edited(&mut self) -> anyhow::Result<()> {
+        if self.edited.is_some() {
+            return Ok(());
+        }
+        let source_len = self.clip.source_frames();
+        let cap = crate::edit::max_source_frames(self.project_rate);
+        if source_len > cap {
+            anyhow::bail!(
+                "片段「{}」的素材超过 {} 秒，暂不支持样本级编辑；请先在时间线上切分片段",
+                self.clip.source.display(),
+                crate::edit::MAX_EDIT_SECONDS
+            );
+        }
+        let source = decode_source(
+            &self.clip.source,
+            self.project_rate,
+            self.clip.offset,
+            source_len,
+        )?;
+        self.edited = Some(crate::edit::apply(&self.clip.edits, &source, source_len));
         Ok(())
     }
 
@@ -182,4 +245,69 @@ impl ClipStream {
         self.decoder = Some(decoder);
         Ok(())
     }
+}
+
+/// 把一段样本按已经算好的系数累加进轨道缓冲。
+///
+/// 抽成自由函数而不是方法：`samples` 可能借自 `self.edited`，也可能借自
+/// `self.ready`；方法调用会和后面 `self.ready.drain` 的可变借用打架。
+fn accumulate(
+    out: &mut [f32],
+    base: usize,
+    samples: &[f32],
+    skip: usize,
+    frames: usize,
+    clip_gain: f32,
+    fade_table: &[f32],
+) {
+    for index in 0..frames {
+        let gain = clip_gain * fade_table[index];
+        out[base + index * 2] += samples[skip + index * 2] * gain;
+        out[base + index * 2 + 1] += samples[skip + index * 2 + 1] * gain;
+    }
+}
+
+/// 解出 `[offset, offset + frames)` 这段原始素材，统一成工程采样率的交错 f32。
+///
+/// 和流式路径用同样的「先 seek 再重采样」顺序，缺的部分补零：编辑映射表
+/// 里的坐标是绝对的，少一帧都会让后面整段错位。
+fn decode_source(
+    path: &Path,
+    project_rate: u32,
+    offset: Frames,
+    frames: Frames,
+) -> anyhow::Result<Vec<f32>> {
+    let mut decoder = decode::open(path, project_rate)?;
+    let spec = decoder.spec();
+    if offset > 0 {
+        decoder.seek(Duration::from_secs_f64(frames_to_seconds(
+            offset,
+            project_rate,
+        )))?;
+    }
+    let mut resampler = if spec.rate != project_rate {
+        Some(StreamResampler::new(spec.rate, project_rate, 2)?)
+    } else {
+        None
+    };
+
+    let need = (frames as usize).saturating_mul(2);
+    let mut out = Vec::with_capacity(need);
+    while out.len() < need {
+        let Some(chunk) = decoder.next_chunk()? else {
+            if let Some(resampler) = resampler.as_mut() {
+                let mut tail = Vec::new();
+                resampler.finish(&mut tail);
+                out.extend_from_slice(&tail);
+            }
+            break;
+        };
+        match resampler.as_mut() {
+            Some(resampler) => resampler.process(&chunk, &mut out),
+            None => out.extend_from_slice(&chunk),
+        }
+    }
+    out.truncate(need);
+    out.resize(need, 0.0);
+    Ok(out)
 }

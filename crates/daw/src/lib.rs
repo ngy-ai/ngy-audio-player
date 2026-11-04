@@ -12,10 +12,12 @@
 //! * [`time`] —— 工程内部唯一的时间单位是采样帧，秒只在界面边界出现；
 //! * [`project`] —— 工程 / 轨道 / 片段的纯数据模型与 JSON 读写；
 //! * [`automation`] —— 参数曲线求值，实时回放与离线渲染共用；
+//! * [`edit`] —— 片段的样本级非破坏性编辑，纯映射函数；
 //! * [`snap`] —— 拖动时的吸附计算，纯函数；
 //! * [`engine`] —— 把工程喂给输出设备的混音与传输控制。
 
 pub mod automation;
+pub mod edit;
 pub mod engine;
 pub mod project;
 pub mod snap;

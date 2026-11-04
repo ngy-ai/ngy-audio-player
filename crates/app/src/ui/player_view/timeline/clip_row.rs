@@ -163,6 +163,9 @@ impl PlayerView {
             let has_fades = clip.fade_in > 0 || clip.fade_out > 0;
             let fade_curve = clip.fade_curve;
             let has_envelope = !clip.envelope.is_empty();
+            let has_edits = clip.has_edits();
+            let edit_count = clip.edits.len();
+            let has_selection = self.export_range.is_some();
 
             let mut element = div()
                 .id(format!("daw-clip:{clip_id}"))
@@ -241,6 +244,36 @@ impl PlayerView {
                             "清除包络",
                             None,
                             !has_envelope,
+                        ))
+                        .separator()
+                        // 样本级编辑：选区直接用标尺框出的导出 / 循环区间。
+                        .item(menu_item(
+                            &view,
+                            MenuAction::TrimClipToSelection(clip_id),
+                            "剪裁到标尺选区",
+                            None,
+                            !has_selection,
+                        ))
+                        .item(menu_item(
+                            &view,
+                            MenuAction::DeleteClipSelection(clip_id),
+                            "删除标尺选区",
+                            None,
+                            !has_selection,
+                        ))
+                        .item(menu_item(
+                            &view,
+                            MenuAction::InsertSilenceInClip(clip_id),
+                            "在播放头插入静音…",
+                            None,
+                            false,
+                        ))
+                        .item(menu_item(
+                            &view,
+                            MenuAction::ClearClipEdits(clip_id),
+                            format!("清除样本级编辑（{edit_count} 次）"),
+                            None,
+                            !has_edits,
                         ))
                         .separator()
                         .item(menu_item(
