@@ -215,7 +215,7 @@ fn an_overlong_clip_is_refused_with_a_chinese_hint(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn splitting_an_edited_clip_is_refused(cx: &mut TestAppContext) {
+fn splitting_an_edited_clip_tiles_the_edit_window(cx: &mut TestAppContext) {
     let (handle, view, clip_id, rate) = view_with_clip(cx);
     cx.update_window(handle.into(), |_, _, cx| {
         view.update(cx, |this, cx| {
@@ -227,11 +227,32 @@ fn splitting_an_edited_clip_is_refused(cx: &mut TestAppContext) {
                 },
                 cx,
             );
+            let cut = rate * 5;
+            assert!(this.project.split_clip(clip_id, cut).is_some());
+
+            let right_id = {
+                let clips = &this.project.tracks[0].clips;
+                assert_eq!(clips.len(), 2);
+                assert_eq!(clips[0].length, cut, "左半保留切点之前的内容");
+                assert_eq!(clips[1].start, cut);
+                assert_eq!(clips[0].edit_window, Some((0, cut)));
+                assert_eq!(
+                    clips[1].edit_window,
+                    Some((cut, rate * 9)),
+                    "删除 1 秒后总长 9 秒，右半窗口到编辑结果末尾"
+                );
+                assert_eq!(clips[0].edits, clips[1].edits, "两半共用操作列表");
+                clips[1].id
+            };
+
+            // 切分件不能再叠加样本级编辑：给出中文提示，工程保持原样。
+            this.export_range = Some((cut, cut + rate));
+            assert!(!this.apply_clip_edit(right_id, EditOperation::Gain { db: -3.0 }, cx));
+            assert_eq!(this.project.clip(right_id).unwrap().edits.len(), 1);
             assert!(
-                this.project.split_clip(clip_id, rate * 5).is_none(),
-                "编辑过的片段不该被切出两段声音都不对的片段"
+                this.daw_notice.is_some(),
+                "拒绝时要说清原因，而不是静默什么都不做"
             );
-            assert_eq!(this.project.tracks[0].clips.len(), 1);
         });
     })
     .unwrap();

@@ -197,6 +197,7 @@ impl Mixer {
                     // 会全部作废，必须重建而不是就地改系数。
                     || current.clip.edits != next.edits
                     || current.clip.source_length != next.source_length
+                    || current.clip.edit_window != next.edit_window
                 {
                     return false;
                 }

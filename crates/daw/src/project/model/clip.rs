@@ -33,6 +33,13 @@ pub struct Clip {
     /// 样本级编辑，按记录顺序合成一张映射表。源文件自始至终不动。
     #[serde(default)]
     pub edits: Vec<EditOperation>,
+    /// 切分后这半段显示「编辑结果」的哪一段（输出帧，相对编辑前的片段起点）。
+    ///
+    /// 两半共用同一份 `edits`，各自只截取自己那一段：规范化这类要测量整段
+    /// 电平的操作就仍有同一个系数，切开后拼起来与切分前逐样本相同。
+    /// `None` 表示整段；没有编辑的片段永远用 `offset` 切，不写这个字段。
+    #[serde(default)]
+    pub edit_window: Option<(Frames, Frames)>,
     /// 淡入长度（工程帧），从片段起点算。
     #[serde(default)]
     pub fade_in: Frames,
@@ -59,6 +66,7 @@ impl Clip {
             length,
             source_length: 0,
             edits: Vec::new(),
+            edit_window: None,
             fade_in: 0,
             fade_out: 0,
             fade_curve: FadeCurve::Linear,
@@ -75,6 +83,11 @@ impl Clip {
         !self.edits.is_empty()
     }
 
+    /// 是不是切分出来的半段：窗口一旦存在，样本级编辑就不能再往上叠。
+    pub fn has_edit_window(&self) -> bool {
+        self.edit_window.is_some()
+    }
+
     /// 编辑操作坐标所参照的原始素材长度。
     pub fn source_frames(&self) -> Frames {
         if self.source_length == 0 {
@@ -86,16 +99,30 @@ impl Clip {
 
     /// 追加一个编辑操作，并同步 `length`。这是改写 `edits` 的唯一入口：
     /// 「冻结原始长度」和「重算时间线长度」两件事必须一起做，漏一件就会错位。
-    pub fn push_edit(&mut self, operation: EditOperation) {
+    ///
+    /// 返回 `false` 表示片段是切分出来的窗口：窗口记的是编辑结果的坐标，
+    /// 再往 `edits` 里加一条会让它失效。界面应先提示用户，而不是静默错位。
+    pub fn push_edit(&mut self, operation: EditOperation) -> bool {
+        if self.edit_window.is_some() {
+            return false;
+        }
         let source_len = self.source_frames();
         if self.edits.is_empty() {
             self.source_length = source_len;
         }
         self.edits.push(operation);
         self.length = edit::logical_length(&self.edits, source_len);
+        true
     }
 
-    /// 撤销全部样本级编辑：片段长度回到原始素材长度。
+    /// 这半段实际使用「编辑结果」的哪个区间。
+    ///
+    /// 没有窗口就是整段；有窗口时长度由窗口决定，不能再按 `length` 反推。
+    pub fn output_window(&self) -> (Frames, Frames) {
+        self.edit_window.unwrap_or((0, self.length))
+    }
+
+    /// 撤销全部样本级编辑：片段长度回到原始素材长度、窗口也一并作废。
     pub fn clear_edits(&mut self) {
         if !self.has_edits() {
             return;
@@ -103,6 +130,7 @@ impl Clip {
         self.length = self.source_frames();
         self.source_length = 0;
         self.edits.clear();
+        self.edit_window = None;
     }
 
     pub fn gain_factor(&self) -> f32 {

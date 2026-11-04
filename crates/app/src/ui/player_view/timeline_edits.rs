@@ -2,8 +2,8 @@
 //!
 //! 操作只往 `Clip.edits` 里追加一条，素材文件不动；改完照旧走
 //! `push_undo → 改工程 → sync_project`。选区直接复用标尺的导出 / 循环区间，
-//! 不再造第二套「选区」状态。`split_clip_at_playhead` 从 `timeline_edit.rs`
-//! 挪过来，是因为它现在要跟样本级编辑一起判断，也顺手给那边减减行数。
+//! 不再造第二套「选区」状态。切分带编辑的片段由工程层拆成两个窗口，
+//! 两半共用同一份操作列表。
 
 use std::cell::Cell;
 use std::time::Instant;
@@ -32,16 +32,6 @@ impl PlayerView {
             .is_some_and(|clip| position > clip.start && position < clip.end());
         if !inside {
             self.edit_notice("把播放头移到片段中间再切", cx);
-            return;
-        }
-        // 编辑坐标是「原始素材帧」，切一刀会把映射表劈成两半；与其切出两段
-        // 听起来都不对的片段，不如明确提示先清掉编辑。
-        if self
-            .project
-            .clip(clip_id)
-            .is_some_and(|clip| clip.has_edits())
-        {
-            self.edit_notice("这个片段有样本级编辑，暂不能切分；请先清除编辑", cx);
             return;
         }
 
@@ -97,7 +87,13 @@ impl PlayerView {
             return false;
         }
         let mut preview = clip.clone();
-        preview.push_edit(operation);
+        if !preview.push_edit(operation) {
+            self.edit_notice(
+                "切分出来的片段暂不支持继续叠加样本级编辑；可先撤销切分或清除编辑",
+                cx,
+            );
+            return false;
+        }
         if let Err(reason) = edit::validate(&preview.edits, source_len) {
             self.edit_notice(reason, cx);
             return false;
@@ -331,12 +327,20 @@ impl PlayerView {
         if !clip.has_edits() {
             return;
         }
+        let windowed = clip.has_edit_window();
         self.push_undo();
         if let Some(clip) = self.project.clip_mut(clip_id) {
             clip.clear_edits();
         }
         self.sync_project();
-        self.edit_notice("已清除片段的样本级编辑", cx);
+        self.edit_notice(
+            if windowed {
+                "已清除样本级编辑，片段恢复为整段素材"
+            } else {
+                "已清除片段的样本级编辑"
+            },
+            cx,
+        );
     }
 }
 

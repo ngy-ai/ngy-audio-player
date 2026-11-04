@@ -182,7 +182,20 @@ impl ClipStream {
             self.clip.offset,
             source_len,
         )?;
-        self.edited = Some(crate::edit::apply(&self.clip.edits, &source, source_len));
+        let mut pcm = crate::edit::apply(&self.clip.edits, &source, source_len);
+        // 切分出来的片段只保留编辑结果里自己那一段。先 apply 再截：规范化
+        // 测的是整段电平，两半共用同一个系数，拼起来才与切分前一致。
+        let (start, end) = self.clip.output_window();
+        let from = (start as usize).saturating_mul(2).min(pcm.len());
+        let len = (end as usize)
+            .saturating_mul(2)
+            .saturating_sub(from)
+            .min(pcm.len() - from);
+        if from > 0 || len < pcm.len() {
+            pcm.drain(..from);
+            pcm.truncate(len);
+        }
+        self.edited = Some(pcm);
         Ok(())
     }
 

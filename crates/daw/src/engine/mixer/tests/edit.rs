@@ -181,6 +181,33 @@ fn reversed_and_normalized_edits_match_the_reference() {
 }
 
 #[test]
+fn splitting_an_edited_clip_keeps_the_mix_sample_exact() {
+    let edits = [
+        EditOperation::Delete {
+            start: 200,
+            end: 400,
+        },
+        EditOperation::Normalize { target_db: -6.0 },
+    ];
+    let (path, source, mut project) = project_with("split", &edits, 1_000);
+    let clip_id = project.tracks[0].clips[0].id;
+    let total = project.length();
+    project.split_clip(clip_id, 300).expect("切点落在片段内");
+    assert_eq!(project.length(), total, "两半首尾相接，整条轨不能变长");
+    // 切点两侧默认会加一小段斜坡；先关掉，专测「两半的窗口拼回原输出」。
+    for clip in &mut project.tracks[0].clips {
+        clip.fade_in = 0;
+        clip.fade_out = 0;
+    }
+
+    let mixed = mix_all(&project);
+    let want = expected(&edits, &source, 1_000);
+    assert_eq!(want.len(), total as usize * 2);
+    assert_samples(&mixed[..want.len()], &want);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn changing_the_edit_list_forces_a_mixer_rebuild() {
     let (path, _, project) = project_with("rebuild", &[], 1_000);
     let mut mixer = mixer(&project, 0);

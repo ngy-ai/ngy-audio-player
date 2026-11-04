@@ -279,12 +279,6 @@ impl Project {
         if at <= clip.start || at >= clip.end() {
             return None;
         }
-        // 编辑操作的坐标是「原始素材帧」，切一刀会把映射表劈成两半，
-        // 还要把两半的坐标各自重新对齐。E3-5a 先挡住这个组合，界面给出提示，
-        // 免得切成两段听起来都不对。
-        if clip.has_edits() {
-            return None;
-        }
 
         let left_length = at - clip.start;
         let new_id = self.take_id();
@@ -292,8 +286,17 @@ impl Project {
         let mut right = clip.clone();
         right.id = new_id;
         right.start = at;
-        // 右半段要从素材里「切点对应」的位置接着读，不是从头。
-        right.offset = clip.offset + left_length;
+        if clip.has_edits() {
+            // 有样本级编辑时不改 `offset`（编辑坐标相对它），两半共用同一份
+            // 操作列表，各自只截取编辑结果的一段。规范化这类要测整段电平的
+            // 操作因此仍有同一个系数，切开后拼起来与切分前逐样本相同。
+            let (window_start, window_end) = clip.edit_window.unwrap_or((0, clip.length));
+            let cut = window_start + left_length;
+            right.edit_window = Some((cut, window_end));
+        } else {
+            // 右半段要从素材里「切点对应」的位置接着读，不是从头。
+            right.offset = clip.offset + left_length;
+        }
         right.length = clip.length - left_length;
         right.fade_in = SPLIT_FADE.min(right.length / 2);
         // 外侧淡化跟着半段缩：900 帧的淡出不能挂在只剩 700 帧的右段上。
@@ -306,6 +309,10 @@ impl Project {
 
         let left = &mut self.tracks[track_index].clips[clip_index];
         left.length = left_length;
+        if clip.has_edits() {
+            let (window_start, _) = clip.edit_window.unwrap_or((0, clip.length));
+            left.edit_window = Some((window_start, window_start + left_length));
+        }
         left.fade_in = left.fade_in.min(left_length);
         left.fade_out = SPLIT_FADE.min(left_length / 2);
         left.envelope = left_envelope;
@@ -477,6 +484,13 @@ impl Project {
         for track in &self.tracks {
             for clip in &track.clips {
                 if !clip.has_edits() {
+                    // 窗口只对切分过的片段有意义，没编辑却带窗口一定是手改坏了。
+                    if clip.has_edit_window() {
+                        return Err(format!(
+                            "片段「{}」没有样本级编辑，却有切分窗口",
+                            clip.source.display()
+                        ));
+                    }
                     continue;
                 }
                 let source_len = clip.source_frames();
@@ -492,7 +506,18 @@ impl Project {
                 }
                 edit::validate(&clip.edits, source_len)
                     .map_err(|reason| format!("{what}：{reason}"))?;
-                let expected = edit::logical_length(&clip.edits, source_len);
+                let total = edit::logical_length(&clip.edits, source_len);
+                let expected = match clip.edit_window {
+                    Some((start, end)) => {
+                        if start >= end || end > total {
+                            return Err(format!(
+                                "{what}的切分窗口 {start}–{end} 超出编辑结果 {total} 帧"
+                            ));
+                        }
+                        end - start
+                    }
+                    None => total,
+                };
                 if clip.length != expected {
                     return Err(format!(
                         "{what}的时长 {length} 与编辑结果 {expected} 不一致",

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::ScrollWheelEvent;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
 
@@ -166,6 +166,9 @@ impl PlayerView {
             let has_edits = clip.has_edits();
             let edit_count = clip.edits.len();
             let has_selection = self.export_range.is_some();
+            // 切分出来的半段共用原编辑列表，窗口坐标不能跟着新操作漂移：
+            // 样本级编辑先锁住，清掉编辑会恢复整段素材。
+            let has_window = clip.has_edit_window();
 
             let mut element = div()
                 .id(format!("daw-clip:{clip_id}"))
@@ -195,107 +198,148 @@ impl PlayerView {
                 .context_menu({
                     let view = cx.entity().downgrade();
                     move |menu, _, _| {
-                        menu.item(menu_item(
-                            &view,
-                            MenuAction::SplitClip(clip_id),
-                            "在播放头处切分",
-                            None,
-                            false,
-                        ))
-                        .item(menu_item(
-                            &view,
-                            MenuAction::SetFadeIn(clip_id),
-                            "设置淡入…",
-                            None,
-                            false,
-                        ))
-                        .item(menu_item(
-                            &view,
-                            MenuAction::SetFadeOut(clip_id),
-                            "设置淡出…",
-                            None,
-                            false,
-                        ))
-                        .item(menu_item(
-                            &view,
-                            MenuAction::ClearClipFades(clip_id),
-                            "清除淡入淡出",
-                            None,
-                            !has_fades,
-                        ))
-                        // 标题里直接写当前曲线：不用点开子菜单也知道现在是哪一种。
-                        .item(menu_item(
-                            &view,
-                            MenuAction::CycleFadeCurve(clip_id),
-                            format!("淡化曲线：{}", fade_curve.label()),
-                            None,
-                            false,
-                        ))
-                        .item(menu_item(
-                            &view,
-                            MenuAction::SetClipEnvelope(clip_id),
-                            "设置包络点…",
-                            None,
-                            false,
-                        ))
-                        .item(menu_item(
-                            &view,
-                            MenuAction::ClearClipEnvelope(clip_id),
-                            "清除包络",
-                            None,
-                            !has_envelope,
-                        ))
-                        .separator()
+                        let menu = menu
+                            .item(menu_item(
+                                &view,
+                                MenuAction::SplitClip(clip_id),
+                                "在播放头处切分",
+                                None,
+                                false,
+                            ))
+                            .item(menu_item(
+                                &view,
+                                MenuAction::SetFadeIn(clip_id),
+                                "设置淡入…",
+                                None,
+                                false,
+                            ))
+                            .item(menu_item(
+                                &view,
+                                MenuAction::SetFadeOut(clip_id),
+                                "设置淡出…",
+                                None,
+                                false,
+                            ))
+                            .item(
+                                menu_item(
+                                    &view,
+                                    MenuAction::ClearClipFades(clip_id),
+                                    "清除淡入淡出",
+                                    None,
+                                    false,
+                                )
+                                .disabled(!has_fades),
+                            )
+                            // 标题里直接写当前曲线：不用点开子菜单也知道现在是哪一种。
+                            .item(menu_item(
+                                &view,
+                                MenuAction::CycleFadeCurve(clip_id),
+                                format!("淡化曲线：{}", fade_curve.label()),
+                                None,
+                                false,
+                            ))
+                            .item(menu_item(
+                                &view,
+                                MenuAction::SetClipEnvelope(clip_id),
+                                "设置包络点…",
+                                None,
+                                false,
+                            ))
+                            .item(
+                                menu_item(
+                                    &view,
+                                    MenuAction::ClearClipEnvelope(clip_id),
+                                    "清除包络",
+                                    None,
+                                    false,
+                                )
+                                .disabled(!has_envelope),
+                            )
+                            .separator();
+                        // 窗口化的片段不能继续叠加样本级编辑，这里直接说明原因，
+                        // 免得用户对着灰项猜。
+                        let menu = if has_window {
+                            menu.item(
+                                PopupMenuItem::new("切分后的片段：样本级编辑已锁定").disabled(true),
+                            )
+                        } else {
+                            menu
+                        };
                         // 样本级编辑：选区直接用标尺框出的导出 / 循环区间。
-                        .item(menu_item(
-                            &view,
-                            MenuAction::TrimClipToSelection(clip_id),
-                            "剪裁到标尺选区",
-                            None,
-                            !has_selection,
-                        ))
-                        .item(menu_item(
-                            &view,
-                            MenuAction::DeleteClipSelection(clip_id),
-                            "删除标尺选区",
-                            None,
-                            !has_selection,
-                        ))
-                        .item(menu_item(
-                            &view,
-                            MenuAction::InsertSilenceInClip(clip_id),
-                            "在播放头插入静音…",
-                            None,
-                            false,
-                        ))
-                        .item(menu_item(
-                            &view,
-                            MenuAction::ReverseClipSelection(clip_id),
-                            "反转标尺选区",
-                            None,
-                            !has_selection,
-                        ))
-                        .item(menu_item(
-                            &view,
-                            MenuAction::GainClip(clip_id),
-                            "整段增益…",
-                            None,
-                            false,
-                        ))
-                        .item(menu_item(
-                            &view,
-                            MenuAction::NormalizeClip(clip_id),
-                            "峰值规范化…",
-                            None,
-                            false,
-                        ))
-                        .item(menu_item(
-                            &view,
-                            MenuAction::ClearClipEdits(clip_id),
-                            format!("清除样本级编辑（{edit_count} 次）"),
-                            None,
-                            !has_edits,
-                        ))
+                        menu.item(
+                            menu_item(
+                                &view,
+                                MenuAction::TrimClipToSelection(clip_id),
+                                "剪裁到标尺选区",
+                                None,
+                                false,
+                            )
+                            .disabled(!has_selection || has_window),
+                        )
+                        .item(
+                            menu_item(
+                                &view,
+                                MenuAction::DeleteClipSelection(clip_id),
+                                "删除标尺选区",
+                                None,
+                                false,
+                            )
+                            .disabled(!has_selection || has_window),
+                        )
+                        .item(
+                            menu_item(
+                                &view,
+                                MenuAction::InsertSilenceInClip(clip_id),
+                                "在播放头插入静音…",
+                                None,
+                                false,
+                            )
+                            .disabled(has_window),
+                        )
+                        .item(
+                            menu_item(
+                                &view,
+                                MenuAction::ReverseClipSelection(clip_id),
+                                "反转标尺选区",
+                                None,
+                                false,
+                            )
+                            .disabled(!has_selection || has_window),
+                        )
+                        .item(
+                            menu_item(
+                                &view,
+                                MenuAction::GainClip(clip_id),
+                                "整段增益…",
+                                None,
+                                false,
+                            )
+                            .disabled(has_window),
+                        )
+                        .item(
+                            menu_item(
+                                &view,
+                                MenuAction::NormalizeClip(clip_id),
+                                "峰值规范化…",
+                                None,
+                                false,
+                            )
+                            .disabled(has_window),
+                        )
+                        .item(
+                            menu_item(
+                                &view,
+                                MenuAction::ClearClipEdits(clip_id),
+                                if has_window {
+                                    format!("清除样本级编辑并恢复整段（{edit_count} 次）")
+                                } else {
+                                    format!("清除样本级编辑（{edit_count} 次）")
+                                },
+                                None,
+                                false,
+                            )
+                            .disabled(!has_edits),
+                        )
                         .separator()
                         .item(menu_item(
                             &view,

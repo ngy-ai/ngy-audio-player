@@ -2,6 +2,7 @@
 
 use super::project::SPLIT_FADE;
 use super::*;
+use crate::edit::EditOperation;
 
 fn project() -> Project {
     Project::new("测试工程", 48_000)
@@ -172,6 +173,61 @@ fn split_keeps_both_halves_contiguous() {
     // 外侧的淡化保留。
     assert_eq!(left.fade_in, 100);
     assert_eq!(right.fade_out, 100);
+}
+
+#[test]
+fn splitting_an_edited_clip_shares_the_edit_list_and_tiles_the_output() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let mut clip = Clip::new("a.wav".into(), 0, 1000);
+    clip.push_edit(EditOperation::Delete {
+        start: 100,
+        end: 200,
+    });
+    clip.push_edit(EditOperation::Normalize { target_db: -1.0 });
+    let clip_id = project.add_clip(track, clip).unwrap();
+
+    // 编辑后总长 900，在 300 帧处切：两半窗口首尾相接，拼回整段。
+    let right_id = project.split_clip(clip_id, 300).unwrap();
+    let left = project.clip(clip_id).unwrap();
+    let right = project.clip(right_id).unwrap();
+    assert_eq!(left.edit_window, Some((0, 300)));
+    assert_eq!(right.edit_window, Some((300, 900)));
+    assert_eq!(left.edits, right.edits, "两半共用同一份操作列表");
+    assert_eq!(left.offset, right.offset, "有编辑时 offset 不能跟着切点走");
+    assert_eq!(left.length, 300);
+    assert_eq!(right.length, 600);
+    assert_eq!(left.end(), right.start);
+    assert!(project.validate().is_ok());
+
+    // 切分件不能再叠加样本级编辑，否则窗口坐标会错位。
+    let mut right = right.clone();
+    assert!(
+        !right.push_edit(EditOperation::Gain { db: -3.0 }),
+        "窗口化的片段要拒绝追加操作"
+    );
+    assert_eq!(right.edits.len(), 2);
+}
+
+#[test]
+fn splitting_a_windowed_clip_again_stays_inside_the_window() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let mut clip = Clip::new("a.wav".into(), 0, 1000);
+    clip.push_edit(EditOperation::Delete { start: 0, end: 100 });
+    let clip_id = project.add_clip(track, clip).unwrap();
+    let right_id = project.split_clip(clip_id, 300).unwrap();
+
+    // 右半的窗口是 [300, 900)，再切一刀只能在这个窗口里继续分。
+    let tail_id = project.split_clip(right_id, 500).unwrap();
+    assert_eq!(
+        project.clip(right_id).unwrap().edit_window,
+        Some((300, 500))
+    );
+    assert_eq!(project.clip(tail_id).unwrap().edit_window, Some((500, 900)));
+    assert_eq!(project.clip(right_id).unwrap().length, 200);
+    assert_eq!(project.clip(tail_id).unwrap().length, 400);
+    assert!(project.validate().is_ok());
 }
 
 #[test]

@@ -150,6 +150,62 @@ fn reversed_and_normalized_edits_render_the_expected_pcm() {
 }
 
 #[test]
+fn a_split_edited_clip_renders_the_same_pcm_as_before_the_cut() {
+    let path = write_ramp("split", 1_200);
+    let source = decode_all(&path);
+    let edits = [
+        EditOperation::Reverse {
+            start: 100,
+            end: 500,
+        },
+        EditOperation::Normalize { target_db: -6.0 },
+    ];
+    let mut project = project_with(&path, &edits, 1_200);
+    let clip_id = project.tracks[0].clips[0].id;
+    let total = project.length();
+
+    project.split_clip(clip_id, 500).expect("切点落在片段内");
+    assert_eq!(project.length(), total, "两半首尾相接，整条轨不能变长");
+    // 切点两侧默认会加一小段斜坡；先关掉，专测「两半的窗口拼回原输出」。
+    for clip in &mut project.tracks[0].clips {
+        clip.fade_in = 0;
+        clip.fade_out = 0;
+    }
+
+    assert_eq!(render(&project), edit::apply(&edits, &source, 1_200));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_split_window_survives_a_save_load_round_trip() {
+    let path = write_ramp("window", 1_000);
+    let project_path = std::env::temp_dir().join(format!(
+        "ngy-daw-edit-it-{}-window.ngyproj",
+        std::process::id()
+    ));
+    let edits = [EditOperation::Delete {
+        start: 100,
+        end: 300,
+    }];
+    let mut project = project_with(&path, &edits, 1_000);
+    let clip_id = project.tracks[0].clips[0].id;
+    project.split_clip(clip_id, 300).unwrap();
+
+    ngy_daw::project::save(&project, &project_path).unwrap();
+    let loaded = ngy_daw::project::load(&project_path).unwrap();
+    let windows: Vec<_> = loaded.tracks[0]
+        .clips
+        .iter()
+        .map(|clip| clip.edit_window)
+        .collect();
+    assert_eq!(windows, vec![Some((0, 300)), Some((300, 800))]);
+    assert_eq!(render(&loaded), render(&project), "存盘前后输出一致");
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&project_path);
+}
+
+#[test]
 fn edits_survive_a_save_load_save_round_trip() {
     let path = write_ramp("persist", 1_000);
     let project_path = std::env::temp_dir().join(format!(
