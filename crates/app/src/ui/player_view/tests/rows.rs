@@ -46,6 +46,42 @@ fn empty_state_renders_hint_and_no_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn long_playlist_only_renders_visible_rows(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
+    let handle = {
+        let slot = slot.clone();
+        cx.add_window(move |window, cx| {
+            let view = cx.new(|cx| PlayerView::new(window, cx));
+            view.update(cx, |view, cx| {
+                view.playlists[0].tracks = (0..20_000)
+                    .map(|index| {
+                        Arc::new(TrackMeta::placeholder(Path::new(&format!(
+                            "track-{index}.mp3"
+                        ))))
+                    })
+                    .collect();
+                view.refresh_view();
+                view.sync_queue();
+                cx.notify();
+            });
+            *slot.borrow_mut() = Some(view.clone());
+            Harness { view }
+        })
+    };
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("track:0").is_some(), "首行应当渲染");
+        assert!(
+            window.try_find("track:19999").is_none(),
+            "末尾行在视口外，不应被构建"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn tracks_can_be_reordered_and_removed(cx: &mut TestAppContext) {
     let paths = samples();
     if paths.len() < 3 {
