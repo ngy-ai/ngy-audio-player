@@ -91,7 +91,7 @@ fn dragging_the_fader_never_stalls_playback() {
         eprintln!("跳过：缺少 testdata/tone.wav");
         return;
     }
-    let mut engine = match DawEngine::new(rate) {
+    let engine = match DawEngine::new(rate) {
         Ok(engine) => engine,
         Err(error) => {
             eprintln!("跳过：没有可用的音频输出设备：{error}");

@@ -2,6 +2,13 @@
 //!
 //! 顺序是有意的：先把底噪关掉，再塑形，最后控制动态；下混放最后，
 //! 前面的判断都基于原始的两声道。
+//!
+//! 一个 [`Chain`] 就是一个实例，状态（滤波器、包络）都在自己身上：
+//! 多轨里每个效果槽各建一个，彼此不共享参数也不共享历史。参数从哪来由
+//! 调用方决定——播放器链路用 [`Chain::sync`] 从全局 [`FxParams`] 取，
+//! 多轨用 [`Chain::apply`] 套自己那份快照。
+//!
+//! 效果跑在解码侧（多轨里是混音线程），不进 cpal 输出回调。
 
 use super::dynamics::{Compressor, Gate};
 use super::eq::Eq;
@@ -33,6 +40,9 @@ impl Chain {
     }
 
     /// 每块开头调一次。参数没变就直接返回，不重算系数。
+    ///
+    /// 这是给播放器链路用的适配层：参数只有一份全局快照。多轨里每个槽有
+    /// 自己的参数，走下面的 [`Chain::apply`]。
     pub fn sync(&mut self, params: &FxParams) {
         let version = params.version();
         if self.primed && version == self.version {
@@ -40,7 +50,15 @@ impl Chain {
         }
         self.primed = true;
         self.version = version;
-        self.settings = params.settings();
+        self.apply(&params.settings());
+    }
+
+    /// 直接套一份参数快照。
+    ///
+    /// 和 `sync` 的区别只在「要不要自己判断变没变」：多实例场景下每个槽的参数
+    /// 来源不同，由调用方决定何时调用，链路本身不维护版本号。
+    pub fn apply(&mut self, settings: &FxSettings) {
+        self.settings = *settings;
         self.eq.update(self.rate, &self.settings.eq);
         self.gate.update(&self.settings.gate);
         self.compressor.update(&self.settings.compressor);
@@ -157,5 +175,69 @@ mod tests {
         chain.sync(&params);
         assert_eq!(chain.settings().eq[0], 3.0);
         assert_eq!(chain.settings().eq.len(), EQ_BANDS);
+    }
+
+    #[test]
+    fn two_chains_do_not_share_parameters() {
+        let input = tone(0.3, 8_000);
+
+        let mut boosted = Chain::new(48_000);
+        let mut plain = Chain::new(48_000);
+
+        let mut eq = [0.0f32; EQ_BANDS];
+        eq[5] = 6.0; // 1 kHz
+        let settings = FxSettings {
+            enabled: true,
+            eq,
+            ..Default::default()
+        };
+        boosted.apply(&settings);
+        // 另一条链保持默认：给 A 加 EQ 不该让 B 也跟着变。
+        plain.apply(&FxSettings::default());
+
+        let mut differs = false;
+        for sample in &input {
+            let (boosted, _) = boosted.process(*sample, *sample);
+            let (plain, _) = plain.process(*sample, *sample);
+            assert_eq!(plain, *sample, "没套参数的那条链必须完全直通");
+            differs |= (boosted - plain).abs() > 1e-6;
+        }
+        assert!(differs, "加了 EQ 的链输出应当与直通不同");
+        assert!(!plain.settings().enabled, "参数串到另一条链上了");
+    }
+
+    #[test]
+    fn reset_drops_the_previous_envelope() {
+        let settings = FxSettings {
+            enabled: true,
+            compressor: crate::dsp::params::CompressorSettings {
+                enabled: true,
+                threshold_db: -30.0,
+                ratio: 20.0,
+                attack_ms: 1.0,
+                release_ms: 500.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut used = Chain::new(48_000);
+        used.apply(&settings);
+        // 先用大信号把压缩包络压到底，重置后不该还挂着这份衰减。
+        for _ in 0..48_000 {
+            used.process(0.9, 0.9);
+        }
+        used.reset();
+        used.apply(&settings);
+
+        let mut fresh = Chain::new(48_000);
+        fresh.apply(&settings);
+        for _ in 0..100 {
+            assert_eq!(
+                used.process(0.01, 0.01),
+                fresh.process(0.01, 0.01),
+                "重置后的链应当与全新实例逐样本一致"
+            );
+        }
     }
 }
