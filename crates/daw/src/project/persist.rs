@@ -40,6 +40,11 @@ pub fn load(path: &Path) -> anyhow::Result<Project> {
     if project.sample_rate == 0 {
         project.sample_rate = Project::default_rate();
     }
+    // 图结构有问题就拒绝加载：静默修补会让用户以为工程没问题，
+    // 下次保存反而把错误固化进文件。
+    project
+        .validate()
+        .map_err(|error| anyhow::anyhow!("工程校验失败：{error}"))?;
     project.repair_ids();
     Ok(project)
 }
@@ -47,7 +52,7 @@ pub fn load(path: &Path) -> anyhow::Result<Project> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::Clip;
+    use crate::project::{Clip, EffectKind, ParamTarget, TrackKind};
 
     fn temp_path(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("ngy-daw-{}-{tag}.ngyproj", std::process::id()))
@@ -73,6 +78,44 @@ mod tests {
         assert_eq!(loaded.tracks.len(), 1);
         assert_eq!(loaded.tracks[0].clips[0].length, 96_000);
         assert_eq!(loaded.length(), 100_800);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_load_save_is_byte_identical() {
+        let path = temp_path("bytes");
+        let mut project = sample_project();
+        // 新对象也要走同一条序列化路径，缺了字段往返就会变形。
+        let bus = project.add_bus("混响");
+        let voice = project.tracks[0].id;
+        project.add_effect(voice, EffectKind::Eq).unwrap();
+        project.add_send(voice, bus, -6.0, false).unwrap();
+        project.add_marker(4_800, "第一段");
+        project.add_automation(ParamTarget::track_param(voice, "gain"));
+
+        save(&project, &path).unwrap();
+        let first = std::fs::read(&path).unwrap();
+        let loaded = load(&path).unwrap();
+        save(&loaded, &path).unwrap();
+        let second = std::fs::read(&path).unwrap();
+        assert_eq!(first, second, "存 → 读 → 存 之后字节应当不变");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn routing_cycle_is_rejected_on_load() {
+        let path = temp_path("cycle");
+        let mut project = Project::new("环", 48_000);
+        let bus_a = project.add_bus("总线 A");
+        let bus_b = project.add_bus("总线 B");
+        project.track_mut(bus_a).unwrap().output = Some(bus_b);
+        project.track_mut(bus_b).unwrap().output = Some(bus_a);
+        // 先绕过 load 的校验把文件写出去，模拟一个「手工改坏」的工程。
+        std::fs::write(&path, serde_json::to_vec_pretty(&project).unwrap()).unwrap();
+
+        let error = format!("{:#}", load(&path).unwrap_err());
+        assert!(error.contains("工程校验失败"), "{error}");
+        assert!(error.contains("成环"), "{error}");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -105,6 +148,10 @@ mod tests {
         let project = load(&path).unwrap();
         assert_eq!(project.tracks.len(), 1);
         assert_eq!(project.tracks[0].gain_db, 0.0);
+        // 新增字段也要有默认值：旧工程读进来是一条音频轨、直连主总线。
+        assert_eq!(project.tracks[0].kind, TrackKind::Audio);
+        assert_eq!(project.tracks[0].output, None);
+        assert!(project.automation.is_empty() && project.markers.is_empty());
         // 发号器要越过已有的 id，否则下一次 add_track 会撞号。
         assert!(project.next_id > 7);
         let _ = std::fs::remove_file(&path);

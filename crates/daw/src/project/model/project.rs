@@ -1,0 +1,461 @@
+//! 工程的聚合根：持有轨道、标记、自动化，并负责跨对象校验。
+//!
+//! 校验只在加载时跑（`persist::load`），不做静默修补：工程有问题就该明确
+//! 告诉用户，否则下次保存会把错误固化进文件。运行时的防御性断言由混音器自己负责。
+
+use serde::{Deserialize, Serialize};
+
+use super::automation::{AutomationLane, ParamTarget};
+use super::clip::Clip;
+use super::effect::{EffectKind, EffectSlot, Send};
+use super::marker::Marker;
+use super::track::{Track, TrackKind};
+use crate::time::Frames;
+
+/// 工程文件格式版本。
+///
+/// 只增字段不改语义时不用动这个数（`serde(default)` 能兼容旧文件）；
+/// 删字段、改字段含义时才 +1，加载时拒绝比自己新的文件。
+pub const FORMAT_VERSION: u32 = 1;
+
+/// 切分时在切点两侧各留的淡化长度（帧）。
+///
+/// 硬切是个阶跃，会在频谱上铺开一片「咔嗒」；5 ms 的斜坡听不出来，
+/// 又足够把阶跃磨掉。按固定帧数而不是秒，是为了让模型不依赖采样率。
+pub(super) const SPLIT_FADE: Frames = 240;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Project {
+    pub version: u32,
+    #[serde(default)]
+    pub name: String,
+    /// 工程采样率。一旦建好就不再变：改它意味着所有素材要重采样一遍。
+    pub sample_rate: u32,
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+    /// 自动化轨（A2 起生效）。与轨道分开存，删除效果槽时好统一清理。
+    #[serde(default)]
+    pub automation: Vec<AutomationLane>,
+    /// 时间线标记（E3 起生效）。
+    #[serde(default)]
+    pub markers: Vec<Marker>,
+    /// 统一发号，避免轨道和片段各自维护计数器后在存盘/读盘之间撞号。
+    #[serde(default)]
+    pub(crate) next_id: u64,
+}
+
+impl Project {
+    pub fn new(name: impl Into<String>, sample_rate: u32) -> Self {
+        Self {
+            version: FORMAT_VERSION,
+            name: name.into(),
+            sample_rate: sample_rate.max(1),
+            tracks: Vec::new(),
+            automation: Vec::new(),
+            markers: Vec::new(),
+            next_id: 1,
+        }
+    }
+
+    /// 新工程的默认采样率。和播放内核的默认设备率一致，减少一次重采样。
+    pub fn default_rate() -> u32 {
+        48_000
+    }
+
+    pub fn add_track(&mut self, name: impl Into<String>) -> u64 {
+        let id = self.take_id();
+        self.tracks.push(Track::new(id, name, TrackKind::Audio));
+        id
+    }
+
+    /// 加一条总线轨（编组 / 辅助）。它不持有片段，只汇总子轨。
+    pub fn add_bus(&mut self, name: impl Into<String>) -> u64 {
+        let id = self.take_id();
+        self.tracks.push(Track::new(id, name, TrackKind::Bus));
+        id
+    }
+
+    /// 往轨道上放一个片段。`clip.id` 会被重新分配，调用方不用关心。
+    pub fn add_clip(&mut self, track_id: u64, mut clip: Clip) -> Option<u64> {
+        if !self.tracks.iter().any(|track| track.id == track_id) {
+            return None;
+        }
+        let id = self.take_id();
+        clip.id = id;
+        let track = self.tracks.iter_mut().find(|track| track.id == track_id)?;
+        track.clips.push(clip);
+        Some(id)
+    }
+
+    /// 往轨道插入链末尾加一个效果槽。
+    pub fn add_effect(&mut self, track_id: u64, kind: EffectKind) -> Option<u64> {
+        if !self.tracks.iter().any(|track| track.id == track_id) {
+            return None;
+        }
+        let id = self.take_id();
+        let track = self.tracks.iter_mut().find(|track| track.id == track_id)?;
+        track.effects.push(EffectSlot::new(id, kind));
+        Some(id)
+    }
+
+    /// 给轨道加一条发送。
+    pub fn add_send(
+        &mut self,
+        track_id: u64,
+        target: u64,
+        gain_db: f32,
+        pre_fader: bool,
+    ) -> Option<u64> {
+        if !self.tracks.iter().any(|track| track.id == track_id) {
+            return None;
+        }
+        let id = self.take_id();
+        let track = self.tracks.iter_mut().find(|track| track.id == track_id)?;
+        track.sends.push(Send::new(id, target, gain_db, pre_fader));
+        Some(id)
+    }
+
+    /// 在 `position` 打一个标记。
+    pub fn add_marker(&mut self, position: Frames, name: impl Into<String>) -> u64 {
+        let id = self.take_id();
+        self.markers.push(Marker::new(id, position, name));
+        id
+    }
+
+    /// 为一个参数建一条自动化轨。
+    pub fn add_automation(&mut self, target: ParamTarget) -> u64 {
+        let id = self.take_id();
+        self.automation.push(AutomationLane::new(id, target));
+        id
+    }
+
+    pub fn remove_clip(&mut self, clip_id: u64) -> Option<Clip> {
+        for track in &mut self.tracks {
+            if let Some(index) = track.clips.iter().position(|clip| clip.id == clip_id) {
+                return Some(track.clips.remove(index));
+            }
+        }
+        None
+    }
+
+    /// 把片段挪到时间线的新起点。找不到返回 `false`。
+    ///
+    /// 允许和同轨别的片段重叠：这里不做磁吸也不做裁剪，冲突留给界面去提示。
+    pub fn move_clip(&mut self, clip_id: u64, start: Frames) -> bool {
+        for track in &mut self.tracks {
+            if let Some(clip) = track.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                clip.start = start;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 把片段挪到 `track_id` 轨的 `start` 帧。目标轨不存在时返回 `false`，
+    /// 片段留在原地——不能因为拖到一个已经被删掉的轨上就把片段弄丢。
+    pub fn move_clip_to_track(&mut self, clip_id: u64, track_id: u64, start: Frames) -> bool {
+        if !self.tracks.iter().any(|track| track.id == track_id) {
+            return false;
+        }
+
+        let mut found = None;
+        for track in &mut self.tracks {
+            if let Some(index) = track.clips.iter().position(|clip| clip.id == clip_id) {
+                found = Some(track.clips.remove(index));
+                break;
+            }
+        }
+        let Some(mut clip) = found else {
+            return false;
+        };
+
+        clip.start = start;
+        if let Some(target) = self.tracks.iter_mut().find(|track| track.id == track_id) {
+            target.clips.push(clip);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 在绝对帧 `at` 把片段切成两段，返回右半段的新 id。
+    ///
+    /// `at` 必须严格落在片段内部，边界上切没有意义。
+    /// 切点两侧各留一小段斜坡（[`SPLIT_FADE`]），避免硬切的咔嗒声；
+    /// 外侧原有的淡入淡出保留，但不能超过分到的那半段本身。
+    pub fn split_clip(&mut self, clip_id: u64, at: Frames) -> Option<u64> {
+        let (track_index, clip_index) =
+            self.tracks
+                .iter()
+                .enumerate()
+                .find_map(|(track_index, track)| {
+                    track
+                        .clips
+                        .iter()
+                        .position(|clip| clip.id == clip_id)
+                        .map(|clip_index| (track_index, clip_index))
+                })?;
+
+        let clip = self.tracks[track_index].clips[clip_index].clone();
+        if at <= clip.start || at >= clip.end() {
+            return None;
+        }
+
+        let left_length = at - clip.start;
+        let new_id = self.take_id();
+
+        let mut right = clip.clone();
+        right.id = new_id;
+        right.start = at;
+        // 右半段要从素材里「切点对应」的位置接着读，不是从头。
+        right.offset = clip.offset + left_length;
+        right.length = clip.length - left_length;
+        right.fade_in = SPLIT_FADE.min(right.length / 2);
+        // 外侧淡化跟着半段缩：900 帧的淡出不能挂在只剩 700 帧的右段上。
+        right.fade_out = right.fade_out.min(right.length);
+
+        let left = &mut self.tracks[track_index].clips[clip_index];
+        left.length = left_length;
+        left.fade_in = left.fade_in.min(left_length);
+        left.fade_out = SPLIT_FADE.min(left_length / 2);
+
+        self.tracks[track_index].clips.insert(clip_index + 1, right);
+        Some(new_id)
+    }
+
+    pub fn track(&self, track_id: u64) -> Option<&Track> {
+        self.tracks.iter().find(|track| track.id == track_id)
+    }
+
+    pub fn clip(&self, clip_id: u64) -> Option<&Clip> {
+        self.tracks
+            .iter()
+            .flat_map(|track| track.clips.iter())
+            .find(|clip| clip.id == clip_id)
+    }
+
+    pub fn clip_mut(&mut self, clip_id: u64) -> Option<&mut Clip> {
+        self.tracks
+            .iter_mut()
+            .flat_map(|track| track.clips.iter_mut())
+            .find(|clip| clip.id == clip_id)
+    }
+
+    pub fn track_mut(&mut self, track_id: u64) -> Option<&mut Track> {
+        self.tracks.iter_mut().find(|track| track.id == track_id)
+    }
+
+    /// 工程总长：最后一个片段的结束位置。没有片段时为 0。
+    pub fn length(&self) -> Frames {
+        self.tracks
+            .iter()
+            .flat_map(|track| track.clips.iter())
+            .filter(|clip| clip.length > 0)
+            .map(Clip::end)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// 只要有轨被独奏，其余轨都要静音。
+    pub fn any_solo(&self) -> bool {
+        self.tracks.iter().any(|track| track.solo)
+    }
+
+    /// 加载工程后的图结构校验。任何一条不满足都拒绝加载，不静默修补。
+    ///
+    /// 覆盖：id 唯一且非 0、路由目标存在且确实是总线、路由图无环、
+    /// 自动化目标能落到实际对象上、自动化点按时间有序。
+    pub fn validate(&self) -> Result<(), String> {
+        self.check_ids()?;
+        self.check_routing()?;
+        self.check_automation()?;
+        Ok(())
+    }
+
+    /// 所有对象的 `(说明, id)`，查重与修发号共用。
+    fn named_ids(&self) -> Vec<(String, u64)> {
+        let mut ids = Vec::new();
+        for track in &self.tracks {
+            ids.push((format!("轨道「{}」", track.name), track.id));
+            for clip in &track.clips {
+                ids.push((format!("轨道「{}」的片段", track.name), clip.id));
+            }
+            for slot in &track.effects {
+                ids.push((format!("轨道「{}」的效果槽", track.name), slot.id));
+            }
+            for send in &track.sends {
+                ids.push((format!("轨道「{}」的发送", track.name), send.id));
+            }
+        }
+        for lane in &self.automation {
+            ids.push(("自动化轨".to_string(), lane.id));
+        }
+        for marker in &self.markers {
+            ids.push((format!("标记「{}」", marker.name), marker.id));
+        }
+        ids
+    }
+
+    fn check_ids(&self) -> Result<(), String> {
+        let mut seen: Vec<u64> = Vec::new();
+        for (what, id) in self.named_ids() {
+            if id == 0 {
+                return Err(format!("{what} 的 id 是 0，0 保留给「未选中」"));
+            }
+            if seen.contains(&id) {
+                return Err(format!("id {id} 重复了（{what}），工程文件可能被手工改坏"));
+            }
+            seen.push(id);
+        }
+        Ok(())
+    }
+
+    fn check_routing(&self) -> Result<(), String> {
+        for track in &self.tracks {
+            if let Some(target) = track.output {
+                self.check_bus_target(&track.name, target, "输出")?;
+            }
+            for send in &track.sends {
+                self.check_bus_target(&track.name, send.target, "发送")?;
+            }
+        }
+
+        let edges = self.routing_edges();
+        if let Some(cycle) = find_cycle(&edges) {
+            let path = cycle
+                .iter()
+                .map(|&index| format!("「{}」", self.tracks[index].name))
+                .collect::<Vec<_>>()
+                .join(" → ");
+            return Err(format!("路由成环：{path}"));
+        }
+        Ok(())
+    }
+
+    fn check_bus_target(&self, owner: &str, target: u64, what: &str) -> Result<(), String> {
+        match self.track(target) {
+            None => Err(format!("轨道「{owner}」的{what}指向不存在的轨道 {target}")),
+            Some(track) if !track.is_bus() => Err(format!(
+                "轨道「{owner}」的{what}目标是「{}」，它不是总线轨",
+                track.name
+            )),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// 路由图：下标是轨道下标，值是它的下游（输出目标 + 发送目标）。
+    fn routing_edges(&self) -> Vec<Vec<usize>> {
+        self.tracks
+            .iter()
+            .map(|track| {
+                track
+                    .output
+                    .into_iter()
+                    .chain(track.sends.iter().map(|send| send.target))
+                    .filter_map(|target| self.tracks.iter().position(|item| item.id == target))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn check_automation(&self) -> Result<(), String> {
+        for lane in &self.automation {
+            let Some(owner) = self.track(lane.target.owner_id) else {
+                return Err(format!("自动化轨指向不存在的轨道 {}", lane.target.owner_id));
+            };
+            if lane.target.slot_id != 0
+                && !owner
+                    .effects
+                    .iter()
+                    .any(|slot| slot.id == lane.target.slot_id)
+            {
+                return Err(format!(
+                    "自动化轨指向轨道「{}」上不存在的效果槽 {}",
+                    owner.name, lane.target.slot_id
+                ));
+            }
+            if lane
+                .points
+                .windows(2)
+                .any(|pair| pair[0].position > pair[1].position)
+            {
+                return Err(format!(
+                    "自动化轨 {} 的点没有按时间排序，曲线无法求值",
+                    lane.id
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// 读盘后修补发号器：旧文件或手改过的文件可能让 `next_id` 落后于实际 id。
+    pub(crate) fn repair_ids(&mut self) {
+        let max = self
+            .named_ids()
+            .iter()
+            .map(|(_, id)| *id)
+            .max()
+            .unwrap_or(0);
+        if self.next_id <= max {
+            self.next_id = max + 1;
+        }
+    }
+
+    fn take_id(&mut self) -> u64 {
+        // 0 是保留值：界面上常拿 0 当「没有选中」。
+        let id = self.next_id.max(1);
+        self.next_id = id + 1;
+        id
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    New,
+    Open,
+    Done,
+}
+
+/// 找一条路由环，返回成环的轨道下标（首尾相同）。没有环就返回 `None`。
+fn find_cycle(edges: &[Vec<usize>]) -> Option<Vec<usize>> {
+    let mut marks = vec![Mark::New; edges.len()];
+    let mut stack = Vec::new();
+    for node in 0..edges.len() {
+        if marks[node] == Mark::New
+            && let Some(cycle) = walk_routing(node, edges, &mut marks, &mut stack)
+        {
+            return Some(cycle);
+        }
+    }
+    None
+}
+
+fn walk_routing(
+    node: usize,
+    edges: &[Vec<usize>],
+    marks: &mut [Mark],
+    stack: &mut Vec<usize>,
+) -> Option<Vec<usize>> {
+    marks[node] = Mark::Open;
+    stack.push(node);
+    for &next in &edges[node] {
+        match marks[next] {
+            Mark::New => {
+                if let Some(cycle) = walk_routing(next, edges, marks, stack) {
+                    return Some(cycle);
+                }
+            }
+            Mark::Open => {
+                // 回到还在栈上的点：栈里从它开始的那一段就是环。
+                let start = stack.iter().position(|&item| item == next).unwrap_or(0);
+                let mut cycle = stack[start..].to_vec();
+                cycle.push(next);
+                return Some(cycle);
+            }
+            Mark::Done => {}
+        }
+    }
+    stack.pop();
+    marks[node] = Mark::Done;
+    None
+}

@@ -1,0 +1,395 @@
+//! 工程级单测：片段增删移切、发号、图结构校验。
+
+use super::project::SPLIT_FADE;
+use super::*;
+
+fn project() -> Project {
+    Project::new("测试工程", 48_000)
+}
+
+#[test]
+fn empty_project_has_no_length() {
+    assert_eq!(project().length(), 0);
+}
+
+#[test]
+fn length_is_the_last_clip_end() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new("a.wav".into(), 0, 48_000));
+    project.add_clip(track, Clip::new("b.wav".into(), 96_000, 24_000));
+    assert_eq!(project.length(), 120_000);
+}
+
+#[test]
+fn zero_length_clips_do_not_count() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new("a.wav".into(), 0, 0));
+    assert_eq!(project.length(), 0);
+}
+
+#[test]
+fn ids_are_unique_across_tracks_and_clips() {
+    let mut project = project();
+    let first = project.add_track("轨 1");
+    let second = project.add_track("轨 2");
+    let clip_a = project
+        .add_clip(first, Clip::new("a.wav".into(), 0, 1))
+        .unwrap();
+    let clip_b = project
+        .add_clip(second, Clip::new("b.wav".into(), 0, 1))
+        .unwrap();
+    let mut ids = vec![first, second, clip_a, clip_b];
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 4);
+}
+
+#[test]
+fn muted_or_filtered_tracks_are_silent() {
+    let mut project = project();
+    let first = project.add_track("轨 1");
+    let second = project.add_track("轨 2");
+
+    let track = project.track_mut(second).unwrap();
+    track.solo = true;
+    assert!(project.any_solo());
+
+    assert_eq!(project.track(first).unwrap().gain_factor(true), 0.0);
+    assert!(project.track(second).unwrap().gain_factor(true) > 0.0);
+
+    let track = project.track_mut(second).unwrap();
+    track.mute = true;
+    assert_eq!(track.gain_factor(true), 0.0);
+
+    let track = project.track_mut(first).unwrap();
+    track.solo = true;
+    track.mute = false;
+    assert!(track.gain_factor(false) > 0.0);
+}
+
+#[test]
+fn move_clip_changes_only_the_start() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let clip_id = project
+        .add_clip(track, Clip::new("a.wav".into(), 100, 500))
+        .unwrap();
+
+    assert!(project.move_clip(clip_id, 900));
+    let clip = &project.track(track).unwrap().clips[0];
+    assert_eq!(clip.start, 900);
+    assert_eq!(clip.length, 500);
+    assert_eq!(project.length(), 1400);
+
+    assert!(!project.move_clip(9999, 0));
+}
+
+#[test]
+fn clip_can_move_across_tracks() {
+    let mut project = project();
+    let first = project.add_track("轨 1");
+    let second = project.add_track("轨 2");
+    let clip_id = project
+        .add_clip(first, Clip::new("a.wav".into(), 100, 500))
+        .unwrap();
+
+    assert!(project.move_clip_to_track(clip_id, second, 3000));
+    assert!(project.track(first).unwrap().clips.is_empty());
+    let moved = &project.track(second).unwrap().clips[0];
+    assert_eq!(moved.id, clip_id);
+    assert_eq!(moved.start, 3000);
+    assert_eq!(moved.length, 500);
+
+    // 目标轨不存在时什么都不改，片段不能凭空消失。
+    assert!(!project.move_clip_to_track(clip_id, 9999, 0));
+    assert_eq!(project.track(second).unwrap().clips.len(), 1);
+}
+
+#[test]
+fn split_keeps_both_halves_contiguous() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let mut original = Clip::new("a.wav".into(), 1000, 4000);
+    original.offset = 200;
+    original.fade_in = 100;
+    original.fade_out = 100;
+    let clip_id = project.add_clip(track, original).unwrap();
+
+    let right_id = project.split_clip(clip_id, 2500).unwrap();
+    let clips = &project.track(track).unwrap().clips;
+    assert_eq!(clips.len(), 2);
+
+    let left = &clips[0];
+    let right = &clips[1];
+    assert_eq!(left.start, 1000);
+    assert_eq!(left.length, 1500);
+    assert_eq!(left.end(), right.start);
+    // 右半段接着素材的 1200 帧往下读（200 + 1500）。
+    assert_eq!(right.offset, 200 + 1500);
+    assert_eq!(right.length, 2500);
+    assert_eq!(right.start, 2500);
+    assert_eq!(right.id, right_id);
+
+    // 切点两侧各留一小段斜坡，避免硬切的咔嗒声。
+    assert_eq!(left.fade_out, SPLIT_FADE);
+    assert_eq!(right.fade_in, SPLIT_FADE);
+    // 外侧的淡化保留。
+    assert_eq!(left.fade_in, 100);
+    assert_eq!(right.fade_out, 100);
+}
+
+#[test]
+fn split_fade_never_exceeds_the_shorter_half() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let clip_id = project
+        .add_clip(track, Clip::new("a.wav".into(), 0, 100))
+        .unwrap();
+    project.split_clip(clip_id, 50).unwrap();
+
+    let clips = &project.track(track).unwrap().clips;
+    // 50 帧的一半是 25，比 240 短，淡化必须跟着缩。
+    assert_eq!(clips[0].fade_out, 25);
+    assert_eq!(clips[1].fade_in, 25);
+}
+
+#[test]
+fn split_clamps_outer_fades_to_each_half() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let mut original = Clip::new("a.wav".into(), 0, 1000);
+    // 两端的淡化都盖住了整个片段，切完后各自只能落在自己那半段里。
+    original.fade_in = 900;
+    original.fade_out = 900;
+    let clip_id = project.add_clip(track, original).unwrap();
+
+    project.split_clip(clip_id, 300).unwrap();
+
+    let clips = &project.track(track).unwrap().clips;
+    assert_eq!(clips[0].fade_in, 300);
+    assert_eq!(clips[1].fade_out, 700);
+}
+
+#[test]
+fn overlapping_clips_report_the_crossfade_span() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let first = project
+        .add_clip(track, Clip::new("a.wav".into(), 0, 1000))
+        .unwrap();
+    let second = project
+        .add_clip(track, Clip::new("b.wav".into(), 800, 1000))
+        .unwrap();
+
+    let overlaps = project.track(track).unwrap().overlaps();
+    assert_eq!(overlaps.len(), 1);
+    assert_eq!(overlaps[0].before, first);
+    assert_eq!(overlaps[0].after, second);
+    assert_eq!(overlaps[0].start, 800);
+    assert_eq!(overlaps[0].length, 200);
+}
+
+#[test]
+fn clips_that_only_touch_do_not_crossfade() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    project
+        .add_clip(track, Clip::new("a.wav".into(), 0, 1000))
+        .unwrap();
+    project
+        .add_clip(track, Clip::new("b.wav".into(), 1000, 500))
+        .unwrap();
+
+    assert!(project.track(track).unwrap().overlaps().is_empty());
+}
+
+#[test]
+fn a_clip_inside_another_is_clamped_to_its_own_length() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    project
+        .add_clip(track, Clip::new("a.wav".into(), 0, 4000))
+        .unwrap();
+    project
+        .add_clip(track, Clip::new("b.wav".into(), 500, 1000))
+        .unwrap();
+
+    let overlaps = project.track(track).unwrap().overlaps();
+    assert_eq!(overlaps.len(), 1);
+    // 后段整段都在前段里，重叠长度只能是后段自己的长度。
+    assert_eq!(overlaps[0].length, 1000);
+}
+
+#[test]
+fn split_outside_the_clip_does_nothing() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let clip_id = project
+        .add_clip(track, Clip::new("a.wav".into(), 1000, 4000))
+        .unwrap();
+
+    assert!(project.split_clip(clip_id, 1000).is_none());
+    assert!(project.split_clip(clip_id, 5000).is_none());
+    assert!(project.split_clip(clip_id, 0).is_none());
+    assert_eq!(project.track(track).unwrap().clips.len(), 1);
+}
+
+#[test]
+fn split_then_move_keeps_ids_unique() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let clip_id = project
+        .add_clip(track, Clip::new("a.wav".into(), 0, 1000))
+        .unwrap();
+    let right = project.split_clip(clip_id, 400).unwrap();
+
+    assert!(project.move_clip(right, 800));
+    let ids: Vec<u64> = project
+        .track(track)
+        .unwrap()
+        .clips
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn repair_ids_moves_the_counter_past_existing_ids() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new("a.wav".into(), 0, 1));
+    project.next_id = 1;
+    project.repair_ids();
+    let new_id = project.add_track("轨 2");
+    assert!(new_id > track);
+}
+
+#[test]
+fn new_objects_share_the_same_id_space() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let bus = project.add_bus("总线");
+    let slot = project
+        .add_effect(track, EffectKind::Eq)
+        .expect("轨道存在，应当加得上");
+    let send = project
+        .add_send(track, bus, -6.0, false)
+        .expect("轨道存在，应当加得上");
+    let marker = project.add_marker(1_000, "标记");
+    let lane = project.add_automation(ParamTarget::track_param(track, "gain"));
+
+    let mut ids = vec![track, bus, slot, send, marker, lane];
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(
+        ids.len(),
+        6,
+        "效果槽 / 发送 / 标记 / 自动化必须从 take_id 取号"
+    );
+    assert!(project.validate().is_ok());
+}
+
+#[test]
+fn repair_ids_covers_effects_sends_and_markers() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let slot = project.add_effect(track, EffectKind::Compressor).unwrap();
+    let marker = project.add_marker(0, "起点");
+    project.next_id = 1;
+    project.repair_ids();
+
+    assert!(project.add_track("轨 2") > slot.max(marker));
+    assert!(project.add_effect(track, EffectKind::Gain).unwrap() > marker);
+}
+
+#[test]
+fn bus_chain_is_valid() {
+    let mut project = project();
+    let bus_a = project.add_bus("总线 A");
+    let bus_b = project.add_bus("总线 B");
+    let track = project.add_track("轨 1");
+    project.track_mut(track).unwrap().output = Some(bus_a);
+    project.track_mut(bus_a).unwrap().output = Some(bus_b);
+    assert!(project.validate().is_ok());
+}
+
+#[test]
+fn routing_cycle_names_every_bus_in_the_loop() {
+    let mut project = project();
+    let bus_a = project.add_bus("总线 A");
+    let bus_b = project.add_bus("总线 B");
+    project.track_mut(bus_a).unwrap().output = Some(bus_b);
+    project.track_mut(bus_b).unwrap().output = Some(bus_a);
+
+    let error = project.validate().unwrap_err();
+    assert!(error.contains("成环"), "{error}");
+    assert!(
+        error.contains("总线 A") && error.contains("总线 B"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_bus_sending_to_its_own_upstream_is_a_cycle() {
+    let mut project = project();
+    let bus_a = project.add_bus("总线 A");
+    let bus_b = project.add_bus("总线 B");
+    project.track_mut(bus_a).unwrap().output = Some(bus_b);
+    // A 已经流进 B，B 再发送回 A 就绕回来了。
+    project.add_send(bus_b, bus_a, 0.0, false).unwrap();
+
+    let error = project.validate().unwrap_err();
+    assert!(error.contains("成环"), "{error}");
+}
+
+#[test]
+fn send_to_a_missing_track_is_rejected() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    project.add_send(track, 9_999, -6.0, false).unwrap();
+
+    let error = project.validate().unwrap_err();
+    assert!(error.contains("不存在的轨道"), "{error}");
+}
+
+#[test]
+fn send_target_must_be_a_bus() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let other = project.add_track("轨 2");
+    project.add_send(track, other, -6.0, false).unwrap();
+
+    let error = project.validate().unwrap_err();
+    assert!(error.contains("不是总线轨"), "{error}");
+}
+
+#[test]
+fn automation_pointing_at_a_missing_slot_is_rejected() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    project.add_automation(ParamTarget::slot_param(track, 9_999, "gain"));
+
+    let error = project.validate().unwrap_err();
+    assert!(error.contains("效果槽"), "{error}");
+}
+
+#[test]
+fn automation_points_must_be_sorted() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let lane = project.add_automation(ParamTarget::track_param(track, "gain"));
+    let lane = project
+        .automation
+        .iter_mut()
+        .find(|item| item.id == lane)
+        .unwrap();
+    lane.points.push(AutomationPoint::new(100, 0.0));
+    lane.points.push(AutomationPoint::new(50, -6.0));
+
+    let error = project.validate().unwrap_err();
+    assert!(error.contains("排序"), "{error}");
+}
