@@ -1,0 +1,109 @@
+//! 块级总控：推进游标、判断能否就地更新、把各轨样本汇总输出。
+
+use crate::project::{Clip, Project};
+use crate::time::Frames;
+
+use super::track::TrackStream;
+
+pub(crate) struct Mixer {
+    pub(super) tracks: Vec<TrackStream>,
+    /// 下一块要从工程的哪一帧开始。
+    position: Frames,
+}
+
+impl Mixer {
+    /// 从 `from` 帧开始混。游标会直接对齐到该位置，不做「从头读再丢掉」。
+    pub(crate) fn new(project: &Project, from: Frames) -> Self {
+        let any_solo = project.any_solo();
+        Self {
+            tracks: project
+                .tracks
+                .iter()
+                .map(|track| TrackStream::new(track, any_solo, project.sample_rate, from))
+                .collect(),
+            position: from,
+        }
+    }
+
+    pub(crate) fn position(&self) -> Frames {
+        self.position
+    }
+
+    /// 结构没变时只更新参数，别重开解码器。
+    ///
+    /// 拖增益 / 声像滑块会连续发很多次 `SetProject`，每次都重建全部解码器的话
+    /// 声音会一顿一顿。这里检查「轨道身份 + 片段身份、位置、长度」，
+    /// 都没变就只改系数；只要有一项变了就返回 `false`，让调用方整份重建。
+    pub(crate) fn update_from(&mut self, project: &Project) -> bool {
+        if project.tracks.len() != self.tracks.len() {
+            return false;
+        }
+        let any_solo = project.any_solo();
+
+        for (stream, track) in self.tracks.iter_mut().zip(&project.tracks) {
+            if stream.id != track.id {
+                return false;
+            }
+            let clips: Vec<&Clip> = track.clips.iter().filter(|clip| clip.length > 0).collect();
+            if stream.clips.len() != clips.len() {
+                return false;
+            }
+
+            for (current, next) in stream.clips.iter_mut().zip(clips) {
+                // 位置、素材偏移、长度决定了解码游标在哪，变一个就得重建。
+                if current.clip.id != next.id
+                    || current.clip.start != next.start
+                    || current.clip.offset != next.offset
+                    || current.clip.length != next.length
+                {
+                    return false;
+                }
+                // 淡入淡出和片段增益是纯系数，就地更新。
+                current.clip.fade_in = next.fade_in;
+                current.clip.fade_out = next.fade_out;
+                current.clip_gain = next.gain_factor();
+            }
+
+            let gain = track.gain_factor(any_solo);
+            let (left, right) = track.balance();
+            stream.left_gain = gain * left;
+            stream.right_gain = gain * right;
+        }
+
+        true
+    }
+
+    /// 混一块到 `out`（会被清空并填成 `frames * 2` 个样本）。
+    pub(crate) fn mix(&mut self, out: &mut Vec<f32>, frames: usize) -> anyhow::Result<()> {
+        out.clear();
+        out.resize(frames * 2, 0.0);
+
+        let block_start = self.position;
+        for track in &mut self.tracks {
+            track.mix_into(out, block_start, frames)?;
+        }
+
+        // 多轨叠加很容易越过 0 dBFS。这里做软限幅而不是硬削顶：
+        // 硬削顶会往素材里塞进大量奇次谐波，听感是刺耳的「炸」。
+        for sample in out.iter_mut() {
+            *sample = soft_limit(*sample);
+        }
+
+        self.position = block_start.saturating_add(frames as u64);
+        Ok(())
+    }
+}
+
+/// 软限幅：0.9 以下原样，以上平滑压到 1.0。
+///
+/// 和 `decode::to_stereo` 里的下混限幅是同一套思路，但那边是私有实现，
+/// 这里不为了复用十行代码去动播放路径。
+pub(super) fn soft_limit(sample: f32) -> f32 {
+    const KNEE: f32 = 0.9;
+    let magnitude = sample.abs();
+    if magnitude <= KNEE {
+        return sample;
+    }
+    let over = (magnitude - KNEE) / (1.0 - KNEE);
+    sample.signum() * (KNEE + (1.0 - KNEE) * over.tanh())
+}
