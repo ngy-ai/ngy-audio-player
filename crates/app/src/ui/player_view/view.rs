@@ -147,6 +147,10 @@ pub struct PlayerView {
     pub(super) export_normalize: Normalize,
     /// WAV 导出的位深。同样存进设置。
     pub(super) export_depth: BitDepth,
+    /// 分轨导出：每条音频轨各写一个文件，而不是混成一份。
+    pub(super) export_stems: bool,
+    /// 分轨要不要连带下游总线与主链。关着是「推子后、发送前、不含总线」。
+    pub(super) stem_include_bus: bool,
     /// 上一次成功导出的文件，用来「定位」。
     pub(super) last_export: Option<PathBuf>,
     /// 框选的按下点（窗口横坐标）。拖拽要越过阈值才开始，只能在下按时记。
@@ -392,6 +396,8 @@ impl PlayerView {
             loop_sync_pending: false,
             export_normalize: super::timeline_export::saved_normalize(),
             export_depth: super::timeline_export::saved_depth(),
+            export_stems: super::timeline_export::saved_stems(),
+            stem_include_bus: super::timeline_export::saved_stem_bus(),
             last_export: None,
             range_anchor: None,
             undo: Vec::new(),

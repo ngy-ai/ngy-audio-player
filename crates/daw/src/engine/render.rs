@@ -20,6 +20,7 @@ use ngy_audio_engine::loudness::Meter;
 use super::BLOCK_FRAMES;
 use super::mixer::Mixer;
 use super::params::ParamSnapshot;
+use super::stems::StemOptions;
 use crate::project::Project;
 use crate::time::Frames;
 
@@ -42,6 +43,9 @@ pub struct RenderOptions {
     pub normalize: Normalize,
     /// WAV 的位深。压缩格式由编码器决定，这一项不起作用。
     pub depth: BitDepth,
+    /// 分轨导出。`Some` 时由 [`render_stems`](super::render_stems) 按每一轨各写一个文件，
+    /// [`render`] 自己忽略这一项。
+    pub stems: Option<StemOptions>,
 }
 
 impl Default for RenderOptions {
@@ -50,6 +54,7 @@ impl Default for RenderOptions {
             format: ExportFormat::Wav,
             normalize: Normalize::Off,
             depth: BitDepth::Bits16,
+            stems: None,
         }
     }
 }
@@ -100,23 +105,39 @@ pub fn render(
         }
     };
 
+    render_with_gain(
+        project,
+        Take { start, total, gain },
+        output,
+        options,
+        cancel,
+        progress,
+    )
+}
+
+/// 增益已经定下来之后的那一段：挑编码器、写盘、失败或被取消时删掉半截文件。
+///
+/// 单独拆出来是给分轨导出复用：它先在整条混音上量一次归一化增益，
+/// 再拿同一个增益写每一轨，否则每条分轨会被各自拉到同一响度，相对音量就没了。
+pub(super) fn render_with_gain(
+    project: &Project,
+    take: Take,
+    output: PathBuf,
+    options: RenderOptions,
+    cancel: &AtomicBool,
+    progress: impl Fn(f32),
+) -> anyhow::Result<()> {
     if options.format == ExportFormat::Wav {
-        let take = WavTake {
-            start,
-            total,
-            gain,
-            depth: options.depth,
-        };
-        return write_wav(project, take, output, cancel, progress);
+        return write_wav(project, take, options.depth, output, cancel, progress);
     }
 
     let mut encoder = Encoder::create(options.format, project.sample_rate, output)?;
     let result = render_into(
         &mut |block| encoder.write(block),
         project,
-        start,
-        total,
-        gain,
+        take.start,
+        take.total,
+        take.gain,
         cancel,
         progress,
     );
@@ -146,17 +167,26 @@ pub fn render_wav(
     if total == 0 {
         bail!("没有可导出的内容：工程是空的，或者选区长度为零");
     }
-    let take = WavTake {
+    let take = Take {
         start,
         total,
         gain: 1.0,
-        depth: BitDepth::Bits16,
     };
-    write_wav(project, take, output.into(), cancel, progress)
+    write_wav(
+        project,
+        take,
+        BitDepth::Bits16,
+        output.into(),
+        cancel,
+        progress,
+    )
 }
 
 /// 把 `range` 夹到工程范围内，返回 `(起点, 长度)`。
-fn resolve_range(project: &Project, range: Option<(Frames, Frames)>) -> (Frames, Frames) {
+pub(super) fn resolve_range(
+    project: &Project,
+    range: Option<(Frames, Frames)>,
+) -> (Frames, Frames) {
     match range {
         Some((start, end)) => {
             let end = end.min(project.length());
@@ -166,7 +196,7 @@ fn resolve_range(project: &Project, range: Option<(Frames, Frames)>) -> (Frames,
     }
 }
 
-fn ensure_encoder(format: ExportFormat) -> anyhow::Result<()> {
+pub(super) fn ensure_encoder(format: ExportFormat) -> anyhow::Result<()> {
     if format.available() {
         return Ok(());
     }
@@ -179,7 +209,7 @@ fn ensure_encoder(format: ExportFormat) -> anyhow::Result<()> {
 
 /// 空跑一遍混音，按 `mode` 量出该乘的增益。整段是静音时原样输出，
 /// 别去乘一个无穷大。
-fn measure_gain(
+pub(super) fn measure_gain(
     project: &Project,
     start: Frames,
     total: Frames,
@@ -248,34 +278,36 @@ fn gain_from_levels(measured: f32, target: f32) -> f32 {
         .clamp(0.0, 64.0)
 }
 
-/// 一次 WAV 写出要用的参数，凑在一起省得参数表太长。
+/// 一次渲染要混的那一段：从哪一帧起、混多长、整段乘多少增益。
+///
+/// 三个值总是一起出现，凑成结构既少传参数，也不会出现「把长度当增益传」这种糊。
 #[derive(Clone, Copy)]
-struct WavTake {
-    start: Frames,
-    total: Frames,
-    gain: f32,
-    depth: BitDepth,
+pub(super) struct Take {
+    pub(super) start: Frames,
+    pub(super) total: Frames,
+    pub(super) gain: f32,
 }
 
 fn write_wav(
     project: &Project,
-    take: WavTake,
+    take: Take,
+    depth: BitDepth,
     output: PathBuf,
     cancel: &AtomicBool,
     progress: impl Fn(f32),
 ) -> anyhow::Result<()> {
     // RIFF 的长度字段只有 32 位。等到写满 4 GB 再报错，用户已经白等半天了。
     // 压缩格式不进这里：它们走管道，没有中间文件。
-    if take.total.saturating_mul(take.depth.frame_bytes()) > u32::MAX as u64 {
+    if take.total.saturating_mul(depth.frame_bytes()) > u32::MAX as u64 {
         let minutes = take.total as f64 / project.sample_rate.max(1) as f64 / 60.0;
         bail!(
             "要导出的内容有 {minutes:.1} 分钟，{} 立体声 WAV 装不下（上限 4 GB）；\
              缩小选区、把位深换成 16 bit，或者改用 FLAC 之类的压缩格式",
-            take.depth.label()
+            depth.label()
         );
     }
 
-    let mut sink = WavSink::create(output, project.sample_rate, take.depth)?;
+    let mut sink = WavSink::create(output, project.sample_rate, depth)?;
     let written = render_into(
         &mut |block| sink.write(block),
         project,

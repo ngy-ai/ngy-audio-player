@@ -7,9 +7,11 @@ mod mixer;
 mod params;
 mod render;
 mod run;
+mod stems;
 
 pub use params::{ParamKey, ParamKind, ParamSnapshot};
 pub use render::{Normalize, RenderOptions, render, render_wav};
+pub use stems::{StemOptions, render_stems};
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

@@ -1,0 +1,131 @@
+//! 导出区间的像素 / 秒 ↔ 工程帧换算，以及目标格式的推断。
+//!
+//! 这些函数不碰界面状态，输入什么就输出什么，适合做成纯函数单测。
+
+use std::path::PathBuf;
+
+use ngy_audio_engine::export::ExportFormat;
+
+use super::paths::normalize_target;
+use super::range::{range_from_pixels, range_from_seconds};
+
+// `gpui_kit` 也有一个 `test` 属性，glob 导入后会盖掉 std 的 `#[test]`。
+use core::prelude::v1::test;
+
+#[test]
+fn target_format_follows_the_extension() {
+    for format in ExportFormat::ALL {
+        let path = PathBuf::from("mix").with_extension(format.extension());
+        assert_eq!(normalize_target(path).1, format);
+    }
+}
+
+#[test]
+fn unknown_extension_falls_back_to_wav() {
+    let (path, format) = normalize_target(PathBuf::from("mix.xyz"));
+    assert_eq!(format, ExportFormat::Wav);
+    assert_eq!(path, PathBuf::from("mix.wav"), "认不出的扩展名要换成 .wav");
+}
+
+#[test]
+fn missing_extension_gets_one() {
+    let (path, format) = normalize_target(PathBuf::from("mix"));
+    assert_eq!(format, ExportFormat::Wav);
+    assert_eq!(path, PathBuf::from("mix.wav"));
+}
+
+#[test]
+fn dragged_pixels_become_a_frame_range() {
+    // 24 px/秒、48 kHz：240 像素 = 10 秒，480 像素 = 20 秒。
+    assert_eq!(
+        range_from_pixels(240.0, 480.0, 24.0, 48_000, 48_000 * 30, &[], false),
+        Some((480_000, 960_000))
+    );
+}
+
+#[test]
+fn backwards_drag_is_normalized() {
+    assert_eq!(
+        range_from_pixels(480.0, 240.0, 24.0, 48_000, 48_000 * 30, &[], false),
+        Some((480_000, 960_000))
+    );
+}
+
+#[test]
+fn tiny_drags_select_nothing() {
+    assert_eq!(
+        range_from_pixels(10.0, 10.5, 24.0, 48_000, 48_000, &[], false),
+        None
+    );
+    assert_eq!(
+        range_from_pixels(240.0, 480.0, 24.0, 48_000, 0, &[], false),
+        None
+    );
+}
+
+#[test]
+fn range_is_clamped_to_the_project() {
+    let length = 48_000;
+    assert_eq!(
+        range_from_pixels(0.0, 2400.0, 24.0, 48_000, length, &[], false),
+        Some((0, length)),
+        "拖到工程末尾之外要截住"
+    );
+}
+
+#[test]
+fn drag_endpoints_snap_to_whole_seconds() {
+    assert_eq!(
+        range_from_pixels(50.0, 242.0, 24.0, 48_000, 48_000 * 30, &[], true),
+        Some((96_000, 480_000)),
+        "两个落点距整秒都只有 2 像素"
+    );
+}
+
+#[test]
+fn drag_endpoints_snap_to_clip_boundaries() {
+    let boundaries = [60_000, 504_000]; // 1.25 秒与 10.5 秒。
+    assert_eq!(
+        range_from_pixels(33.0, 249.0, 24.0, 48_000, 48_000 * 30, &boundaries, true,),
+        Some((60_000, 504_000)),
+        "片段边界比整秒更近时应当吸附到片段"
+    );
+}
+
+#[test]
+fn fine_drag_keeps_subsecond_positions() {
+    let boundaries = [60_000, 504_000];
+    assert_eq!(
+        range_from_pixels(33.0, 249.0, 24.0, 48_000, 48_000 * 30, &boundaries, false,),
+        Some((66_000, 498_000))
+    );
+}
+
+#[test]
+fn exact_seconds_become_a_frame_range() {
+    assert_eq!(
+        range_from_seconds(" 1.25 ", "12.5", 48_000, 48_000 * 30),
+        Some((60_000, 600_000))
+    );
+}
+
+#[test]
+fn invalid_exact_ranges_are_rejected() {
+    let length = 48_000 * 30;
+    for (start, end) in [
+        ("", "1"),
+        ("nope", "1"),
+        ("NaN", "1"),
+        ("-1", "1"),
+        ("2", "2"),
+        ("3", "2"),
+        ("0", "31"),
+        ("0", "0.000001"),
+    ] {
+        assert_eq!(
+            range_from_seconds(start, end, 48_000, length),
+            None,
+            "不该接受区间 {start} – {end}"
+        );
+    }
+}

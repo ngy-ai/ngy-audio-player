@@ -20,7 +20,7 @@ use super::settings::write_setting;
 use super::timeline::{FadeEdge, ViewMode};
 use super::timeline_export::{
     depth_menu_label, depth_setting, next_depth, next_normalize, normalize_menu_label,
-    normalize_setting,
+    normalize_setting, stem_bus_menu_label, stem_bus_setting, stems_menu_label, stems_setting,
 };
 use super::view::PlayerView;
 
@@ -44,6 +44,10 @@ pub(super) enum MenuAction {
     CycleExportNormalize,
     /// 在 16 bit 与 24 bit 之间切换 WAV 导出的位深。
     CycleExportDepth,
+    /// 导出成「每轨一个文件」，而不是混成一份。
+    ToggleExportStems,
+    /// 分轨要不要连带下游总线与主链。
+    ToggleStemBus,
     /// 在文件管理器里定位上次导出的成品。
     RevealLastExport,
     /// 在「播放列表」和「多轨时间线」之间切换。
@@ -234,6 +238,19 @@ impl PlayerView {
                 write_setting("daw.export.depth", depth_setting(self.export_depth));
                 cx.notify();
             }
+            MenuAction::ToggleExportStems => {
+                self.export_stems = !self.export_stems;
+                write_setting("daw.export.stems", stems_setting(self.export_stems));
+                cx.notify();
+            }
+            MenuAction::ToggleStemBus => {
+                self.stem_include_bus = !self.stem_include_bus;
+                write_setting(
+                    "daw.export.stem-bus",
+                    stem_bus_setting(self.stem_include_bus),
+                );
+                cx.notify();
+            }
             MenuAction::RevealLastExport => self.reveal_last_export(cx),
             MenuAction::ToggleTimeline => {
                 let next = if self.mode == ViewMode::Timeline {
@@ -362,6 +379,8 @@ impl PlayerView {
         // 菜单项只能拿 `Copy` 的值，勾选状态在建菜单时就得读出来。
         let export_normalize = self.export_normalize;
         let export_depth = self.export_depth;
+        let export_stems = self.export_stems;
+        let export_stem_bus = self.stem_include_bus;
         let file_menu = top("menu-file-button", "文件").dropdown_menu(move |menu, _, _| {
             menu.item(menu_item(
                 &file_view,
@@ -412,6 +431,24 @@ impl PlayerView {
                 None,
                 export_depth == BitDepth::Bits24,
             ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::ToggleExportStems,
+                stems_menu_label(export_stems),
+                None,
+                export_stems,
+            ))
+            // 分轨关着时口径没意义，灰掉但仍显示：用户得看得出这一项在哪。
+            .item(
+                menu_item(
+                    &file_view,
+                    MenuAction::ToggleStemBus,
+                    stem_bus_menu_label(export_stem_bus),
+                    None,
+                    export_stem_bus,
+                )
+                .disabled(!export_stems),
+            )
             .item(menu_item(
                 &file_view,
                 MenuAction::RevealLastExport,
