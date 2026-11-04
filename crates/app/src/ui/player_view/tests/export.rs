@@ -211,6 +211,7 @@ fn dragging_the_ruler_sets_an_export_range(cx: &mut TestAppContext) {
             10 * u64::from(view.project.sample_rate),
             "终点应当吸附到 10 秒"
         );
+        assert_eq!(view.daw_position(), 0.0, "框选不应同时移动播放头");
     });
 }
 

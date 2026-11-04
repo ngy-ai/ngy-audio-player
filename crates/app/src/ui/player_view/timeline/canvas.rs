@@ -73,6 +73,14 @@ impl PlayerView {
                     cx.notify();
                 }),
             )
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                // click 是窗口坐标；换算时加回横向滚动，长工程里点到的才是目标刻度。
+                let viewport_left: f32 = this.timeline_scroll.bounds().origin.x.into();
+                let scrolled: f32 = this.timeline_scroll.offset().x.into();
+                let x = f32::from(event.position().x) - viewport_left + scrolled;
+                let seconds = (x / this.timeline_zoom.max(1.0)).max(0.0) as f64;
+                this.daw_seek_to(seconds, cx);
+            }))
             .on_drag(RangeDrag, |drag, _, _, cx| cx.new(|_| drag.clone()));
         let step = tick_step(zoom);
         let mut tick = 0.0f64;

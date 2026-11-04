@@ -369,4 +369,17 @@ fn timeline_slider_previews_then_seeks_and_arrow_keys_move(cx: &mut TestAppConte
     cx.simulate_keystrokes(handle.into(), "left");
     let target = cx.update(|app| view.read(app).daw_position());
     assert_eq!(target, 10.0);
+
+    // 横向滚动 2 秒后，点标尺内容的 5 秒刻度仍应定位到 5 秒。
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.timeline_scroll.set_offset(point(px(48.0), px(0.0)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click_at("daw-ruler", point(px(120.0), px(10.0)), cx);
+    })
+    .unwrap();
+    let target = cx.update(|app| view.read(app).daw_position());
+    assert_eq!(target, 5.0);
 }
