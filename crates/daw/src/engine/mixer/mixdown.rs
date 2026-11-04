@@ -201,6 +201,16 @@ impl Mixer {
         // 这里会分配，但它在结构变化路径上，不在 `mix` 里。
         self.lanes = project.automation.clone();
         self.automation_active = self.lanes.iter().any(active_lane);
+        // 曲线换过之后先清掉上一块的覆盖值：自动化被关掉或被删掉时，
+        // 残留的覆盖值会让推子永远停在上一次的自动化值上。
+        for track in &mut self.tracks {
+            track.auto_gain_db = None;
+            track.auto_pan = None;
+        }
+        // 清了覆盖值就得重算系数：否则推子还停在上一块自动化算出来的位置上。
+        for (index, track) in self.tracks.iter_mut().enumerate() {
+            track.refresh_gains(self.audible[index]);
+        }
         // 主总线没有解码器，怎么改都是就地更新，不会让混音器重建。
         self.master.update_from(&project.master);
 

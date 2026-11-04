@@ -1,4 +1,8 @@
 //! 混音器的单元测试：块级推进、重建判定、片段淡化系数。
+//!
+//! 按主题分文件：这一份是主干（块推进、重建、片段），自动化的行为在 `automation`。
+
+mod automation;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -488,11 +492,11 @@ fn mix_path_has_no_locks_or_blocking_receives() {
     // 混音路径上出现锁或阻塞读就说明设计走样了，扫源码兜底：
     // 这几条规则没法靠类型系统保证，只能挡住最明显的写法。
     for source in [
-        include_str!("mixdown.rs"),
-        include_str!("track.rs"),
-        include_str!("clip.rs"),
-        include_str!("effect.rs"),
-        include_str!("../params.rs"),
+        include_str!("../mixdown.rs"),
+        include_str!("../track.rs"),
+        include_str!("../clip.rs"),
+        include_str!("../effect.rs"),
+        include_str!("../../params.rs"),
     ] {
         for banned in ["Mutex", "RwLock", "recv(", ".lock("] {
             assert!(!source.contains(banned), "混音路径里出现了 {banned}");

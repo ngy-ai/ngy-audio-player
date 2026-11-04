@@ -1,0 +1,161 @@
+//! 自动化在混音器里的行为：按块求值、曲线换了下一块生效、关掉之后回落到手动值。
+//!
+//! 只关心推子系数，所以用没有片段的空轨：不碰解码器，也就不依赖 `testdata/`。
+
+use std::sync::Arc;
+
+use crate::engine::params::ParamSnapshot;
+use crate::project::{AutomationMode, AutomationPoint, ParamTarget, Project, fader_factor};
+
+use super::super::Mixer;
+
+const RATE: u32 = 48_000;
+
+/// 一条空轨（不放片段）的工程，推子给 `gain_db`。
+fn project(gain_db: f32) -> (Project, u64) {
+    let mut project = Project::new("自动化", RATE);
+    let track = project.add_track("轨");
+    project.track_mut(track).unwrap().gain_db = gain_db;
+    (project, track)
+}
+
+fn mix_once(mixer: &mut Mixer) -> Vec<f32> {
+    let mut out = Vec::new();
+    mixer.mix(&mut out, 64).unwrap();
+    out
+}
+
+fn left_gain(mixer: &Mixer) -> f32 {
+    mixer.tracks[0].left_gain
+}
+
+#[test]
+fn a_curve_overrides_the_manual_fader() {
+    let (mut project, track) = project(-6.0);
+    project.add_automation(ParamTarget::track_param(track, "gain"));
+    project.automation[0].points = vec![
+        AutomationPoint::new(0, -30.0),
+        AutomationPoint::new(RATE as u64, -30.0),
+    ];
+
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mix_once(&mut mixer);
+
+    let expected = fader_factor(-30.0);
+    assert!(
+        (left_gain(&mixer) - expected).abs() < 1e-6,
+        "自动化应当盖过手动值：期望 {expected}，实际 {}",
+        left_gain(&mixer)
+    );
+}
+
+#[test]
+fn new_points_apply_without_rebuilding_the_mixer() {
+    let (mut project, track) = project(0.0);
+    project.add_automation(ParamTarget::track_param(track, "gain"));
+    project.automation[0].points = vec![AutomationPoint::new(0, -12.0)];
+
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mix_once(&mut mixer);
+    let before = left_gain(&mixer);
+
+    // 只改曲线上的值：结构没变，`update_from` 应当就地接管，不重建解码器。
+    project.automation[0].points = vec![AutomationPoint::new(0, -24.0)];
+    assert!(mixer.update_from(&project), "改曲线不该要求重建混音器");
+    mix_once(&mut mixer);
+
+    assert!(left_gain(&mixer) < before, "新值应当更低");
+    let expected = fader_factor(-24.0);
+    assert!((left_gain(&mixer) - expected).abs() < 1e-6);
+}
+
+#[test]
+fn turning_automation_off_restores_the_manual_gain() {
+    let (mut project, track) = project(-6.0);
+    project.add_automation(ParamTarget::track_param(track, "gain"));
+    project.automation[0].points = vec![AutomationPoint::new(0, -30.0)];
+
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mix_once(&mut mixer);
+    assert!(left_gain(&mixer) < fader_factor(-6.0));
+
+    // 关掉自动化：覆盖值必须立刻清掉，不能停在上一次的求值结果上。
+    project.automation[0].mode = AutomationMode::Off;
+    assert!(mixer.update_from(&project));
+    mix_once(&mut mixer);
+
+    let expected = fader_factor(-6.0);
+    assert!(
+        (left_gain(&mixer) - expected).abs() < 1e-6,
+        "关掉之后应当回到手动值 {expected}，实际 {}",
+        left_gain(&mixer)
+    );
+}
+
+#[test]
+fn deleting_the_curve_also_restores_the_manual_gain() {
+    let (mut project, track) = project(-6.0);
+    project.add_automation(ParamTarget::track_param(track, "gain"));
+    project.automation[0].points = vec![AutomationPoint::new(0, -30.0)];
+
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mix_once(&mut mixer);
+
+    project.automation.clear();
+    assert!(mixer.update_from(&project));
+    mix_once(&mut mixer);
+
+    let expected = fader_factor(-6.0);
+    assert!((left_gain(&mixer) - expected).abs() < 1e-6);
+}
+
+#[test]
+fn an_empty_curve_leaves_the_manual_fader_alone() {
+    let (mut project, track) = project(-6.0);
+    project.add_automation(ParamTarget::track_param(track, "gain"));
+
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mix_once(&mut mixer);
+
+    let expected = fader_factor(-6.0);
+    assert!((left_gain(&mixer) - expected).abs() < 1e-6);
+}
+
+#[test]
+fn automation_does_not_grow_the_block_buffer() {
+    let (mut project, track) = project(0.0);
+    project.add_automation(ParamTarget::track_param(track, "gain"));
+    project.automation[0].points = (0..64)
+        .map(|index| AutomationPoint::new(index * 512, -60.0 + index as f32))
+        .collect();
+
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    let mut out = Vec::new();
+    mixer.mix(&mut out, 64).unwrap();
+    let capacity = out.capacity();
+    for _ in 0..200 {
+        mixer.mix(&mut out, 64).unwrap();
+    }
+    assert_eq!(
+        out.capacity(),
+        capacity,
+        "自动化求值不该让块缓冲扩容：混音线程里不能每块新申请内存"
+    );
+}
+
+#[test]
+fn an_unknown_parameter_name_is_ignored() {
+    // 效果槽参数名还没统一：认不出来就按「没写自动化」处理，不要瞎猜。
+    let (mut project, track) = project(-6.0);
+    let slot = project
+        .add_effect(track, crate::project::EffectKind::Eq)
+        .unwrap();
+    project.add_automation(ParamTarget::slot_param(track, slot, "eq.0"));
+    project.automation[0].points = vec![AutomationPoint::new(0, -30.0)];
+
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mix_once(&mut mixer);
+
+    let expected = fader_factor(-6.0);
+    assert!((left_gain(&mixer) - expected).abs() < 1e-6);
+}
