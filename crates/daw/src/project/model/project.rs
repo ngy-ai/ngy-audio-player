@@ -109,6 +109,23 @@ impl Project {
         Some(id)
     }
 
+    /// 删掉轨道上的一个效果槽，并清掉指向它的自动化轨。
+    ///
+    /// 槽没了，那条曲线就没有可求值的对象：留着它下次加载会被 `validate` 拦下，
+    /// 用户再打开工程就成了一份「坏文件」。返回被一并清掉的自动化轨条数，
+    /// 界面要据此提示，不能默默少东西。
+    pub fn remove_effect(&mut self, track_id: u64, slot_id: u64) -> Option<usize> {
+        let track = self.tracks.iter_mut().find(|track| track.id == track_id)?;
+        let index = track.effects.iter().position(|slot| slot.id == slot_id)?;
+        track.effects.remove(index);
+
+        let before = self.automation.len();
+        // `slot_id` 为 0 的是轨道级参数，不该被这条规则波及。
+        self.automation
+            .retain(|lane| lane.target.owner_id != track_id || lane.target.slot_id != slot_id);
+        Some(before - self.automation.len())
+    }
+
     /// 给轨道加一条发送。
     pub fn add_send(
         &mut self,

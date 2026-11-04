@@ -581,3 +581,45 @@ fn automation_points_must_be_sorted() {
     let error = project.validate().unwrap_err();
     assert!(error.contains("排序"), "{error}");
 }
+
+#[test]
+fn removing_a_slot_drops_the_automation_that_pointed_at_it() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let slot = project.add_effect(track, EffectKind::Eq).unwrap();
+    project.add_automation(ParamTarget::slot_param(track, slot, "eq.0"));
+    let kept = project.add_automation(ParamTarget::track_param(track, "gain"));
+
+    let removed = project.remove_effect(track, slot).expect("槽存在");
+    assert_eq!(removed, 1, "指向该槽的自动化轨应当被一并清掉");
+    assert_eq!(project.automation.len(), 1);
+    assert_eq!(
+        project.automation[0].id, kept,
+        "轨道级参数的自动化不该被误删"
+    );
+    assert!(
+        project.validate().is_ok(),
+        "清掉悬空的自动化之后工程应当仍然有效"
+    );
+    assert!(
+        project.remove_effect(track, slot).is_none(),
+        "重复删除同一个槽返回 None"
+    );
+}
+
+#[test]
+fn removing_an_effect_keeps_other_automation_on_the_same_track() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let first = project.add_effect(track, EffectKind::Eq).unwrap();
+    let second = project.add_effect(track, EffectKind::Compressor).unwrap();
+    project.add_automation(ParamTarget::slot_param(track, first, "eq.0"));
+    project.add_automation(ParamTarget::slot_param(track, second, "comp.threshold"));
+
+    assert_eq!(project.remove_effect(track, first), Some(1));
+    assert_eq!(project.automation.len(), 1);
+    assert_eq!(
+        project.automation[0].target.slot_id, second,
+        "只清指向被删槽的那一条"
+    );
+}
