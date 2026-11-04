@@ -15,11 +15,11 @@ use std::sync::mpsc::{Sender, channel};
 
 use anyhow::Context;
 
-use ngy_audio_engine::output::{self, OutputConfig};
+use ngy_audio_engine::output::{self, OutputConfig, OutputProducer};
 use ngy_audio_engine::state::Shared;
 
 use crate::project::Project;
-use crate::time::Frames;
+use crate::time::{Frames, seconds_to_frames};
 
 /// 一次混多少帧。512@48k 约 10.7 ms，比设备回调的典型块略小，
 /// 让环形缓冲始终有一点余量吸收解码抖动。
@@ -34,6 +34,14 @@ pub(super) enum Command {
     Seek(Frames),
     /// 选区循环；区间使用工程帧，`None` 关闭。
     SetLoop(Option<(Frames, Frames)>),
+    /// 替换失效的输出设备，并从已经听到的位置继续。
+    RestartOutput {
+        producer: OutputProducer,
+        device_rate: u32,
+        position: Frames,
+        resume: bool,
+        ended: bool,
+    },
 }
 
 /// DAW 对外的唯一入口。UI 只跟它说话，不碰线程、环形缓冲与解码器。
@@ -43,6 +51,7 @@ pub struct DawEngine {
     /// cpal 的 stream 必须在整个播放期间存活，drop 即停声。
     _stream: cpal::Stream,
     config: OutputConfig,
+    project_rate: u32,
 }
 
 impl DawEngine {
@@ -72,11 +81,46 @@ impl DawEngine {
             commands,
             _stream: stream,
             config,
+            project_rate,
         })
     }
 
     pub fn config(&self) -> &OutputConfig {
         &self.config
+    }
+
+    pub fn take_output_error(&self) -> Option<String> {
+        self.shared.take_output_error()
+    }
+
+    /// 重开默认输出设备，保留工程、循环区间、播放位置和暂停 / 结束状态。
+    pub fn reopen_output(&mut self) -> anyhow::Result<()> {
+        let position = seconds_to_frames(self.position_seconds(), self.project_rate);
+        let resume = self.is_playing();
+        let ended = self.ended();
+        self.shared.paused.store(true, Ordering::Relaxed);
+        let (stream, config, producer) = match output::open(&self.shared) {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.shared.paused.store(!resume, Ordering::Relaxed);
+                return Err(error);
+            }
+        };
+        self.shared
+            .set_device(config.rate, config.channels, config.device.clone());
+        if let Err(error) = self.commands.send(Command::RestartOutput {
+            producer,
+            device_rate: config.rate,
+            position,
+            resume,
+            ended,
+        }) {
+            self.shared.paused.store(!resume, Ordering::Relaxed);
+            return Err(anyhow::anyhow!("混音线程已经退出，无法恢复输出：{error}"));
+        }
+        self._stream = stream;
+        self.config = config;
+        Ok(())
     }
 
     /// 把整份工程交给混音线程。改动频繁时会有小断点，切片一的取舍：

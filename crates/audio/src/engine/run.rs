@@ -14,7 +14,8 @@ use crate::state::Shared;
 
 use super::queue::Queue;
 use super::session::{
-    Prepared, Session, build_stretch, prepare_session, start_session, start_session_seamless,
+    Prepared, Session, build_resampler, build_stretch, prepare_session, start_session,
+    start_session_seamless,
 };
 use super::{Command, Track};
 
@@ -37,7 +38,7 @@ pub(super) fn decode_loop(
     shared: Arc<Shared>,
     commands: Receiver<Command>,
     mut producer: OutputProducer,
-    target_rate: u32,
+    mut target_rate: u32,
 ) {
     let mut session: Option<Session> = None;
     let mut queue = Queue::new();
@@ -199,6 +200,60 @@ pub(super) fn decode_loop(
                             }
                         }
                     }
+                }
+                Command::RestartOutput {
+                    producer: next,
+                    target_rate: next_rate,
+                    position,
+                    resume,
+                    ended,
+                } => {
+                    prefetched = None;
+                    target_rate = next_rate;
+                    // 设备率变化后，预读会话和当前会话里的重采样器都不能继续用。
+                    if session.is_none()
+                        && resume
+                        && let Some(track) = shared.track.lock().ok().and_then(|slot| slot.clone())
+                    {
+                        session = start_session(&shared, track, target_rate, speed);
+                    }
+                    let mut ready = true;
+                    if let Some(active) = session.as_mut() {
+                        match active
+                            .decoder
+                            .seek(Duration::from_secs_f64(position.max(0.0)))
+                        {
+                            Ok(()) => match build_resampler(active.spec, target_rate) {
+                                Ok(resampler) => {
+                                    active.resampler = resampler;
+                                    active.stretch = build_stretch(active.spec, speed);
+                                    active.pending.clear();
+                                    active.finished = false;
+                                    active.drain_deadline = None;
+                                }
+                                Err(error) => {
+                                    shared.set_error(format!("重建输出重采样失败：{error:#}"));
+                                    ready = false;
+                                }
+                            },
+                            Err(error) => {
+                                shared.set_error(format!("恢复播放位置失败：{error:#}"));
+                                ready = false;
+                            }
+                        }
+                    }
+                    if !ready {
+                        session = None;
+                    }
+                    producer = next;
+                    shared.seek_to(position);
+                    flush_and_wait(&shared);
+                    shared
+                        .ended
+                        .store(ended, std::sync::atomic::Ordering::Relaxed);
+                    shared
+                        .paused
+                        .store(!resume || !ready, std::sync::atomic::Ordering::Relaxed);
                 }
                 Command::Stop => {
                     prefetched = None;

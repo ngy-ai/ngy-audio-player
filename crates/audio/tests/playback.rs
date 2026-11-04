@@ -192,3 +192,59 @@ fn plays_a_tone_and_advances_position() {
         resumed.position
     );
 }
+
+#[test]
+fn reopening_output_preserves_playback_and_pause() {
+    let path = testdata_dir().join("tone.flac");
+    if !path.is_file() {
+        eprintln!("跳过：缺少 testdata/tone.flac");
+        return;
+    }
+    let mut player = match Player::new() {
+        Ok(player) => player,
+        Err(error) => {
+            eprintln!("跳过：没有可用输出设备（{error:#}）");
+            return;
+        }
+    };
+    player.load(Arc::new(TrackMeta::probe(&path)));
+    player.set_paused(false);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut before = player.snapshot();
+    while before.position < 0.2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+        before = player.snapshot();
+    }
+    assert!(before.position >= 0.2, "播放没有启动：{before:?}");
+    player.reopen_output().expect("播放中重开输出失败");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut recovered = player.snapshot();
+    while recovered.state != PlaybackState::Playing && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+        recovered = player.snapshot();
+    }
+    assert_eq!(recovered.state, PlaybackState::Playing, "{recovered:?}");
+    assert_eq!(recovered.queue_index, Some(0));
+    assert!(
+        (recovered.position - before.position).abs() < 0.3,
+        "恢复位置偏移过大：{} -> {}",
+        before.position,
+        recovered.position
+    );
+
+    player.set_paused(true);
+    std::thread::sleep(Duration::from_millis(150));
+    let paused = player.snapshot();
+    player.reopen_output().expect("暂停中重开输出失败");
+    std::thread::sleep(Duration::from_millis(150));
+    let still = player.snapshot();
+    assert_eq!(still.state, PlaybackState::Paused);
+    assert!(
+        (still.position - paused.position).abs() < 0.05,
+        "暂停中恢复后位置发生变化：{} -> {}",
+        paused.position,
+        still.position
+    );
+}

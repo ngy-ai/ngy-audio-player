@@ -40,6 +40,11 @@ pub(super) const SPECTRUM_BANDS: usize = 44;
 pub struct PlayerView {
     pub(super) player: Option<Player>,
     pub(super) device_error: Option<String>,
+    /// 哪些引擎需要重开输出，以及下一轮重试 / 默认设备轮询的时间。
+    pub(super) player_recovery: bool,
+    pub(super) daw_recovery: bool,
+    pub(super) device_retry_at: Option<Instant>,
+    pub(super) device_probe_at: Instant,
 
     pub(super) playlists: Vec<Playlist>,
     /// 当前显示的列表下标，始终指向 `playlists` 里的有效项。
@@ -170,7 +175,7 @@ impl PlayerView {
                 (
                     None,
                     Some(format!(
-                        "没有可用的音频输出设备：{error:#}。检查系统输出设备后重启本程序。"
+                        "没有可用的音频输出设备：{error:#}。接入设备后会自动重试。"
                     )),
                 )
             }
@@ -284,9 +289,15 @@ impl PlayerView {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
 
+        let player_recovery = player.is_none();
+        let now = Instant::now();
         let mut this = Self {
             player,
             device_error,
+            player_recovery,
+            daw_recovery: false,
+            device_retry_at: player_recovery.then_some(now),
+            device_probe_at: now + Duration::from_secs(1),
             playlists: vec![Playlist {
                 id: 1,
                 name: "列表 1".into(),
@@ -413,6 +424,8 @@ impl PlayerView {
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 转换在后台跑，跟播放无关：先看它有没有结束，别被下面的提前返回挡住。
         self.poll_conversion(cx);
+        // 输出错误与默认设备变化都在这里收口，播放列表和时间线共用恢复入口。
+        self.recover_devices(cx);
         // 导出进度同样是后台线程写的原子量，只能在这一拍读；导出期间每帧重画一次
         // 工具条上的百分比，代价可以忽略。
         if self.render_job.is_some() {

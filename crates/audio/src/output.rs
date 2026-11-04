@@ -111,6 +111,7 @@ where
     // 采样率在开流时才知道，所以系数在这里按设备采样率算。
     let mut meter = Meter::new(config.sample_rate);
     let mut chain = Chain::new(config.sample_rate);
+    let error_shared = shared.clone();
 
     let stream = device
         .build_output_stream(
@@ -215,14 +216,22 @@ where
                 shared.position_ms.store(position_ms, Ordering::Relaxed);
             },
             move |error| {
-                // 设备掉了（拔耳机、切默认设备）。不 panic，让 UI 通过状态提示用户。
+                // 设备掉了（拔耳机、切默认设备）。交给 UI 重建，而不是只写一行日志。
                 eprintln!("[output] 音频流错误: {error}");
+                error_shared.report_output_error(error.to_string());
             },
             None,
         )
         .context("创建音频输出流失败")?;
 
     Ok(stream)
+}
+
+/// 当前系统默认输出设备名。轮询它能覆盖「设备没报错，但默认输出换了」的情况。
+pub fn default_device_name() -> Option<String> {
+    cpal::default_host()
+        .default_output_device()
+        .map(|device| device.to_string())
 }
 
 /// 列出可用输出设备（UI 里做设备选择时用）。

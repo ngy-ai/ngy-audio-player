@@ -15,7 +15,7 @@ fn selection_loop_wraps_without_stopping() {
         eprintln!("跳过：缺少 testdata/tone.wav");
         return;
     }
-    let engine = match DawEngine::new(rate) {
+    let mut engine = match DawEngine::new(rate) {
         Ok(engine) => engine,
         Err(error) => {
             eprintln!("跳过：没有可用的音频输出设备：{error}");
@@ -25,10 +25,7 @@ fn selection_loop_wraps_without_stopping() {
 
     let mut project = Project::new("循环测试", rate);
     let track = project.add_track("A");
-    project.add_clip(
-        track,
-        Clip::new(sample, 0, seconds_to_frames(1.2, rate)),
-    );
+    project.add_clip(track, Clip::new(sample, 0, seconds_to_frames(1.2, rate)));
     let start = seconds_to_frames(0.2, rate);
     let end = seconds_to_frames(0.5, rate);
     engine.set_project(project);
@@ -63,5 +60,25 @@ fn selection_loop_wraps_without_stopping() {
     assert!(wrapped, "至少应观察到一次从终点回到起点");
     assert!(engine.is_playing(), "循环不应触发工程结束");
     assert_eq!(engine.error(), None, "循环期间出现解码错误");
+
+    // 模拟设备切换：不重建工程，直接替换输出流，循环仍应继续。
+    engine.reopen_output().expect("DAW 重开输出失败");
+    for _ in 0..100 {
+        if engine.is_playing() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(engine.is_playing(), "重开输出后没有恢复播放");
+    for _ in 0..15 {
+        std::thread::sleep(Duration::from_millis(20));
+        let position = engine.position_seconds();
+        assert!(
+            (frames_to_seconds(start, rate) - 0.02..=frames_to_seconds(end, rate) + 0.02)
+                .contains(&position),
+            "恢复后播放头越出循环：{position}"
+        );
+    }
+    assert_eq!(engine.error(), None, "恢复后出现解码错误");
     engine.pause();
 }

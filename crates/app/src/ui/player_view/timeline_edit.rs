@@ -146,7 +146,7 @@ impl PlayerView {
     }
 
     /// 第一次进时间线才打开输出设备：没进这个视图的人不该为它付代价。
-    fn ensure_daw(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn ensure_daw(&mut self, cx: &mut Context<Self>) {
         if self.daw.is_some() {
             return;
         }

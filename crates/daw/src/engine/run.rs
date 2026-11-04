@@ -25,7 +25,7 @@ pub(super) fn mix_loop(
     commands: Receiver<Command>,
     mut producer: OutputProducer,
     project_rate: u32,
-    device_rate: u32,
+    mut device_rate: u32,
 ) {
     let mut project: Option<Project> = None;
     let mut mixer: Option<Mixer> = None;
@@ -144,6 +144,46 @@ pub(super) fn mix_loop(
                         if let Some(project) = &project {
                             mixer = Some(Mixer::new(project, position));
                         }
+                    }
+                    Command::RestartOutput {
+                        producer: next,
+                        device_rate: next_rate,
+                        position: next_position,
+                        resume,
+                        ended,
+                    } => {
+                        let mut resume = resume;
+                        if project_rate == next_rate {
+                            resampler = None;
+                        } else if device_rate != next_rate {
+                            match StreamResampler::new(project_rate, next_rate, 2) {
+                                Ok(next_resampler) => resampler = Some(next_resampler),
+                                Err(error) => {
+                                    store_error(&shared, &error);
+                                    resume = false;
+                                }
+                            }
+                        }
+                        if let Some(resampler) = resampler.as_mut() {
+                            resampler.reset();
+                        }
+                        device_rate = next_rate;
+                        producer = next;
+                        position = next_position;
+                        if let Some(project) = &project {
+                            position = position.min(project.length());
+                            if let Some((start, end)) = loop_range
+                                && (position < start || position >= end)
+                            {
+                                position = start;
+                            }
+                            mixer = Some(Mixer::new(project, position));
+                        }
+                        pending.clear();
+                        shared.seek_to(frames_to_seconds(position, project_rate));
+                        flush_and_wait(&shared);
+                        shared.ended.store(ended, Ordering::Relaxed);
+                        shared.paused.store(!resume, Ordering::Relaxed);
                     }
                 }
                 continue;

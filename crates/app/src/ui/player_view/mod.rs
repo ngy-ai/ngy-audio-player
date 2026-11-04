@@ -9,6 +9,7 @@
 //! - `seek` / `settings` 是没有视图依赖的纯工具。
 
 mod convert;
+mod device_recovery;
 mod dialogs;
 mod editor;
 mod effects;

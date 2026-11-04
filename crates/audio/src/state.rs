@@ -97,6 +97,8 @@ pub struct Shared {
     pub ended: AtomicBool,
     pub loading: AtomicBool,
     pub failed: Mutex<Option<String>>,
+    /// 输出流错误与解码错误分开：前者由 UI 重建设备，不应把曲目标成解码失败。
+    output_error: Mutex<Option<String>>,
     pub track: Mutex<Option<std::sync::Arc<TrackMeta>>>,
     pub backend: Mutex<Option<Backend>>,
     /// 最近一次标签探测结果。探测在后台线程跑，可能比 `Load` 命令先完成；
@@ -158,6 +160,7 @@ impl Shared {
             ended: AtomicBool::new(false),
             loading: AtomicBool::new(false),
             failed: Mutex::new(None),
+            output_error: Mutex::new(None),
             track: Mutex::new(None),
             backend: Mutex::new(None),
             probed: Mutex::new(None),
@@ -204,6 +207,21 @@ impl Shared {
             .lock()
             .map(|name| name.clone())
             .unwrap_or_default()
+    }
+
+    /// 流错误回调不是实时音频回调，可以用互斥量把原因留给 UI。
+    pub fn report_output_error(&self, message: String) {
+        if let Ok(mut slot) = self.output_error.lock() {
+            *slot = Some(message);
+        }
+    }
+
+    /// 每次恢复尝试只取一次，避免 UI 每帧重复重开同一处故障。
+    pub fn take_output_error(&self) -> Option<String> {
+        self.output_error
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
     }
 
     /// 音频回调是否应该往外送样本。
@@ -567,6 +585,14 @@ mod tests {
 
         shared.refresh_track(track(path.to_str().unwrap(), Some(Duration::from_secs(7))));
         assert_eq!(shared.snapshot().duration, 7.0);
+    }
+
+    #[test]
+    fn output_error_is_consumed_once() {
+        let shared = Shared::new("test".into());
+        shared.report_output_error("设备断开".into());
+        assert_eq!(shared.take_output_error().as_deref(), Some("设备断开"));
+        assert_eq!(shared.take_output_error(), None);
     }
 
     #[test]

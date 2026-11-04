@@ -15,7 +15,7 @@ use anyhow::Context;
 
 use crate::decode;
 use crate::meta::TrackMeta;
-use crate::output::{self, OutputConfig};
+use crate::output::{self, OutputConfig, OutputProducer};
 use crate::state::{PlaybackState, QueueMode, Shared, Snapshot};
 
 mod queue;
@@ -47,6 +47,14 @@ pub(super) enum Command {
     SetMode(QueueMode),
     /// 变速：重建重采样器，并从当前位置重新对齐。
     SetSpeed(f32),
+    /// 输出设备掉线或默认设备切换后，替换回调及其环形缓冲。
+    RestartOutput {
+        producer: OutputProducer,
+        target_rate: u32,
+        position: f64,
+        resume: bool,
+        ended: bool,
+    },
     /// 清空当前曲目。
     Stop,
 }
@@ -84,6 +92,49 @@ impl Player {
 
     pub fn config(&self) -> &OutputConfig {
         &self.config
+    }
+
+    pub fn take_output_error(&self) -> Option<String> {
+        self.shared.take_output_error()
+    }
+
+    /// 重开默认输出设备，保留队列、效果参数和当前位置；是否继续播放由故障前状态决定。
+    pub fn reopen_output(&mut self) -> anyhow::Result<()> {
+        let snapshot = self.shared.snapshot();
+        let position = snapshot.position;
+        let resume = matches!(
+            snapshot.state,
+            PlaybackState::Playing | PlaybackState::Loading
+        );
+        self.shared
+            .paused
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let (stream, config, producer) = match output::open(&self.shared) {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.shared
+                    .paused
+                    .store(!resume, std::sync::atomic::Ordering::Relaxed);
+                return Err(error);
+            }
+        };
+        self.shared
+            .set_device(config.rate, config.channels, config.device.clone());
+        if let Err(error) = self.command_tx.send(Command::RestartOutput {
+            producer,
+            target_rate: config.rate,
+            position,
+            resume,
+            ended: snapshot.state == PlaybackState::Ended,
+        }) {
+            self.shared
+                .paused
+                .store(!resume, std::sync::atomic::Ordering::Relaxed);
+            return Err(anyhow::anyhow!("解码线程已经退出，无法恢复输出：{error}"));
+        }
+        self._stream = stream;
+        self.config = config;
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Snapshot {
