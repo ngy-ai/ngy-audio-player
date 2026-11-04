@@ -41,6 +41,17 @@ impl PlayerView {
                     .on_click(cx.listener(|this, _, _, cx| this.daw_rewind(cx))),
             )
             .child(
+                Button::new("daw-loop")
+                    .ghost()
+                    .label(if self.loop_selection {
+                        "循环：开"
+                    } else {
+                        "循环选区"
+                    })
+                    .tooltip("循环播放标尺选区；修改选区会退出循环")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_selection_loop(cx))),
+            )
+            .child(
                 Button::new("daw-follow")
                     .ghost()
                     .label("定位播放头")

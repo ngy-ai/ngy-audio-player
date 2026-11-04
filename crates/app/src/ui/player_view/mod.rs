@@ -29,6 +29,7 @@ mod timeline;
 mod timeline_edit;
 mod timeline_export;
 mod timeline_fade;
+mod timeline_loop;
 mod tracks;
 mod view;
 

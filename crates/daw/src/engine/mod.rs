@@ -32,6 +32,8 @@ pub(super) enum Command {
     Pause,
     /// 定位到工程帧。
     Seek(Frames),
+    /// 选区循环；区间使用工程帧，`None` 关闭。
+    SetLoop(Option<(Frames, Frames)>),
 }
 
 /// DAW 对外的唯一入口。UI 只跟它说话，不碰线程、环形缓冲与解码器。
@@ -101,6 +103,11 @@ impl DawEngine {
 
     pub fn seek(&self, frames: Frames) {
         let _ = self.commands.send(Command::Seek(frames));
+    }
+
+    /// 设置选区循环；`None` 回到整份工程的顺序播放。
+    pub fn set_loop(&self, range: Option<(Frames, Frames)>) {
+        let _ = self.commands.send(Command::SetLoop(range));
     }
 
     /// 播放头位置（工程秒）。这是「已经听到」的位置，不是解码线程提前产出的位置。

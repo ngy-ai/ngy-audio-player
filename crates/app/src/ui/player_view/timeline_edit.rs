@@ -153,6 +153,9 @@ impl PlayerView {
         match DawEngine::new(self.project.sample_rate) {
             Ok(engine) => {
                 engine.set_project(self.project.clone());
+                if self.loop_selection {
+                    engine.set_loop(self.export_range);
+                }
                 self.daw = Some(engine);
                 self.daw_notice = None;
             }
@@ -172,6 +175,7 @@ impl PlayerView {
         self.redo.clear();
         self.scrubbing = false;
         self.seek_pending = None;
+        self.loop_selection = false;
         self.track_sliders.clear();
         if let Some(engine) = &self.daw {
             engine.set_project(self.project.clone());
@@ -206,7 +210,13 @@ impl PlayerView {
         }
         let rate = self.project.sample_rate;
         let seconds = if seconds.is_finite() { seconds } else { 0.0 };
-        let frames = seconds_to_frames(seconds, rate).min(length);
+        let mut frames = seconds_to_frames(seconds, rate).min(length);
+        if self.loop_selection
+            && let Some((start, end)) = self.export_range
+            && (frames < start || frames >= end)
+        {
+            frames = start;
+        }
         let Some(engine) = &self.daw else {
             return;
         };

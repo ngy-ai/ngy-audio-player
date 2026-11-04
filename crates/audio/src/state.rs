@@ -108,6 +108,10 @@ pub struct Shared {
     pub seek_epoch: AtomicU64,
     pub position_ms: AtomicU64,
     pub duration_ms: AtomicU64,
+    /// DAW 选区循环（毫秒）。写入只在混音线程，回调用 epoch 避免读到半截区间。
+    loop_epoch: AtomicU64,
+    loop_start_ms: AtomicU64,
+    loop_end_ms: AtomicU64,
     /// 音量，存的是 f32 的位模式。
     pub volume_bits: AtomicU32,
     /// 播放速度（1.0 = 原速），f32 位模式。位置时钟按它缩放。
@@ -161,6 +165,9 @@ impl Shared {
             seek_epoch: AtomicU64::new(0),
             position_ms: AtomicU64::new(0),
             duration_ms: AtomicU64::new(0),
+            loop_epoch: AtomicU64::new(0),
+            loop_start_ms: AtomicU64::new(0),
+            loop_end_ms: AtomicU64::new(0),
             volume_bits: AtomicU32::new(0.8f32.to_bits()),
             speed_bits: AtomicU32::new(1.0f32.to_bits()),
             finished_serial: AtomicU64::new(0),
@@ -300,6 +307,30 @@ impl Shared {
     /// 当前位置（秒）。解码线程改速度时要拿它重新对齐。
     pub fn position_seconds(&self) -> f64 {
         self.position_ms.load(Ordering::Relaxed) as f64 / 1000.0
+    }
+
+    /// 设置 DAW 循环区间（毫秒）。区间写入与回调读取之间不加锁。
+    pub fn set_loop_range(&self, range: Option<(u64, u64)>) {
+        let (start, end) = range.unwrap_or((0, 0));
+        let (start, end) = if start < end { (start, end) } else { (0, 0) };
+        self.loop_epoch.fetch_add(1, Ordering::AcqRel);
+        self.loop_start_ms.store(start, Ordering::Relaxed);
+        self.loop_end_ms.store(end, Ordering::Relaxed);
+        self.loop_epoch.fetch_add(1, Ordering::Release);
+    }
+
+    /// 把连续增长的输出时钟折回循环区间；写区间途中的一帧先显示未映射位置。
+    pub(crate) fn loop_position_ms(&self, position: u64) -> u64 {
+        let epoch = self.loop_epoch.load(Ordering::Acquire);
+        if epoch & 1 == 1 {
+            return position;
+        }
+        let start = self.loop_start_ms.load(Ordering::Relaxed);
+        let end = self.loop_end_ms.load(Ordering::Relaxed);
+        if self.loop_epoch.load(Ordering::Acquire) != epoch || start >= end || position < end {
+            return position;
+        }
+        start + (position - end) % (end - start)
     }
 
     pub fn seek_to(&self, seconds: f64) {
@@ -536,5 +567,19 @@ mod tests {
 
         shared.refresh_track(track(path.to_str().unwrap(), Some(Duration::from_secs(7))));
         assert_eq!(shared.snapshot().duration, 7.0);
+    }
+
+    #[test]
+    fn loop_clock_wraps_at_the_end_for_every_lap() {
+        let shared = Shared::new("test".into());
+        shared.set_loop_range(Some((2_000, 5_000)));
+        assert_eq!(shared.loop_position_ms(1_999), 1_999);
+        assert_eq!(shared.loop_position_ms(4_999), 4_999);
+        assert_eq!(shared.loop_position_ms(5_000), 2_000);
+        assert_eq!(shared.loop_position_ms(5_500), 2_500);
+        assert_eq!(shared.loop_position_ms(11_000), 2_000);
+
+        shared.set_loop_range(None);
+        assert_eq!(shared.loop_position_ms(11_000), 11_000);
     }
 }

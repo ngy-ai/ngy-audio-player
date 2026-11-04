@@ -125,8 +125,10 @@ pub struct PlayerView {
     pub(super) daw_notice: Option<(String, Instant)>,
     /// 正在跑的工程导出。`None` 表示没有导出在跑。
     pub(super) render_job: Option<RenderJob>,
-    /// 标尺上拖出来的导出区间（工程帧）。`None` 表示整条时间线。
+    /// 标尺上拖出来的导出 / 循环区间（工程帧）。`None` 表示整条时间线。
     pub(super) export_range: Option<(Frames, Frames)>,
+    /// 是否把当前选区作为 DAW 的循环播放范围；修改选区会先退出循环。
+    pub(super) loop_selection: bool,
     /// 导出时的归一化方式。存进设置，下次启动沿用。
     pub(super) export_normalize: Normalize,
     /// WAV 导出的位深。同样存进设置。
@@ -341,6 +343,7 @@ impl PlayerView {
             daw_notice: None,
             render_job: None,
             export_range: None,
+            loop_selection: false,
             export_normalize: super::timeline_export::saved_normalize(),
             export_depth: super::timeline_export::saved_depth(),
             last_export: None,

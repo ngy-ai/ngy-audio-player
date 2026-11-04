@@ -382,4 +382,24 @@ fn timeline_slider_previews_then_seeks_and_arrow_keys_move(cx: &mut TestAppConte
     .unwrap();
     let target = cx.update(|app| view.read(app).daw_position());
     assert_eq!(target, 5.0);
+
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |view, cx| {
+            // 没选区时不能开循环。
+            view.toggle_selection_loop(cx);
+            assert!(!view.loop_selection);
+
+            let rate = u64::from(view.project.sample_rate);
+            view.export_range = Some((2 * rate, 3 * rate));
+            view.toggle_selection_loop(cx);
+            assert!(view.loop_selection);
+
+            // 循环中点击选区外，从起点继续；修改选区则退出循环。
+            view.daw_seek_to(5.0, cx);
+            assert_eq!(view.daw_position(), 2.0);
+            view.nudge_export_range(false, 1, cx);
+            assert!(!view.loop_selection);
+        });
+    })
+    .unwrap();
 }

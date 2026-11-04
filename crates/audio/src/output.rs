@@ -210,6 +210,8 @@ where
                 // 变速播放时 1 秒真实时间走的是 `speed` 秒素材，位置时钟要跟着放大。
                 let speed = shared.speed() as f64;
                 let position_ms = baseline + (played_frames as f64 * 1000.0 / rate * speed) as u64;
+                // DAW 循环不会让解码侧反复 seek；显示时钟在这里按区间折回。
+                let position_ms = shared.loop_position_ms(position_ms);
                 shared.position_ms.store(position_ms, Ordering::Relaxed);
             },
             move |error| {

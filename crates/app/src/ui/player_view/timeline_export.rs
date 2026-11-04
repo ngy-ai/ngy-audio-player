@@ -141,7 +141,7 @@ impl PlayerView {
             .flat_map(|track| track.clips.iter())
             .flat_map(|clip| [clip.start, clip.end()])
             .collect();
-        self.export_range = range_from_pixels(
+        let next = range_from_pixels(
             from,
             to,
             self.timeline_zoom,
@@ -150,6 +150,10 @@ impl PlayerView {
             &boundaries,
             snap,
         );
+        if next != self.export_range {
+            self.stop_selection_loop();
+        }
+        self.export_range = next;
         cx.notify();
     }
 
@@ -168,6 +172,7 @@ impl PlayerView {
         if next == range {
             return;
         }
+        self.stop_selection_loop();
         self.export_range = Some(next);
         self.export_notice(format!(
             "导出区间：{:.3} – {:.3} 秒",
@@ -179,6 +184,7 @@ impl PlayerView {
 
     pub(super) fn clear_export_range(&mut self, cx: &mut Context<Self>) {
         if self.export_range.take().is_some() {
+            self.stop_selection_loop();
             self.export_notice("已清除导出区间".into());
             cx.notify();
         }
@@ -245,6 +251,7 @@ impl PlayerView {
                         };
                         if let Some(view) = view.upgrade() {
                             view.update(cx, |this, cx| {
+                                this.stop_selection_loop();
                                 this.export_range = Some(range);
                                 this.export_notice(format!(
                                     "导出区间：{:.3} – {:.3} 秒",
@@ -385,7 +392,7 @@ impl PlayerView {
     }
 
     /// 导出提示：时间线里挂在时间线的提示条上，播放列表里用通用提示。
-    fn export_notice(&mut self, text: String) {
+    pub(super) fn export_notice(&mut self, text: String) {
         if self.mode == ViewMode::Timeline {
             self.daw_notice = Some((text, Instant::now()));
         } else {
