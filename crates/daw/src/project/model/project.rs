@@ -449,6 +449,16 @@ impl Project {
             for send in &track.sends {
                 self.check_bus_target(&track.name, send.target, "发送")?;
             }
+            for slot in &track.effects {
+                if let Some(source) = slot.params.sidechain {
+                    if source == track.id {
+                        return Err(format!("「{}」的侧链不能指向自己", track.name));
+                    }
+                    if self.track(source).is_none() {
+                        return Err(format!("「{}」的侧链源 {source} 不存在", track.name));
+                    }
+                }
+            }
         }
 
         let edges = self.routing_edges();
@@ -503,15 +513,24 @@ impl Project {
         Ok(())
     }
 
-    /// 路由图：下标是轨道下标，值是它的下游（输出目标 + 发送目标）。
+    /// 路由图：下标是轨道下标，值是它的下游（输出目标 + 发送目标 + 侧链源）。
+    ///
+    /// 侧链也算一条边：侧链源必须先于使用它的轨处理，两边互相拿对方的信号
+    /// 就成环了，拓扑序没法排。
     fn routing_edges(&self) -> Vec<Vec<usize>> {
         self.tracks
             .iter()
             .map(|track| {
+                let sends = track.sends.iter().map(|send| send.target);
+                let sidechains = track
+                    .effects
+                    .iter()
+                    .filter_map(|slot| slot.params.sidechain);
                 track
                     .output
                     .into_iter()
-                    .chain(track.sends.iter().map(|send| send.target))
+                    .chain(sends)
+                    .chain(sidechains)
                     .filter_map(|target| self.tracks.iter().position(|item| item.id == target))
                     .collect()
             })

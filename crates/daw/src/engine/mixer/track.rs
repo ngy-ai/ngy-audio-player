@@ -149,23 +149,35 @@ impl TrackStream {
     ///
     /// 全部旁通时连逐帧循环都不进：既省 CPU，也保证「全旁通」的输出与
     /// 压根没挂效果时逐位一致（不因为多绕一圈浮点而变形）。
-    pub(super) fn run_slots(&mut self) {
+    pub(super) fn run_slots(&mut self, detector: Option<&[f32]>) {
         if !self.slots.iter().any(|slot| slot.enabled) {
             return;
         }
-        for slot in &mut self.slots {
+        let (buffer, slots) = (&mut self.buffer, &mut self.slots);
+        for slot in slots.iter_mut() {
             slot.prepare();
         }
-        for frame in self.buffer.chunks_exact_mut(2) {
-            let (mut left, mut right) = (frame[0], frame[1]);
-            for slot in &mut self.slots {
-                let (next_left, next_right) = slot.process(left, right);
+        for index in 0..buffer.len() / 2 {
+            let base = index * 2;
+            let mut left = buffer[base];
+            let mut right = buffer[base + 1];
+            for slot in slots.iter_mut() {
+                // 侧链检测源与输入等长；长度对不上就当没接侧链。
+                let tap = detector.and_then(|source| {
+                    (source.len() > base + 1).then(|| (source[base], source[base + 1]))
+                });
+                let (next_left, next_right) = slot.process(left, right, tap);
                 left = next_left;
                 right = next_right;
             }
-            frame[0] = left;
-            frame[1] = right;
+            buffer[base] = left;
+            buffer[base + 1] = right;
         }
+    }
+
+    /// 侧链源的下标（取第一个接了侧链的槽）。
+    pub(super) fn sidechain_source(&self) -> Option<usize> {
+        self.slots.iter().find_map(|slot| slot.sidechain())
     }
 
     /// 推子：把左右系数直接乘进缓冲。

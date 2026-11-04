@@ -65,6 +65,12 @@ pub struct EffectParams {
     /// `EffectKind::Gain` 用的增益（dB）。
     #[serde(default)]
     pub gain_db: f32,
+    /// 侧链检测源（另一条轨的 id）。`None` 表示用自己检测。
+    ///
+    /// 只影响压缩器与噪声门的检测，不影响被处理的信号；被拒的配置（源不存在、
+    /// 指向自己、和路由一起成环）在 `Project::validate` 里拦下。
+    #[serde(default)]
+    pub sidechain: Option<u64>,
 }
 
 impl Default for EffectParams {
@@ -82,6 +88,7 @@ impl Default for EffectParams {
             gate_attack_ms: default_gate_attack_ms(),
             gate_release_ms: default_gate_release_ms(),
             gain_db: 0.0,
+            sidechain: None,
         }
     }
 }

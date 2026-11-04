@@ -33,6 +33,8 @@ pub(crate) struct Mixer {
     order: Vec<usize>,
     /// 每条轨的下游下标，`None` 是主总线。
     destinations: Vec<Option<usize>>,
+    /// 侧链检测信号的搬运缓冲。一次分配、每块复用：混音线程里不新申请内存。
+    side_scratch: Vec<f32>,
 }
 
 impl Mixer {
@@ -60,9 +62,26 @@ impl Mixer {
             audible,
             order,
             destinations,
+            side_scratch: Vec::new(),
         };
         mixer.fill_sends(project);
+        mixer.fill_sidechains(project);
         mixer
+    }
+
+    /// 把侧链源换成轨道下标。源不存在时按「不接侧链」处理。
+    fn fill_sidechains(&mut self, project: &Project) {
+        for (index, track) in project.tracks.iter().enumerate() {
+            for (slot_index, slot) in track.effects.iter().enumerate() {
+                let target = slot
+                    .params
+                    .sidechain
+                    .and_then(|id| project.tracks.iter().position(|item| item.id == id));
+                if let Some(stream) = self.tracks[index].slots.get_mut(slot_index) {
+                    stream.set_sidechain(target);
+                }
+            }
+        }
     }
 
     /// 把工程里的发送换成「目标下标 + 线性增益」。目标不存在或不是总线的发送
@@ -135,6 +154,12 @@ impl Mixer {
                 if !slot_stream.update_from(slot) {
                     return false;
                 }
+                // 侧链源可以就地换：它只是「读哪条轨的缓冲」，重建解码器没必要。
+                let target = slot
+                    .params
+                    .sidechain
+                    .and_then(|id| project.tracks.iter().position(|item| item.id == id));
+                slot_stream.set_sidechain(target);
             }
 
             // 发送：条数与目标变了要重排拓扑序，只改量就是就地换系数。
@@ -192,12 +217,27 @@ impl Mixer {
             if self.tracks[index].is_silent() {
                 continue;
             }
+            // 侧链：先把源轨这一块的缓冲拷进旁路缓冲，避免同时借用两条轨道。
+            let sidechain = self.tracks[index].sidechain_source();
+            if let Some(source) = sidechain {
+                self.side_scratch.clear();
+                let usable = !self.tracks[source].is_silent()
+                    && self.tracks[source].buffer.len() == frames * 2;
+                if usable {
+                    self.side_scratch
+                        .extend_from_slice(&self.tracks[source].buffer);
+                } else {
+                    // 源被静音时按「无信号」处理，不能拿上一块的残留去压。
+                    self.side_scratch.resize(frames * 2, 0.0);
+                }
+            }
             {
-                let track = &mut self.tracks[index];
+                let (tracks, scratch) = (&mut self.tracks, &self.side_scratch);
+                let track = &mut tracks[index];
                 if track.is_audio() {
                     track.render_clips(block_start, frames)?;
                 }
-                track.run_slots();
+                track.run_slots(sidechain.map(|_| scratch.as_slice()));
             }
 
             // pre-fader 发送取推子之前的信号；此时缓冲还没乘推子。
@@ -334,6 +374,19 @@ fn build_routing(project: &Project) -> (Vec<usize>, Vec<Option<usize>>) {
             targets
         })
         .collect();
+
+    // 侧链是反向依赖：源必须先算完，用它的轨才能拿检测信号。
+    // 方向写反了拓扑序会排成「先算用的人，再算源」，检测永远拿到上一块的数据。
+    let mut outgoing = outgoing;
+    for (index, track) in project.tracks.iter().enumerate() {
+        for slot in &track.effects {
+            if let Some(source) = slot.params.sidechain.and_then(index_of)
+                && source != index
+            {
+                outgoing[source].push(index);
+            }
+        }
+    }
 
     let mut indegree = vec![0usize; count];
     for targets in &outgoing {

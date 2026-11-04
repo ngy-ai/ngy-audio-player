@@ -21,6 +21,8 @@ pub(super) struct SlotStream {
     chain: Chain,
     /// `EffectKind::Gain` 用的线性系数，避免逐帧 `powf`。
     gain: f32,
+    /// 侧链检测源在本混音器里的轨道下标。`None` 表示用自己检测。
+    sidechain: Option<usize>,
     /// 参数改过、还没套进 `chain`。
     dirty: bool,
 }
@@ -34,6 +36,7 @@ impl SlotStream {
             params: slot.params,
             chain: Chain::new(rate),
             gain: 1.0,
+            sidechain: None,
             dirty: true,
         };
         stream.apply();
@@ -60,16 +63,37 @@ impl SlotStream {
         }
     }
 
+    /// 指定侧链检测源（轨道下标）。`None` 恢复成自己检测。
+    pub(super) fn set_sidechain(&mut self, target: Option<usize>) {
+        self.sidechain = target;
+    }
+
+    pub(super) fn sidechain(&self) -> Option<usize> {
+        self.sidechain
+    }
+
     /// 旁通时完全直通，返回值与输入逐位相同。
-    pub(super) fn process(&mut self, left: f32, right: f32) -> (f32, f32) {
+    ///
+    /// `detector` 是侧链源这一块的样本；槽没接侧链时忽略它，用自己检测。
+    pub(super) fn process(
+        &mut self,
+        left: f32,
+        right: f32,
+        detector: Option<(f32, f32)>,
+    ) -> (f32, f32) {
         if !self.enabled {
             return (left, right);
         }
+        let sidechain = if self.sidechain.is_some() {
+            detector
+        } else {
+            None
+        };
         match self.kind {
             EffectKind::Gain => (left * self.gain, right * self.gain),
             // 每种效果只开自己那一段，其余参数保持默认（关），
             // 所以这里一条 Chain 换类型不用重建。
-            _ => self.chain.process(left, right),
+            _ => self.chain.process_with_detector(left, right, sidechain),
         }
     }
 
@@ -159,7 +183,7 @@ mod tests {
         let mut stream = SlotStream::new(&slot(EffectKind::Eq), 48_000);
         stream.enabled = false;
         for value in [0.0, 0.25, -0.75, 1.0] {
-            assert_eq!(stream.process(value, -value), (value, -value));
+            assert_eq!(stream.process(value, -value, None), (value, -value));
         }
     }
 
@@ -170,7 +194,7 @@ mod tests {
         slot.params.gain_db = 6.0;
         let mut stream = SlotStream::new(&slot, 48_000);
 
-        let (left, right) = stream.process(0.5, -0.5);
+        let (left, right) = stream.process(0.5, -0.5, None);
         let expected = 0.5 * db_to_factor(6.0);
         assert!((left - expected).abs() < 1e-6);
         assert!((right + expected).abs() < 1e-6);

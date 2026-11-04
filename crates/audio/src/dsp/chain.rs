@@ -66,18 +66,45 @@ impl Chain {
 
     /// 关掉时完全直通；开了但所有参数都是默认值时也只是多跑几段滤波。
     pub fn process(&mut self, left: f32, right: f32) -> (f32, f32) {
+        self.process_with_detector(left, right, None)
+    }
+
+    /// 带侧链的版本。`sidechain` 是检测信号的样本，`None` 表示用自己检测。
+    ///
+    /// 检测信号不经过本链的均衡：侧链是另一条轨的原始信号，
+    /// 拿滤过波的信号去检测，压缩量会跟着 EQ 一起变，根本没法调。
+    pub fn process_with_detector(
+        &mut self,
+        left: f32,
+        right: f32,
+        sidechain: Option<(f32, f32)>,
+    ) -> (f32, f32) {
         if !self.settings.enabled {
             return (left, right);
         }
 
         let (left, right) = if self.settings.gate.enabled {
-            self.gate.process(left, right)
+            match sidechain {
+                Some((detector_left, detector_right)) => {
+                    let detector = detector_left.abs().max(detector_right.abs());
+                    self.gate.process_with_detector(left, right, detector)
+                }
+                None => self.gate.process(left, right),
+            }
         } else {
             (left, right)
         };
         let (left, right) = self.eq.process(left, right);
         let (left, right) = if self.settings.compressor.enabled {
-            self.compressor.process(left, right)
+            // 不接侧链时，压缩器检测的是自己（已经过门与均衡）的信号——
+            // 这是原有的行为，改动它会让所有老工程听感变样。
+            match sidechain {
+                Some((detector_left, detector_right)) => {
+                    let detector = detector_left.abs().max(detector_right.abs());
+                    self.compressor.process_with_detector(left, right, detector)
+                }
+                None => self.compressor.process(left, right),
+            }
         } else {
             (left, right)
         };
@@ -204,6 +231,53 @@ mod tests {
         }
         assert!(differs, "加了 EQ 的链输出应当与直通不同");
         assert!(!plain.settings().enabled, "参数串到另一条链上了");
+    }
+
+    #[test]
+    fn a_sidechain_detector_ducks_an_otherwise_quiet_signal() {
+        let settings = FxSettings {
+            enabled: true,
+            compressor: crate::dsp::params::CompressorSettings {
+                enabled: true,
+                threshold_db: -20.0,
+                ratio: 8.0,
+                attack_ms: 1.0,
+                release_ms: 50.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut chained = Chain::new(48_000);
+        chained.apply(&settings);
+        let mut self_detected = Chain::new(48_000);
+        self_detected.apply(&settings);
+
+        let quiet = tone(0.02, 24_000); // -34 dBFS，自己在门限以下
+        let loud = tone(0.9, 24_000); // 侧链信号很响
+
+        let mut ducked = Vec::with_capacity(quiet.len());
+        for (index, sample) in quiet.iter().enumerate() {
+            let (value, _) =
+                chained.process_with_detector(*sample, *sample, Some((loud[index], loud[index])));
+            ducked.push(value);
+        }
+        let ducked_db = 20.0 * (rms(&ducked[12_000..]) / rms(&quiet[12_000..])).log10();
+        assert!(
+            ducked_db < -6.0,
+            "侧链应当把信号压下去，实际 {ducked_db} dB"
+        );
+
+        // 同样轻的信号不接侧链时几乎原样通过。
+        let mut plain = Vec::with_capacity(quiet.len());
+        for sample in &quiet {
+            let (value, _) = self_detected.process(*sample, *sample);
+            plain.push(value);
+        }
+        let plain_db = 20.0 * (rms(&plain[12_000..]) / rms(&quiet[12_000..])).log10();
+        assert!(
+            plain_db.abs() < 1.0,
+            "没有侧链时不该被压，实际 {plain_db} dB"
+        );
     }
 
     #[test]

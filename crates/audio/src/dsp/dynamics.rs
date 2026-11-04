@@ -72,7 +72,19 @@ impl Compressor {
     }
 
     pub(crate) fn process(&mut self, left: f32, right: f32) -> (f32, f32) {
-        let level_db = amplitude_db(left.abs().max(right.abs()));
+        let detector = left.abs().max(right.abs());
+        self.process_with_detector(left, right, detector)
+    }
+
+    /// `detector` 是检测信号的线性幅度。侧链时传另一条轨的电平，
+    /// 被处理的仍然是 `left` / `right`。
+    pub(crate) fn process_with_detector(
+        &mut self,
+        left: f32,
+        right: f32,
+        detector: f32,
+    ) -> (f32, f32) {
+        let level_db = amplitude_db(detector);
 
         // 增益计算机：超过门限的部分按比例压掉（限幅模式下全压）。
         let over = level_db - self.threshold_db;
@@ -135,7 +147,19 @@ impl Gate {
     }
 
     pub(crate) fn process(&mut self, left: f32, right: f32) -> (f32, f32) {
-        let level_db = amplitude_db(left.abs().max(right.abs()));
+        let detector = left.abs().max(right.abs());
+        self.process_with_detector(left, right, detector)
+    }
+
+    /// `detector` 是检测信号的线性幅度。侧链时传另一条轨的电平，
+    /// 被处理的仍然是 `left` / `right`。
+    pub(crate) fn process_with_detector(
+        &mut self,
+        left: f32,
+        right: f32,
+        detector: f32,
+    ) -> (f32, f32) {
+        let level_db = amplitude_db(detector);
         let target = if level_db < self.threshold_db {
             self.closed_gain
         } else {

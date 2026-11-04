@@ -502,6 +502,60 @@ fn muted_tracks_stay_silent_even_when_soloed() {
 }
 
 #[test]
+fn sidechain_targets_must_exist_and_not_be_self() {
+    let mut project = project();
+    let track = project.add_track("轨 1");
+    let slot = project.add_effect(track, EffectKind::Compressor).unwrap();
+    let set_sidechain = |project: &mut Project, source: Option<u64>| {
+        project
+            .track_mut(track)
+            .unwrap()
+            .effects
+            .iter_mut()
+            .find(|item| item.id == slot)
+            .unwrap()
+            .params
+            .sidechain = source;
+    };
+
+    set_sidechain(&mut project, Some(track));
+    let error = project.validate().unwrap_err();
+    assert!(error.contains("不能指向自己"), "{error}");
+
+    set_sidechain(&mut project, Some(9_999));
+    let error = project.validate().unwrap_err();
+    assert!(error.contains("侧链源"), "{error}");
+
+    // 指到另一条轨就合法。
+    let other = project.add_track("轨 2");
+    set_sidechain(&mut project, Some(other));
+    assert!(project.validate().is_ok());
+}
+
+#[test]
+fn sidechains_that_point_at_each_other_are_a_cycle() {
+    let mut project = project();
+    let first = project.add_track("轨 1");
+    let second = project.add_track("轨 2");
+    let slot_a = project.add_effect(first, EffectKind::Compressor).unwrap();
+    let slot_b = project.add_effect(second, EffectKind::Compressor).unwrap();
+    for (track, slot, source) in [(first, slot_a, second), (second, slot_b, first)] {
+        project
+            .track_mut(track)
+            .unwrap()
+            .effects
+            .iter_mut()
+            .find(|item| item.id == slot)
+            .unwrap()
+            .params
+            .sidechain = Some(source);
+    }
+
+    let error = project.validate().unwrap_err();
+    assert!(error.contains("成环"), "{error}");
+}
+
+#[test]
 fn automation_pointing_at_a_missing_slot_is_rejected() {
     let mut project = project();
     let track = project.add_track("轨 1");

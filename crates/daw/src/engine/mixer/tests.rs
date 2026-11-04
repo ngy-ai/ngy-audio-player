@@ -895,6 +895,94 @@ fn two_sends_to_the_same_bus_add_up() {
     );
 }
 
+/// 建一个「A 很响、B 很轻、B 的压缩器可接侧链」的工程。
+///
+/// A 走一条静音总线：它照样参与运算（于是能当侧链源），但不会混进输出，
+/// 这样监听输出就等于 B 自己的电平。
+fn sidechain_project(loud: &std::path::Path, quiet: &std::path::Path) -> (Project, u64, u64) {
+    let mut project = Project::new("侧链", RATE);
+    let a = project.add_track("A");
+    project.add_clip(a, Clip::new(loud.to_path_buf(), 0, RATE as u64 / 2));
+    let sink = project.add_bus("静音总线");
+    project.track_mut(sink).unwrap().mute = true;
+    project.set_track_output(a, Some(sink)).unwrap();
+
+    let b = project.add_track("B");
+    project.add_clip(b, Clip::new(quiet.to_path_buf(), 0, RATE as u64 / 2));
+    let slot = project.add_effect(b, EffectKind::Compressor).unwrap();
+    let slot = project
+        .track_mut(b)
+        .unwrap()
+        .effects
+        .iter_mut()
+        .find(|item| item.id == slot)
+        .unwrap();
+    slot.params.threshold_db = -24.0;
+    slot.params.ratio = 10.0;
+    slot.params.attack_ms = 1.0;
+    slot.params.release_ms = 50.0;
+    (project, a, b)
+}
+
+#[test]
+fn a_sidechain_ducks_the_target_while_the_source_plays() {
+    let loud = write_sine("sc-loud", RATE, 1_000.0, 0.5, 0.8);
+    let quiet = write_sine("sc-quiet", RATE, 440.0, 0.5, 0.05);
+
+    let (mut project, source, target) = sidechain_project(&loud, &quiet);
+    let plain = mix_all(&project);
+
+    let slot = project.track(target).unwrap().effects[0].id;
+    let slot = project
+        .track_mut(target)
+        .unwrap()
+        .effects
+        .iter_mut()
+        .find(|item| item.id == slot)
+        .unwrap();
+    slot.params.sidechain = Some(source);
+
+    let ducked = mix_all(&project);
+    let from = (RATE as usize / 10) * 2;
+    let gain_db = 20.0 * (rms(&ducked[from..]) / rms(&plain[from..])).log10();
+    assert!(
+        gain_db < -6.0,
+        "A 响起时 B 应当被明显压下去，实测 {gain_db} dB"
+    );
+    let _ = std::fs::remove_file(&loud);
+    let _ = std::fs::remove_file(&quiet);
+}
+
+#[test]
+fn a_muted_sidechain_source_does_not_leave_the_compressor_closed() {
+    let loud = write_sine("sc-muted-loud", RATE, 1_000.0, 0.5, 0.8);
+    let quiet = write_sine("sc-muted-quiet", RATE, 440.0, 0.5, 0.05);
+
+    let (mut project, source, target) = sidechain_project(&loud, &quiet);
+    let plain = mix_all(&project);
+    let slot = project.track(target).unwrap().effects[0].id;
+    let slot = project
+        .track_mut(target)
+        .unwrap()
+        .effects
+        .iter_mut()
+        .find(|item| item.id == slot)
+        .unwrap();
+    slot.params.sidechain = Some(source);
+    // 源被静音：检测信号按「无信号」处理，B 不该一直被压着。
+    project.track_mut(source).unwrap().mute = true;
+
+    let mixed = mix_all(&project);
+    let from = (RATE as usize / 10) * 2;
+    let gain_db = 20.0 * (rms(&mixed[from..]) / rms(&plain[from..])).log10();
+    assert!(
+        gain_db.abs() < 1.0,
+        "侧链源静音时应当回到未压缩状态，实测 {gain_db} dB"
+    );
+    let _ = std::fs::remove_file(&loud);
+    let _ = std::fs::remove_file(&quiet);
+}
+
 #[test]
 fn twenty_tracks_with_three_effects_keep_up_with_realtime() {
     let Some(source) = sample("tone.wav") else {

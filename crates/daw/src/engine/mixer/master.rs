@@ -61,7 +61,8 @@ impl MasterStream {
             for frame in out.chunks_exact_mut(2) {
                 let (mut left, mut right) = (frame[0], frame[1]);
                 for slot in &mut self.slots {
-                    let (next_left, next_right) = slot.process(left, right);
+                    // 主总线的槽不接侧链：源轨道在总线里已经混在一起了。
+                    let (next_left, next_right) = slot.process(left, right, None);
                     left = next_left;
                     right = next_right;
                 }
