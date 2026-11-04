@@ -8,6 +8,7 @@
 //! 压缩格式走 [`Encoder`]，把 PCM 直接从管道灌给 ffmpeg，不落中间文件。
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::bail;
@@ -18,6 +19,7 @@ use ngy_audio_engine::loudness::Meter;
 
 use super::BLOCK_FRAMES;
 use super::mixer::Mixer;
+use super::params::ParamSnapshot;
 use crate::project::Project;
 use crate::time::Frames;
 
@@ -302,7 +304,8 @@ fn render_into(
     progress: impl Fn(f32),
 ) -> anyhow::Result<()> {
     // 从选区开头起步：混音器会把每条轨的解码游标直接对到那里。
-    let mut mixer = Mixer::new(project, start);
+    // 离线渲染不带参数快照：导出的应该是工程里存的值，不是界面正在拖的临时值。
+    let mut mixer = Mixer::new(project, start, Arc::new(ParamSnapshot::new()));
     // 复用一个缓冲，别每块都重新分配。
     let mut block = Vec::new();
     let mut written: Frames = 0;

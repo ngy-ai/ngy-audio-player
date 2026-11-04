@@ -82,3 +82,49 @@ fn selection_loop_wraps_without_stopping() {
     assert_eq!(engine.error(), None, "恢复后出现解码错误");
     engine.pause();
 }
+
+#[test]
+fn dragging_the_fader_never_stalls_playback() {
+    let rate = 48_000;
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/tone.wav");
+    if !sample.exists() {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    }
+    let mut engine = match DawEngine::new(rate) {
+        Ok(engine) => engine,
+        Err(error) => {
+            eprintln!("跳过：没有可用的音频输出设备：{error}");
+            return;
+        }
+    };
+
+    let mut project = Project::new("推子测试", rate);
+    let track = project.add_track("A");
+    // 10 秒足够长，推子写完之前工程不会自然结束。
+    project.add_clip(track, Clip::new(sample, 0, rate as u64 * 10));
+    engine.set_project(project);
+    engine.seek(0);
+    engine.play();
+    for _ in 0..100 {
+        if engine.is_playing() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(engine.is_playing(), "播放没有启动");
+
+    let before = engine.position_seconds();
+    // 模拟一次连续拖动：全部走参数快照，不发 SetProject。
+    for step in 0..1_000 {
+        engine.set_track_gain(track, -24.0 + step as f32 * 0.024);
+        engine.set_track_pan(track, step as f32 / 1_000.0);
+    }
+    std::thread::sleep(Duration::from_millis(100));
+
+    let after = engine.position_seconds();
+    assert!(after > before, "拖推子期间播放头停住了：{before} → {after}");
+    assert_eq!(engine.error(), None, "拖推子期间出现错误");
+    assert!(engine.params_version() > 1, "参数快照没有收到写入");
+    engine.pause();
+}

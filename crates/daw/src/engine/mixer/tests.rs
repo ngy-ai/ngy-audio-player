@@ -1,12 +1,15 @@
 //! 混音器的单元测试：块级推进、重建判定、片段淡化系数。
 
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::engine::BLOCK_FRAMES;
+use crate::engine::params::{ParamKey, ParamSnapshot};
 use crate::project::{Clip, Project};
+use crate::time::Frames;
 
 use super::clip::ClipStream;
-use super::mixdown::{Mixer, soft_limit};
+use super::mixdown::{Mixer, build_count, soft_limit};
 
 const RATE: u32 = 48_000;
 
@@ -17,10 +20,15 @@ fn sample(name: &str) -> Option<std::path::PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// 不带参数快照的混音器，多数用例只关心结构。
+fn mixer(project: &Project, from: Frames) -> Mixer {
+    Mixer::new(project, from, Arc::new(ParamSnapshot::new()))
+}
+
 #[test]
 fn empty_project_mixes_silence() {
     let project = Project::new("空", RATE);
-    let mut mixer = Mixer::new(&project, 0);
+    let mut mixer = mixer(&project, 0);
     let mut out = Vec::new();
     mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
     assert_eq!(out.len(), BLOCK_FRAMES * 2);
@@ -40,7 +48,7 @@ fn clip_before_its_start_stays_silent() {
     clip.fade_in = 0;
     project.add_clip(track, clip);
 
-    let mut mixer = Mixer::new(&project, 0);
+    let mut mixer = mixer(&project, 0);
     let mut out = Vec::new();
     mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
     assert!(
@@ -59,7 +67,7 @@ fn clip_produces_sound_at_its_start() {
     let track = project.add_track("轨 1");
     project.add_clip(track, Clip::new(source, 0, RATE as u64));
 
-    let mut mixer = Mixer::new(&project, 0);
+    let mut mixer = mixer(&project, 0);
     let mut out = Vec::new();
     mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
     let peak = out
@@ -78,7 +86,7 @@ fn seek_into_the_middle_skips_the_clip_head() {
     let track = project.add_track("轨 1");
     project.add_clip(track, Clip::new(source, 0, RATE as u64));
 
-    let mut mixer = Mixer::new(&project, RATE as u64 / 2);
+    let mut mixer = mixer(&project, RATE as u64 / 2);
     let mut out = Vec::new();
     mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
     let peak = out
@@ -98,7 +106,7 @@ fn muted_track_contributes_nothing() {
     project.add_clip(track, Clip::new(source, 0, RATE as u64));
     project.track_mut(track).unwrap().mute = true;
 
-    let mut mixer = Mixer::new(&project, 0);
+    let mut mixer = mixer(&project, 0);
     let mut out = Vec::new();
     mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
     assert!(out.iter().all(|sample| *sample == 0.0));
@@ -114,7 +122,7 @@ fn update_from_reuses_streams_when_only_gain_changes() {
     let track = project.add_track("轨 1");
     project.add_clip(track, Clip::new(source, 0, RATE as u64));
 
-    let mut mixer = Mixer::new(&project, 0);
+    let mut mixer = mixer(&project, 0);
     let before = mixer.tracks[0].left_gain;
 
     project.track_mut(track).unwrap().gain_db = -6.0;
@@ -134,7 +142,7 @@ fn update_from_rejects_clip_moves() {
         .add_clip(track, Clip::new(source, 0, RATE as u64))
         .unwrap();
 
-    let mut mixer = Mixer::new(&project, 0);
+    let mut mixer = mixer(&project, 0);
     project.move_clip(clip_id, 4_800);
     assert!(
         !mixer.update_from(&project),
@@ -154,7 +162,7 @@ fn single_track_passes_the_source_through_sample_by_sample() {
     let track = project.add_track("轨 1");
     project.add_clip(track, Clip::new(source.clone(), 0, rate as u64));
 
-    let mut mixer = Mixer::new(&project, 0);
+    let mut mixer = mixer(&project, 0);
     let mut out = Vec::new();
     mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
 
@@ -186,7 +194,7 @@ fn mixing_a_thousand_blocks_does_not_allocate() {
     let track = project.add_track("轨 1");
     project.add_clip(track, Clip::new(source, 0, RATE as u64));
 
-    let mut mixer = Mixer::new(&project, 0);
+    let mut mixer = mixer(&project, 0);
     let mut out = Vec::new();
     mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
 
@@ -225,12 +233,12 @@ fn muted_track_keeps_its_buffer_empty_and_leaves_others_alone() {
         project.tracks.truncate(1);
         project
     };
-    let mut solo_mixer = Mixer::new(&solo_project, 0);
+    let mut solo_mixer = mixer(&solo_project, 0);
     let mut solo_out = Vec::new();
     solo_mixer.mix(&mut solo_out, BLOCK_FRAMES).unwrap();
 
     let muted = build(true);
-    let mut mixer = Mixer::new(&muted, 0);
+    let mut mixer = mixer(&muted, 0);
     let mut out = Vec::new();
     mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
 
@@ -244,7 +252,7 @@ fn muted_track_keeps_its_buffer_empty_and_leaves_others_alone() {
 #[test]
 fn update_from_rejects_track_count_changes() {
     let project = Project::new("测试", RATE);
-    let mut mixer = Mixer::new(&project, 0);
+    let mut mixer = mixer(&project, 0);
 
     let mut bigger = project.clone();
     bigger.add_track("新轨");
@@ -278,4 +286,88 @@ fn crossfade_out_falls_to_silence_at_the_end() {
     assert!(stream.crossfade_gain(0) > 0.999);
     assert!((stream.crossfade_gain(500) - 0.707_106_77).abs() < 1e-4);
     assert!(stream.crossfade_gain(1000).abs() < 1e-6);
+}
+
+#[test]
+fn a_thousand_gain_changes_do_not_rebuild_the_mixer() {
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let mut project = Project::new("测试", RATE);
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new(source, 0, RATE as u64));
+
+    let params = Arc::new(ParamSnapshot::new());
+    let mut mixer = Mixer::new(&project, 0, params.clone());
+    let builds = build_count();
+    let mut out = Vec::new();
+
+    for step in 0..1_000 {
+        // 模拟拖推子：只写快照，绝不发 SetProject。
+        params.set(ParamKey::track_gain(track), -24.0 + step as f32 * 0.024);
+        mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+    }
+
+    assert_eq!(build_count(), builds, "改增益不该重建混音器");
+    let last = -24.0 + 999.0 * 0.024;
+    let want = 10f32.powf(last / 20.0);
+    assert!(
+        (mixer.tracks[0].left_gain - want).abs() < 1e-4,
+        "推子系数没跟上快照：{} vs {want}",
+        mixer.tracks[0].left_gain
+    );
+}
+
+#[test]
+fn param_changes_only_recompute_coefficients() {
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let mut project = Project::new("测试", RATE);
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new(source, 0, RATE as u64));
+
+    let params = Arc::new(ParamSnapshot::new());
+    let mut mixer = Mixer::new(&project, 0, params.clone());
+    let mut out = Vec::new();
+    mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+    assert!(
+        mixer.tracks[0].clips[0].has_decoder(),
+        "第一块应当开了解码器"
+    );
+
+    let builds = build_count();
+    // 声像和增益一起改，混音器只该重算系数。
+    params.set(ParamKey::track_pan(track), -1.0);
+    params.set(ParamKey::track_gain(track), -6.0);
+    mixer.mix(&mut out, BLOCK_FRAMES).unwrap();
+
+    assert_eq!(build_count(), builds);
+    assert!(
+        mixer.tracks[0].clips[0].has_decoder(),
+        "改参数不该把解码器关掉重开"
+    );
+    assert_eq!(
+        mixer.tracks[0].right_gain, 0.0,
+        "声像打到最左，右声道应当为零"
+    );
+    assert!(mixer.tracks[0].left_gain > 0.0);
+}
+
+#[test]
+fn mix_path_has_no_locks_or_blocking_receives() {
+    // 混音路径上出现锁或阻塞读就说明设计走样了，扫源码兜底：
+    // 这几条规则没法靠类型系统保证，只能挡住最明显的写法。
+    for source in [
+        include_str!("mixdown.rs"),
+        include_str!("track.rs"),
+        include_str!("clip.rs"),
+        include_str!("../params.rs"),
+    ] {
+        for banned in ["Mutex", "RwLock", "recv(", ".lock("] {
+            assert!(!source.contains(banned), "混音路径里出现了 {banned}");
+        }
+    }
 }

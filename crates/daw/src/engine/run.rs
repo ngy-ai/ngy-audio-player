@@ -18,6 +18,7 @@ use crate::project::Project;
 use crate::time::{Frames, frames_to_seconds, seconds_to_frames};
 
 use super::mixer::Mixer;
+use super::params::ParamSnapshot;
 use super::{BLOCK_FRAMES, Command};
 
 pub(super) fn mix_loop(
@@ -26,6 +27,7 @@ pub(super) fn mix_loop(
     mut producer: OutputProducer,
     project_rate: u32,
     mut device_rate: u32,
+    params: Arc<ParamSnapshot>,
 ) {
     let mut project: Option<Project> = None;
     let mut mixer: Option<Mixer> = None;
@@ -60,7 +62,7 @@ pub(super) fn mix_loop(
                         if !updated {
                             // 工程变短时把播放头夹回范围内，否则会停在时间线之外。
                             position = position.min(next.length());
-                            mixer = Some(Mixer::new(&next, position));
+                            mixer = Some(Mixer::new(&next, position, params.clone()));
                         }
                         let valid = valid_loop(loop_range, next.length());
                         if valid != loop_range {
@@ -80,9 +82,9 @@ pub(super) fn mix_loop(
                             };
                             if let Some(start) = restart {
                                 position = start;
-                                mixer = Some(Mixer::new(project, start));
+                                mixer = Some(Mixer::new(project, start, params.clone()));
                             } else if mixer.is_none() {
-                                mixer = Some(Mixer::new(project, position));
+                                mixer = Some(Mixer::new(project, position, params.clone()));
                             }
                             // 先把播放头与回调计数对齐，再放行，否则会先听到
                             // 缓冲区里上一次的尾巴。
@@ -102,7 +104,7 @@ pub(super) fn mix_loop(
                         pending.clear();
                         // 解码游标已经超前，只能重建。之后可以改成回退而不是重开文件。
                         if let Some(project) = &project {
-                            mixer = Some(Mixer::new(project, position));
+                            mixer = Some(Mixer::new(project, position, params.clone()));
                         }
                     }
                     Command::Seek(frames) => {
@@ -118,7 +120,7 @@ pub(super) fn mix_loop(
                         flush_and_wait(&shared);
                         pending.clear();
                         if let Some(project) = &project {
-                            mixer = Some(Mixer::new(project, position));
+                            mixer = Some(Mixer::new(project, position, params.clone()));
                         }
                     }
                     Command::SetLoop(range) => {
@@ -142,7 +144,7 @@ pub(super) fn mix_loop(
                         flush_and_wait(&shared);
                         pending.clear();
                         if let Some(project) = &project {
-                            mixer = Some(Mixer::new(project, position));
+                            mixer = Some(Mixer::new(project, position, params.clone()));
                         }
                     }
                     Command::RestartOutput {
@@ -177,7 +179,7 @@ pub(super) fn mix_loop(
                             {
                                 position = start;
                             }
-                            mixer = Some(Mixer::new(project, position));
+                            mixer = Some(Mixer::new(project, position, params.clone()));
                         }
                         pending.clear();
                         shared.seek_to(frames_to_seconds(position, project_rate));
@@ -211,7 +213,7 @@ pub(super) fn mix_loop(
         if block_frames == 0 {
             if let (Some((start, _)), Some(project)) = (loop_range, project.as_ref()) {
                 position = start;
-                mixer = Some(Mixer::new(project, start));
+                mixer = Some(Mixer::new(project, start, params.clone()));
             }
             continue;
         }
@@ -240,7 +242,7 @@ pub(super) fn mix_loop(
             && let Some(project) = &project
         {
             position = start;
-            mixer = Some(Mixer::new(project, start));
+            mixer = Some(Mixer::new(project, start, params.clone()));
         }
 
         // —— 6. 到末尾就停住，等 UI 决定是重播还是不动 ——

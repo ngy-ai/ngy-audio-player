@@ -4,7 +4,7 @@
 //! 用到推子之前的整块信号，直接往主输出上累加就没法回头处理了。
 
 use crate::engine::BLOCK_FRAMES;
-use crate::project::Track;
+use crate::project::{Track, balance_gains, db_to_factor};
 use crate::time::Frames;
 
 use super::clip::ClipStream;
@@ -12,6 +12,12 @@ use super::clip::ClipStream;
 pub(super) struct TrackStream {
     pub(super) id: u64,
     pub(super) clips: Vec<ClipStream>,
+    /// 推子与声像的原始值，参数快照改的就是这两个。
+    pub(super) gain_db: f32,
+    pub(super) pan: f32,
+    /// 可听性由工程决定（结构变化），参数通道不碰。
+    pub(super) mute: bool,
+    pub(super) solo: bool,
     /// 已经乘上轨道增益与声像平衡的左右系数（推子）。
     pub(super) left_gain: f32,
     pub(super) right_gain: f32,
@@ -21,12 +27,10 @@ pub(super) struct TrackStream {
 
 impl TrackStream {
     pub(super) fn new(track: &Track, any_solo: bool, project_rate: u32, from: Frames) -> Self {
-        let gain = track.gain_factor(any_solo);
-        let (left, right) = track.balance();
         // 同轨相邻片段重叠的地方做自动交叉淡化，不写进工程数据：
         // 拖动片段时重叠随位置变化，存下来反而会和用户手设的淡化打架。
         let overlaps = track.overlaps();
-        Self {
+        let mut stream = Self {
             id: track.id,
             clips: track
                 .clips
@@ -46,11 +50,31 @@ impl TrackStream {
                     ClipStream::new(clip, project_rate, from, cross_in, cross_out)
                 })
                 .collect(),
-            left_gain: gain * left,
-            right_gain: gain * right,
+            gain_db: track.gain_db,
+            pan: track.pan,
+            mute: track.mute,
+            solo: track.solo,
+            left_gain: 0.0,
+            right_gain: 0.0,
             // 按整块预留：`mix` 里只 resize 到这个长度，不再向系统要内存。
             buffer: Vec::with_capacity(BLOCK_FRAMES * 2),
+        };
+        stream.refresh_gains(any_solo);
+        stream
+    }
+
+    /// 重算推子系数。结构变化与参数变化都走这里，只有这一处算 dB → 线性。
+    pub(super) fn refresh_gains(&mut self, any_solo: bool) {
+        let audible = !self.mute && (!any_solo || self.solo);
+        if !audible {
+            self.left_gain = 0.0;
+            self.right_gain = 0.0;
+            return;
         }
+        let gain = db_to_factor(self.gain_db);
+        let (left, right) = balance_gains(self.pan);
+        self.left_gain = gain * left;
+        self.right_gain = gain * right;
     }
 
     /// 静音 / 未被独奏选中：这一轨既不解码也不进汇总。

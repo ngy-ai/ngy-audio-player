@@ -8,6 +8,9 @@
 //! 本轮只到推子：插入链与发送、主总线在 M1 接进来。推子放在插入链之后，
 //! 发送默认从推子之后取（post-fader），这样「拉下推子」= 这一轨在哪都听不到。
 
+use std::sync::Arc;
+
+use crate::engine::params::{ParamKey, ParamSnapshot};
 use crate::project::{Clip, Project};
 use crate::time::Frames;
 
@@ -17,11 +20,20 @@ pub(crate) struct Mixer {
     pub(super) tracks: Vec<TrackStream>,
     /// 下一块要从工程的哪一帧开始。
     position: Frames,
+    /// 连续量参数。结构变化不走这里。
+    params: Arc<ParamSnapshot>,
+    /// 上次同步过的参数版本；`None` 表示还没同步过。
+    params_version: Option<u64>,
+    /// 工程里是否有轨被独奏。结构变化时重算，参数同步时直接用。
+    any_solo: bool,
 }
 
 impl Mixer {
     /// 从 `from` 帧开始混。游标会直接对齐到该位置，不做「从头读再丢掉」。
-    pub(crate) fn new(project: &Project, from: Frames) -> Self {
+    pub(crate) fn new(project: &Project, from: Frames, params: Arc<ParamSnapshot>) -> Self {
+        #[cfg(test)]
+        BUILD_COUNT.with(|count| count.set(count.get() + 1));
+
         let any_solo = project.any_solo();
         Self {
             tracks: project
@@ -30,6 +42,9 @@ impl Mixer {
                 .map(|track| TrackStream::new(track, any_solo, project.sample_rate, from))
                 .collect(),
             position: from,
+            params,
+            params_version: None,
+            any_solo,
         }
     }
 
@@ -47,6 +62,7 @@ impl Mixer {
             return false;
         }
         let any_solo = project.any_solo();
+        self.any_solo = any_solo;
 
         for (stream, track) in self.tracks.iter_mut().zip(&project.tracks) {
             if stream.id != track.id {
@@ -72,10 +88,12 @@ impl Mixer {
                 current.clip_gain = next.gain_factor();
             }
 
-            let gain = track.gain_factor(any_solo);
-            let (left, right) = track.balance();
-            stream.left_gain = gain * left;
-            stream.right_gain = gain * right;
+            // 推子 / 声像 / 静音 / 独奏同理：改的是系数，不是解码游标。
+            stream.gain_db = track.gain_db;
+            stream.pan = track.pan;
+            stream.mute = track.mute;
+            stream.solo = track.solo;
+            stream.refresh_gains(any_solo);
         }
 
         true
@@ -83,6 +101,9 @@ impl Mixer {
 
     /// 混一块到 `out`（会被清空并填成 `frames * 2` 个样本）。
     pub(crate) fn mix(&mut self, out: &mut Vec<f32>, frames: usize) -> anyhow::Result<()> {
+        // 每块最多读一次快照；版本没变就一个原子量都不多读。
+        self.sync_params();
+
         out.clear();
         out.resize(frames * 2, 0.0);
 
@@ -106,6 +127,28 @@ impl Mixer {
         self.position = block_start.saturating_add(frames as u64);
         Ok(())
     }
+
+    /// 把参数快照里的连续量搬到轨道系数上。版本没变就跳过。
+    ///
+    /// 这里按「轨道 × 参数」查表，表是线性扫描：20 轨规模下每次改参数也就
+    /// 几万次比较，可以忽略。轨道数上到几百时再改成按 id 建的索引。
+    fn sync_params(&mut self) {
+        let version = self.params.version();
+        if self.params_version == Some(version) {
+            return;
+        }
+        self.params_version = Some(version);
+
+        for track in &mut self.tracks {
+            if let Some(gain_db) = self.params.value(ParamKey::track_gain(track.id)) {
+                track.gain_db = gain_db;
+            }
+            if let Some(pan) = self.params.value(ParamKey::track_pan(track.id)) {
+                track.pan = pan;
+            }
+            track.refresh_gains(self.any_solo);
+        }
+    }
 }
 
 /// 软限幅：0.9 以下原样，以上平滑压到 1.0。
@@ -120,4 +163,16 @@ pub(super) fn soft_limit(sample: f32) -> f32 {
     }
     let over = (magnitude - KNEE) / (1.0 - KNEE);
     sample.signum() * (KNEE + (1.0 - KNEE) * over.tanh())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 测试用的重建计数。按线程计，并行跑的用例互不干扰。
+    static BUILD_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// 这个线程上 `Mixer::new` 被调了多少次，验证「改参数不重建混音器」。
+#[cfg(test)]
+pub(super) fn build_count() -> u64 {
+    BUILD_COUNT.with(std::cell::Cell::get)
 }

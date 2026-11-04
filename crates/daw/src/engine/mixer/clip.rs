@@ -113,6 +113,12 @@ impl ClipStream {
         Ok(())
     }
 
+    /// 测试用：解码器是不是已经打开。
+    #[cfg(test)]
+    pub(super) fn has_decoder(&self) -> bool {
+        self.decoder.is_some()
+    }
+
     /// 保证 `ready` 里至少有 `frames` 帧。解不出来就保持现状，
     /// 由调用方按「有多少混多少」处理——宁可缺一块，也不要为了一轨卡住整条输出。
     fn ensure_ready(&mut self, frames: usize) -> anyhow::Result<()> {

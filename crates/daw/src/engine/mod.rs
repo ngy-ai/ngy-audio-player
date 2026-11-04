@@ -4,9 +4,11 @@
 //! 完全不需要知道上游有几条轨。多轨的复杂度全部关在解码侧。
 
 mod mixer;
+mod params;
 mod render;
 mod run;
 
+pub use params::{ParamKey, ParamKind, ParamSnapshot};
 pub use render::{Normalize, RenderOptions, render, render_wav};
 
 use std::sync::Arc;
@@ -48,6 +50,8 @@ pub(super) enum Command {
 pub struct DawEngine {
     shared: Arc<Shared>,
     commands: Sender<Command>,
+    /// 连续量参数：拖推子 / 声像走这里，不发 `SetProject`。
+    params: Arc<ParamSnapshot>,
     /// cpal 的 stream 必须在整个播放期间存活，drop 即停声。
     _stream: cpal::Stream,
     config: OutputConfig,
@@ -69,16 +73,26 @@ impl DawEngine {
         let (commands, receiver) = channel();
         let worker_shared = shared.clone();
         let device_rate = config.rate;
+        let params = Arc::new(ParamSnapshot::new());
+        let worker_params = params.clone();
         std::thread::Builder::new()
             .name("daw-mix".into())
             .spawn(move || {
-                run::mix_loop(worker_shared, receiver, producer, project_rate, device_rate)
+                run::mix_loop(
+                    worker_shared,
+                    receiver,
+                    producer,
+                    project_rate,
+                    device_rate,
+                    worker_params,
+                )
             })
             .context("启动混音线程失败")?;
 
         Ok(Self {
             shared,
             commands,
+            params,
             _stream: stream,
             config,
             project_rate,
@@ -123,10 +137,32 @@ impl DawEngine {
         Ok(())
     }
 
-    /// 把整份工程交给混音线程。改动频繁时会有小断点，切片一的取舍：
-    /// 先保证正确，之后再换成增量更新。
+    /// 把整份工程交给混音线程。只用于**结构变化**（加轨、剪片段、换效果），
+    /// 混音器可能重建解码器；拖推子、画自动化这类连续量走下面的参数通道。
     pub fn set_project(&self, project: Project) {
         let _ = self.commands.send(Command::SetProject(project));
+    }
+
+    /// 拖推子：只更新快照，不重建混音器、不重开解码器。
+    ///
+    /// 松手后仍然建议发一次 `set_project`，让工程文件与撤销栈拿到最终值。
+    pub fn set_track_gain(&self, track_id: u64, gain_db: f32) {
+        self.params.set(ParamKey::track_gain(track_id), gain_db);
+    }
+
+    pub fn set_track_pan(&self, track_id: u64, pan: f32) {
+        self.params.set(ParamKey::track_pan(track_id), pan);
+    }
+
+    /// 效果槽参数。`param` 由效果实现定义（M1-1 起接进来）。
+    pub fn set_effect_param(&self, track_id: u64, slot_id: u64, param: u32, value: f32) {
+        self.params
+            .set(ParamKey::effect(track_id, slot_id, param), value);
+    }
+
+    /// 参数快照的当前版本，给诊断面板看「到底有没有写进去」。
+    pub fn params_version(&self) -> u64 {
+        self.params.version()
     }
 
     pub fn play(&self) {
