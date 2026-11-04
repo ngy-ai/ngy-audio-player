@@ -394,12 +394,16 @@ fn timeline_slider_previews_then_seeks_and_arrow_keys_move(cx: &mut TestAppConte
             view.toggle_selection_loop(cx);
             assert!(view.loop_selection);
 
-            // 循环中点击选区外，从起点继续；修改选区则退出循环。
+            // 循环中点击选区外，从起点继续；微调后仍保持循环并立即同步。
             view.daw_seek_to(5.0, cx);
             assert_eq!(view.daw_position(), 2.0);
             view.nudge_export_range(false, 1, cx);
-            assert!(!view.loop_selection);
+            assert!(view.loop_selection);
+            assert!(!view.loop_sync_pending);
         });
     })
     .unwrap();
+
+    cx.simulate_keystrokes(handle.into(), "l");
+    assert!(!cx.update(|app| view.read(app).loop_selection));
 }

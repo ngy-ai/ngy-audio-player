@@ -37,8 +37,7 @@ impl PlayerView {
             .w(px(width))
             .flex_none()
             .relative()
-            // 从标尺拖出来时才知道选区：拖到哪儿就把选区改到哪儿，
-            // 松手时停在最后那个位置上，不需要额外的落点事件。
+            // 拖动中只改界面选区；循环开启时，松手才一次性重配混音线程。
             .on_drag_move::<RangeDrag>({
                 let view = cx.entity().downgrade();
                 move |event, _, cx| {
@@ -51,7 +50,10 @@ impl PlayerView {
                     })
                     .ok();
                 }
-            });
+            })
+            .on_drop(cx.listener(|this, _: &RangeDrag, _, cx| {
+                this.apply_selection_loop(cx);
+            }));
 
         // —— 标尺 ——
         let mut ruler = div()

@@ -48,7 +48,7 @@ impl PlayerView {
                     } else {
                         "循环选区"
                     })
-                    .tooltip("循环播放标尺选区；修改选区会退出循环")
+                    .tooltip("循环播放标尺选区（L）；拖动松手后应用新区间")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_selection_loop(cx))),
             )
             .child(

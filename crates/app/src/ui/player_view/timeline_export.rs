@@ -151,7 +151,11 @@ impl PlayerView {
             snap,
         );
         if next != self.export_range {
-            self.stop_selection_loop();
+            if next.is_some() {
+                self.mark_selection_loop_dirty();
+            } else {
+                self.stop_selection_loop();
+            }
         }
         self.export_range = next;
         cx.notify();
@@ -172,8 +176,9 @@ impl PlayerView {
         if next == range {
             return;
         }
-        self.stop_selection_loop();
+        self.mark_selection_loop_dirty();
         self.export_range = Some(next);
+        self.apply_selection_loop(cx);
         self.export_notice(format!(
             "导出区间：{:.3} – {:.3} 秒",
             frames_to_seconds(next.0, rate),
@@ -251,8 +256,9 @@ impl PlayerView {
                         };
                         if let Some(view) = view.upgrade() {
                             view.update(cx, |this, cx| {
-                                this.stop_selection_loop();
+                                this.mark_selection_loop_dirty();
                                 this.export_range = Some(range);
+                                this.apply_selection_loop(cx);
                                 this.export_notice(format!(
                                     "导出区间：{:.3} – {:.3} 秒",
                                     frames_to_seconds(range.0, rate),

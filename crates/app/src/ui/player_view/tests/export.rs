@@ -216,6 +216,59 @@ fn dragging_the_ruler_sets_an_export_range(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn dragging_selection_keeps_loop_and_applies_it_on_drop(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (handle, view) = open_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            let mut meta = TrackMeta::placeholder(Path::new("mix.wav"));
+            meta.duration = Some(Duration::from_secs(30));
+            view.add_track_from_meta(&meta, window, cx);
+            view.set_view_mode(ViewMode::Timeline, window, cx);
+            if view.daw.is_none() {
+                return;
+            }
+            let rate = u64::from(view.project.sample_rate);
+            view.export_range = Some((20 * rate, 25 * rate));
+            view.toggle_selection_loop(cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    if !cx.update(|app| view.read(app).loop_selection) {
+        eprintln!("跳过：没有可用的音频输出设备");
+        return;
+    }
+
+    let from = cx
+        .update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let ruler = window
+                .try_find("daw-ruler")
+                .expect("找不到标尺")
+                .bounds();
+            point(ruler.origin.x + px(2.0), ruler.center().y)
+        })
+        .unwrap();
+    let to = point(from.x + px(240.0), from.y);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.drag(from, to, cx);
+    })
+    .unwrap();
+
+    cx.update(|app| {
+        let view = view.read(app);
+        assert!(view.loop_selection, "拖动不应关闭循环");
+        assert!(!view.loop_sync_pending, "松手应应用一次新区间");
+        assert_eq!(
+            view.export_range,
+            Some((0, 10 * u64::from(view.project.sample_rate)))
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn keyboard_nudges_export_range_edges_without_crossing_bounds(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (handle, view) = open_view(cx);
