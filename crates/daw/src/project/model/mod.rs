@@ -22,7 +22,9 @@ mod tests;
 pub use automation::{AutomationLane, AutomationMode, AutomationPoint, Curve, ParamTarget};
 pub use clip::Clip;
 pub use effect::{EffectKind, EffectParams, EffectSlot, Send};
-pub use gain::{MAX_GAIN_DB, MIN_GAIN_DB, balance_gains, db_to_factor, fader_factor};
+pub use gain::{
+    MAX_GAIN_DB, MAX_SEND_DB, MIN_GAIN_DB, balance_gains, db_to_factor, fader_factor, send_factor,
+};
 pub use marker::Marker;
 pub use master::MasterBus;
 pub use project::{FORMAT_VERSION, MAX_BUS_DEPTH, Project};

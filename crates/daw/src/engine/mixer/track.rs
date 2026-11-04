@@ -13,11 +13,22 @@ use crate::time::Frames;
 use super::clip::ClipStream;
 use super::effect::SlotStream;
 
+/// 一条发送在运行时的样子：目标已经换成下标，增益已经换成线性系数。
+#[derive(Clone, Copy)]
+pub(super) struct SendTap {
+    /// 目标轨的下标。
+    pub(super) target: usize,
+    pub(super) gain: f32,
+    pub(super) pre_fader: bool,
+}
+
 pub(super) struct TrackStream {
     pub(super) id: u64,
     pub(super) kind: TrackKind,
     /// 下游：`None` = 主总线。
     pub(super) output: Option<u64>,
+    /// 发送支路。与主路由并行，目标同样是一条总线。
+    pub(super) sends: Vec<SendTap>,
     pub(super) clips: Vec<ClipStream>,
     /// 插入链。顺序就是处理顺序，与工程里的 `effects` 一一对应。
     pub(super) slots: Vec<SlotStream>,
@@ -42,6 +53,8 @@ impl TrackStream {
             id: track.id,
             kind: track.kind,
             output: track.output,
+            // 发送的目标要换成下标，由 `Mixer` 建好轨道之后再填。
+            sends: Vec::new(),
             clips: track
                 .clips
                 .iter()
@@ -95,9 +108,21 @@ impl TrackStream {
         self.right_gain = gain * right;
     }
 
-    /// 静音 / 未被独奏选中：这一轨既不解码也不进汇总。
+    /// 这一轨是不是完全不用算了。
+    ///
+    /// 静音 / 没被独奏选中时确实什么都不用做。但「推子到底」不等于「不用算」：
+    /// pre-fader 发送取的是推子之前的信号，推子拉到 -∞ 时它照样要送出去。
     pub(super) fn is_silent(&self) -> bool {
-        self.left_gain == 0.0 && self.right_gain == 0.0
+        if !self.audible {
+            return true;
+        }
+        if self.left_gain != 0.0 || self.right_gain != 0.0 {
+            return false;
+        }
+        !self
+            .sends
+            .iter()
+            .any(|send| send.pre_fader && send.gain > 0.0)
     }
 
     /// 清空本轨缓冲并填成 `frames * 2` 个零。

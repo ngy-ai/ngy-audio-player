@@ -805,6 +805,96 @@ fn a_hundred_tracks_in_ten_levels_mix_without_panicking() {
     );
 }
 
+/// 建一条「轨道 + 辅助总线」的最小工程，返回 `(工程, 轨道, 辅助总线)`。
+fn send_project(source: &std::path::Path) -> (Project, u64, u64) {
+    let mut project = Project::new("发送", RATE);
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new(source.to_path_buf(), 0, RATE as u64));
+    let aux = project.add_bus("混响");
+    (project, track, aux)
+}
+
+#[test]
+fn post_fader_send_goes_silent_when_the_fader_is_down() {
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let (mut project, track, aux) = send_project(&source);
+    project.add_send(track, aux, Some(0.0), false).unwrap();
+    // 先确认这条支路本来是有声的（辅助总线直连主总线）。
+    assert!(mix_all(&project).iter().any(|value| value.abs() > 0.0));
+
+    project.track_mut(track).unwrap().gain_db = MIN_GAIN_DB;
+    let mixed = mix_all(&project);
+    assert!(
+        mixed.iter().all(|value| *value == 0.0),
+        "post-fader 发送跟着推子走，推子到底就不该有信号"
+    );
+}
+
+#[test]
+fn pre_fader_send_survives_a_closed_fader() {
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let (mut project, track, aux) = send_project(&source);
+    project.add_send(track, aux, Some(0.0), true).unwrap();
+    project.track_mut(track).unwrap().gain_db = MIN_GAIN_DB;
+
+    let through_send = mix_all(&project);
+    let peak = through_send
+        .iter()
+        .fold(0.0f32, |peak, value| peak.max(value.abs()));
+    assert!(peak > 0.01, "pre-fader 发送不该被推子掐掉，实际峰值 {peak}");
+
+    // 0 dB 发送 + 推子前取信号：电平应当和「推子在 0 dB、没有发送」一致。
+    let mut reference = Project::new("参照", RATE);
+    let track = reference.add_track("轨 1");
+    reference.add_clip(track, Clip::new(source, 0, RATE as u64));
+    let expected = mix_all(&reference);
+
+    let difference_db = 20.0 * (rms(&through_send) / rms(&expected)).log10();
+    assert!(
+        difference_db.abs() < 0.1,
+        "0 dB 的 pre-fader 发送应当原样送出，实测差 {difference_db} dB"
+    );
+}
+
+#[test]
+fn two_sends_to_the_same_bus_add_up() {
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let (mut project, track, aux) = send_project(&source);
+    project.add_send(track, aux, Some(-12.0), false).unwrap();
+    project.add_send(track, aux, Some(-12.0), false).unwrap();
+    // 主路由保持静音，只听发送支路。
+    project.track_mut(track).unwrap().gain_db = MIN_GAIN_DB;
+    // 推子到底会让 post-fader 发送也没有信号，所以这里改成 pre-fader。
+    for send in &mut project.track_mut(track).unwrap().sends {
+        send.pre_fader = true;
+    }
+    let doubled = mix_all(&project);
+
+    // 等价于一次 -6 dB 附近（0.2512 × 2 ≈ 0.5024）。
+    let expected_db = 20.0 * (2.0f32 * 10f32.powf(-12.0 / 20.0)).log10();
+    let (mut reference, track, aux) = send_project(&source);
+    reference
+        .add_send(track, aux, Some(expected_db), true)
+        .unwrap();
+    reference.track_mut(track).unwrap().gain_db = MIN_GAIN_DB;
+    let single = mix_all(&reference);
+
+    let difference_db = 20.0 * (rms(&doubled) / rms(&single)).log10();
+    assert!(
+        difference_db.abs() < 0.05,
+        "两条 -12 dB 发送应当等于一条 {expected_db} dB，实测差 {difference_db} dB"
+    );
+}
+
 #[test]
 fn twenty_tracks_with_three_effects_keep_up_with_realtime() {
     let Some(source) = sample("tone.wav") else {

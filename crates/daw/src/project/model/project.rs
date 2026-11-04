@@ -114,7 +114,7 @@ impl Project {
         &mut self,
         track_id: u64,
         target: u64,
-        gain_db: f32,
+        gain_db: Option<f32>,
         pre_fader: bool,
     ) -> Option<u64> {
         if !self.tracks.iter().any(|track| track.id == track_id) {
@@ -323,19 +323,27 @@ impl Project {
         let mut marked = vec![false; count];
         let output_index = |id: u64| self.tracks.iter().position(|track| track.id == id);
 
-        // 独奏轨以及它的下游链（总线）都算出声。
+        // 独奏轨以及它的下游（总线、发送过去的辅助总线）都算出声。
         for (index, track) in self.tracks.iter().enumerate() {
             if !track.solo {
                 continue;
             }
-            let mut cursor = Some(index);
-            while let Some(node) = cursor {
+            // 用待处理栈而不是单链游标：发送是第二条边，走岔路时不能漏。
+            let mut pending = vec![index];
+            while let Some(node) = pending.pop() {
                 // 走到已经标过的点就停：既能提前收工，也防住意外成环时死循环。
                 if marked[node] {
-                    break;
+                    continue;
                 }
                 marked[node] = true;
-                cursor = self.tracks[node].output.and_then(output_index);
+                if let Some(next) = self.tracks[node].output.and_then(output_index) {
+                    pending.push(next);
+                }
+                for send in &self.tracks[node].sends {
+                    if let Some(target) = output_index(send.target) {
+                        pending.push(target);
+                    }
+                }
             }
         }
 

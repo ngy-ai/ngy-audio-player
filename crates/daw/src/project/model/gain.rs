@@ -4,6 +4,9 @@
 pub const MIN_GAIN_DB: f32 = -60.0;
 pub const MAX_GAIN_DB: f32 = 24.0;
 
+/// 发送量的上限。发送是「加个味儿」，不是主信号，给不到推子那么多余量。
+pub const MAX_SEND_DB: f32 = 12.0;
+
 pub fn db_to_factor(db: f32) -> f32 {
     10f32.powf(db.clamp(MIN_GAIN_DB, MAX_GAIN_DB) / 20.0)
 }
@@ -18,6 +21,14 @@ pub fn fader_factor(db: f32) -> f32 {
         return 0.0;
     }
     db_to_factor(db)
+}
+
+/// 发送量的线性系数。`None` 表示 -∞，直接给 0。
+pub fn send_factor(gain_db: Option<f32>) -> f32 {
+    match gain_db {
+        None => 0.0,
+        Some(db) => 10f32.powf(db.clamp(MIN_GAIN_DB, MAX_SEND_DB) / 20.0),
+    }
 }
 
 /// 立体声平衡。返回 `(左, 右)`。
@@ -40,6 +51,14 @@ mod tests {
         assert!((db_to_factor(0.0) - 1.0).abs() < 1e-6);
         assert!(db_to_factor(-6.0) < 1.0);
         assert!(db_to_factor(6.0) > 1.0);
+    }
+
+    #[test]
+    fn a_closed_send_has_no_signal() {
+        assert_eq!(send_factor(None), 0.0);
+        assert!((send_factor(Some(0.0)) - 1.0).abs() < 1e-6);
+        // 上限 +12 dB，再往上给也不该超过 4 倍。
+        assert!((send_factor(Some(24.0)) - 10f32.powf(12.0 / 20.0)).abs() < 1e-6);
     }
 
     #[test]

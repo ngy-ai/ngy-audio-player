@@ -151,8 +151,12 @@ pub struct Send {
     pub id: u64,
     /// 目标总线轨的 id。
     pub target: u64,
-    #[serde(default)]
-    pub gain_db: f32,
+    /// 发送量（dB）。`None` 表示 -∞，也就是这条发送完全没有信号。
+    ///
+    /// 不拿 -1000 dB 之类的魔法值当 -∞：那种值一旦进了乘法和界面显示，
+    /// 就再也分不清「很小」和「没有」。
+    #[serde(default = "default_send_gain")]
+    pub gain_db: Option<f32>,
     /// 从推子之前取信号还是之后取。默认 post-fader：
     /// 拉下推子时，混响尾巴跟着一起消失，符合直觉。
     #[serde(default)]
@@ -160,7 +164,7 @@ pub struct Send {
 }
 
 impl Send {
-    pub fn new(id: u64, target: u64, gain_db: f32, pre_fader: bool) -> Self {
+    pub fn new(id: u64, target: u64, gain_db: Option<f32>, pre_fader: bool) -> Self {
         Self {
             id,
             target,
@@ -168,6 +172,11 @@ impl Send {
             pre_fader,
         }
     }
+}
+
+fn default_send_gain() -> Option<f32> {
+    // 老文件没有这个字段时按 0 dB 处理；None 是显式的 -∞，不能被当成默认值。
+    Some(0.0)
 }
 
 #[cfg(test)]
@@ -192,11 +201,18 @@ mod tests {
 
     #[test]
     fn sends_default_to_post_fader() {
-        let send = Send::new(1, 9, -6.0, false);
+        let send = Send::new(1, 9, Some(-6.0), false);
         assert!(!send.pre_fader);
         let json = r#"{"id":1,"target":9}"#;
         let parsed: Send = serde_json::from_str(json).unwrap();
-        assert_eq!(parsed.gain_db, 0.0);
+        assert_eq!(parsed.gain_db, Some(0.0), "缺省是 0 dB，不是 -∞");
         assert!(!parsed.pre_fader);
+    }
+
+    #[test]
+    fn a_closed_send_round_trips_as_none() {
+        let json = r#"{"id":1,"target":9,"gain_db":null}"#;
+        let parsed: Send = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.gain_db, None);
     }
 }

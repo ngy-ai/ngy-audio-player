@@ -11,11 +11,11 @@
 use std::sync::Arc;
 
 use crate::engine::params::{MASTER_OWNER, ParamKind, ParamSnapshot};
-use crate::project::{Clip, Project};
+use crate::project::{Clip, Project, send_factor};
 use crate::time::Frames;
 
 use super::master::MasterStream;
-use super::track::TrackStream;
+use super::track::{SendTap, TrackStream};
 
 pub(crate) struct Mixer {
     pub(super) tracks: Vec<TrackStream>,
@@ -43,15 +43,16 @@ impl Mixer {
 
         let audible = project.audible();
         let (order, destinations) = build_routing(project);
-        Self {
-            tracks: project
-                .tracks
-                .iter()
-                .enumerate()
-                .map(|(index, track)| {
-                    TrackStream::new(track, audible[index], project.sample_rate, from)
-                })
-                .collect(),
+        let tracks: Vec<TrackStream> = project
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(index, track)| {
+                TrackStream::new(track, audible[index], project.sample_rate, from)
+            })
+            .collect();
+        let mut mixer = Self {
+            tracks,
             master: MasterStream::new(&project.master, project.sample_rate),
             position: from,
             params,
@@ -59,6 +60,29 @@ impl Mixer {
             audible,
             order,
             destinations,
+        };
+        mixer.fill_sends(project);
+        mixer
+    }
+
+    /// 把工程里的发送换成「目标下标 + 线性增益」。目标不存在或不是总线的发送
+    /// 直接丢掉：这种工程加载时就会被校验拦下，能走到这里说明是编辑中途。
+    fn fill_sends(&mut self, project: &Project) {
+        let index_of = |id: u64| project.tracks.iter().position(|track| track.id == id);
+        for (index, track) in project.tracks.iter().enumerate() {
+            let sends = track
+                .sends
+                .iter()
+                .filter_map(|send| {
+                    let target = index_of(send.target)?;
+                    Some(SendTap {
+                        target,
+                        gain: send_factor(send.gain_db),
+                        pre_fader: send.pre_fader,
+                    })
+                })
+                .collect();
+            self.tracks[index].sends = sends;
         }
     }
 
@@ -113,6 +137,25 @@ impl Mixer {
                 }
             }
 
+            // 发送：条数与目标变了要重排拓扑序，只改量就是就地换系数。
+            if stream.sends.len() != track.sends.len() {
+                return false;
+            }
+            for (tap, send) in stream.sends.iter_mut().zip(&track.sends) {
+                let Some(target) = project
+                    .tracks
+                    .iter()
+                    .position(|item| item.id == send.target)
+                else {
+                    return false;
+                };
+                if tap.target != target {
+                    return false;
+                }
+                tap.gain = send_factor(send.gain_db);
+                tap.pre_fader = send.pre_fader;
+            }
+
             // 推子 / 声像 / 静音 / 独奏同理：改的是系数，不是解码游标。
             stream.gain_db = track.gain_db;
             stream.pan = track.pan;
@@ -145,19 +188,26 @@ impl Mixer {
         for step in 0..self.order.len() {
             let index = self.order[step];
             let destination = self.destinations[index];
-            let track = &mut self.tracks[index];
             // 静音轨连解码都省了：独奏别的轨时这里最省。
-            if track.is_silent() {
+            if self.tracks[index].is_silent() {
                 continue;
             }
-            if track.is_audio() {
-                track.render_clips(block_start, frames)?;
+            {
+                let track = &mut self.tracks[index];
+                if track.is_audio() {
+                    track.render_clips(block_start, frames)?;
+                }
+                track.run_slots();
             }
-            track.run_slots();
-            track.apply_fader();
+
+            // pre-fader 发送取推子之前的信号；此时缓冲还没乘推子。
+            self.route_sends(index, true);
+            self.tracks[index].apply_fader();
+            // post-fader 发送取推子之后的同一份信号。
+            self.route_sends(index, false);
 
             match destination {
-                Some(target) => self.accumulate(index, target),
+                Some(target) => self.accumulate(index, target, 1.0),
                 None => {
                     let buffer = &self.tracks[index].buffer;
                     for (sample, value) in out.iter_mut().zip(buffer.iter()) {
@@ -174,9 +224,9 @@ impl Mixer {
         Ok(())
     }
 
-    /// 把 `from` 的缓冲加到 `to` 的缓冲上（父总线累加子轨）。
-    fn accumulate(&mut self, from: usize, to: usize) {
-        if from == to {
+    /// 把 `from` 的缓冲乘上 `gain` 后加到 `to` 的缓冲上（父总线累加子轨）。
+    fn accumulate(&mut self, from: usize, to: usize, gain: f32) {
+        if from == to || gain == 0.0 {
             return;
         }
         let (source, destination) = if from < to {
@@ -187,7 +237,23 @@ impl Mixer {
             (&tail[0].buffer, &mut head[to].buffer)
         };
         for (target, value) in destination.iter_mut().zip(source.iter()) {
-            *target += value;
+            *target += value * gain;
+        }
+    }
+
+    /// 把这一轨的当前缓冲按发送量送到各条支路的目标总线。
+    ///
+    /// `pre_fader` 决定取推子前还是推子后的信号：调用点在 `apply_fader`
+    /// 前后各一次。目标总线的缓冲是累加器，因此同一目标有多条发送时
+    /// 也只是多加几次，不会让目标总线重复处理。
+    fn route_sends(&mut self, from: usize, pre_fader: bool) {
+        let count = self.tracks[from].sends.len();
+        for tap_index in 0..count {
+            let tap: SendTap = self.tracks[from].sends[tap_index];
+            if tap.pre_fader != pre_fader {
+                continue;
+            }
+            self.accumulate(from, tap.target, tap.gain);
         }
     }
 
@@ -249,20 +315,31 @@ impl Mixer {
 /// 追加，宁可路由不准，也不要漏掉一条轨或者卡住混音线程。
 fn build_routing(project: &Project) -> (Vec<usize>, Vec<Option<usize>>) {
     let count = project.tracks.len();
+    let index_of = |id: u64| project.tracks.iter().position(|item| item.id == id);
     let destinations: Vec<Option<usize>> = project
         .tracks
         .iter()
-        .map(|track| {
-            track
-                .output
-                .and_then(|id| project.tracks.iter().position(|item| item.id == id))
+        .map(|track| track.output.and_then(index_of))
+        .collect();
+
+    // 拓扑序要覆盖两类边：主路由（子轨 → 总线）与发送（支路 → 辅助总线）。
+    // 发送的目标也必须排在发送方之后，否则它的缓冲还没被填就先算完了。
+    let outgoing: Vec<Vec<usize>> = project
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(index, track)| {
+            let mut targets: Vec<usize> = destinations[index].into_iter().collect();
+            targets.extend(track.sends.iter().filter_map(|send| index_of(send.target)));
+            targets
         })
         .collect();
 
-    // 入度 = 有多少条子轨把信号送到我这里。
     let mut indegree = vec![0usize; count];
-    for destination in destinations.iter().flatten() {
-        indegree[*destination] += 1;
+    for targets in &outgoing {
+        for &target in targets {
+            indegree[target] += 1;
+        }
     }
 
     let mut queue: std::collections::VecDeque<usize> =
@@ -270,10 +347,10 @@ fn build_routing(project: &Project) -> (Vec<usize>, Vec<Option<usize>>) {
     let mut order = Vec::with_capacity(count);
     while let Some(node) = queue.pop_front() {
         order.push(node);
-        if let Some(destination) = destinations[node] {
-            indegree[destination] = indegree[destination].saturating_sub(1);
-            if indegree[destination] == 0 {
-                queue.push_back(destination);
+        for &target in &outgoing[node] {
+            indegree[target] = indegree[target].saturating_sub(1);
+            if indegree[target] == 0 {
+                queue.push_back(target);
             }
         }
     }

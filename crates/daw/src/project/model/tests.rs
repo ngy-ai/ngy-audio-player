@@ -277,7 +277,7 @@ fn new_objects_share_the_same_id_space() {
         .add_effect(track, EffectKind::Eq)
         .expect("轨道存在，应当加得上");
     let send = project
-        .add_send(track, bus, -6.0, false)
+        .add_send(track, bus, Some(-6.0), false)
         .expect("轨道存在，应当加得上");
     let marker = project.add_marker(1_000, "标记");
     let lane = project.add_automation(ParamTarget::track_param(track, "gain"));
@@ -341,7 +341,7 @@ fn a_bus_sending_to_its_own_upstream_is_a_cycle() {
     let bus_b = project.add_bus("总线 B");
     project.track_mut(bus_a).unwrap().output = Some(bus_b);
     // A 已经流进 B，B 再发送回 A 就绕回来了。
-    project.add_send(bus_b, bus_a, 0.0, false).unwrap();
+    project.add_send(bus_b, bus_a, Some(0.0), false).unwrap();
 
     let error = project.validate().unwrap_err();
     assert!(error.contains("成环"), "{error}");
@@ -351,7 +351,7 @@ fn a_bus_sending_to_its_own_upstream_is_a_cycle() {
 fn send_to_a_missing_track_is_rejected() {
     let mut project = project();
     let track = project.add_track("轨 1");
-    project.add_send(track, 9_999, -6.0, false).unwrap();
+    project.add_send(track, 9_999, Some(-6.0), false).unwrap();
 
     let error = project.validate().unwrap_err();
     assert!(error.contains("不存在的轨道"), "{error}");
@@ -362,7 +362,7 @@ fn send_target_must_be_a_bus() {
     let mut project = project();
     let track = project.add_track("轨 1");
     let other = project.add_track("轨 2");
-    project.add_send(track, other, -6.0, false).unwrap();
+    project.add_send(track, other, Some(-6.0), false).unwrap();
 
     let error = project.validate().unwrap_err();
     assert!(error.contains("不是总线轨"), "{error}");

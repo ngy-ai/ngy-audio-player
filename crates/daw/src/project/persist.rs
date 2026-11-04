@@ -89,7 +89,7 @@ mod tests {
         let bus = project.add_bus("混响");
         let voice = project.tracks[0].id;
         project.add_effect(voice, EffectKind::Eq).unwrap();
-        project.add_send(voice, bus, -6.0, false).unwrap();
+        project.add_send(voice, bus, Some(-6.0), false).unwrap();
         project.add_master_effect(EffectKind::Compressor);
         project.master_mut().soft_limit = false;
         project.add_marker(4_800, "第一段");
