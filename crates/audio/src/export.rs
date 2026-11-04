@@ -116,7 +116,9 @@ impl ExportFormat {
             Self::Flac => &["-c:a", "flac", "-compression_level", "5"],
             // VBR 质量档：比固定码率省事，音质也更稳。
             Self::Mp3 => &["-c:a", "libmp3lame", "-q:a", "2"],
-            Self::Ogg => &["-c:a", "libvorbis", "-q:a", "6"],
+            // Ogg 的页头带一个随机 bitstream 序列号，同一份输入编两次字节就不同了。
+            // `bitexact` 让它用固定值，导出才能复现（同一工程两次导出结果一致）。
+            Self::Ogg => &["-c:a", "libvorbis", "-q:a", "6", "-fflags", "+bitexact"],
         }
     }
 }

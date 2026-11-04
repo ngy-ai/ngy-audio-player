@@ -321,3 +321,66 @@ fn marker_segments_can_drive_ranged_renders() {
         let _ = std::fs::remove_file(&output);
     }
 }
+
+#[test]
+fn the_same_project_renders_wav_byte_identical_twice() {
+    let Some(tone) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+
+    let mut project = Project::new("可复现", RATE);
+    let track = project.add_track("A");
+    project.add_clip(track, Clip::new(tone, 0, RATE as u64));
+
+    // 16 bit 默认加抖动：噪声源必须是固定种子，否则两次导出只差在随机数上。
+    let first = temp_output("repeat-a");
+    let second = temp_output("repeat-b");
+    render_wav(&project, None, &first, &AtomicBool::new(false), |_| {}).unwrap();
+    render_wav(&project, None, &second, &AtomicBool::new(false), |_| {}).unwrap();
+
+    let first_bytes = std::fs::read(&first).unwrap();
+    let second_bytes = std::fs::read(&second).unwrap();
+    assert!(first_bytes.len() > 44, "导出的 WAV 是空的");
+    assert_eq!(first_bytes, second_bytes, "同一工程两次导出应当逐字节相同");
+
+    let _ = std::fs::remove_file(&first);
+    let _ = std::fs::remove_file(&second);
+}
+
+#[test]
+fn the_same_project_renders_ogg_byte_identical_twice() {
+    if !ExportFormat::Ogg.available() {
+        eprintln!("跳过：本机 ffmpeg 没有 libvorbis 编码器");
+        return;
+    }
+    let Some(tone) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+
+    let mut project = Project::new("可复现", RATE);
+    let track = project.add_track("A");
+    project.add_clip(track, Clip::new(tone, 0, RATE as u64));
+
+    let options = RenderOptions {
+        format: ExportFormat::Ogg,
+        ..Default::default()
+    };
+    let first = temp_output("repeat-ogg-a").with_extension("ogg");
+    let second = temp_output("repeat-ogg-b").with_extension("ogg");
+    let cancel = AtomicBool::new(false);
+    render(&project, None, &first, options, &cancel, |_| {}).unwrap();
+    render(&project, None, &second, options, &cancel, |_| {}).unwrap();
+
+    let first_bytes = std::fs::read(&first).unwrap();
+    let second_bytes = std::fs::read(&second).unwrap();
+    assert!(first_bytes.len() > 1_000, "导出的 OGG 太小");
+    assert_eq!(
+        first_bytes, second_bytes,
+        "Ogg 页头不该带随机 bitstream 序列号"
+    );
+
+    let _ = std::fs::remove_file(&first);
+    let _ = std::fs::remove_file(&second);
+}
