@@ -109,6 +109,11 @@ pub struct Shared {
     pub baseline_ms: AtomicU64,
     pub seek_epoch: AtomicU64,
     pub position_ms: AtomicU64,
+    /// 最近一次 seek 里不足 1 毫秒的余数（纳秒）。
+    ///
+    /// `position_ms` 只有毫秒精度，48 kHz 下一毫秒就是 48 帧；DAW 点标记定位
+    /// 到任意帧时，这点余数丢不得。时钟照旧由回调按毫秒推进，余数只在读秒时补上。
+    seek_remainder_ns: AtomicU64,
     pub duration_ms: AtomicU64,
     /// DAW 选区循环（毫秒）。写入只在混音线程，回调用 epoch 避免读到半截区间。
     loop_epoch: AtomicU64,
@@ -167,6 +172,7 @@ impl Shared {
             baseline_ms: AtomicU64::new(0),
             seek_epoch: AtomicU64::new(0),
             position_ms: AtomicU64::new(0),
+            seek_remainder_ns: AtomicU64::new(0),
             duration_ms: AtomicU64::new(0),
             loop_epoch: AtomicU64::new(0),
             loop_start_ms: AtomicU64::new(0),
@@ -323,8 +329,13 @@ impl Shared {
     }
 
     /// 当前位置（秒）。解码线程改速度时要拿它重新对齐。
+    ///
+    /// 毫秒数由音频回调推进，亚毫秒余数来自最近一次 seek：两者相加，
+    /// `position_seconds()` → 工程帧的往返才是零误差的。
     pub fn position_seconds(&self) -> f64 {
-        self.position_ms.load(Ordering::Relaxed) as f64 / 1000.0
+        let whole = self.position_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+        let rest = self.seek_remainder_ns.load(Ordering::Relaxed) as f64 / 1e9;
+        whole + rest
     }
 
     /// 设置 DAW 循环区间（毫秒）。区间写入与回调读取之间不加锁。
@@ -352,7 +363,10 @@ impl Shared {
     }
 
     pub fn seek_to(&self, seconds: f64) {
-        let ms = (seconds.max(0.0) * 1000.0) as u64;
+        let ns = (seconds.max(0.0) * 1e9).round().max(0.0) as u64;
+        let ms = ns / 1_000_000;
+        self.seek_remainder_ns
+            .store(ns % 1_000_000, Ordering::Relaxed);
         self.baseline_ms.store(ms, Ordering::Relaxed);
         self.position_ms.store(ms, Ordering::Relaxed);
         self.seek_epoch.fetch_add(1, Ordering::Relaxed);
@@ -404,7 +418,7 @@ impl Shared {
         };
 
         let duration = self.duration_ms.load(Ordering::Relaxed) as f64 / 1000.0;
-        let position = self.position_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+        let position = self.position_seconds();
 
         Snapshot {
             state,
@@ -453,6 +467,7 @@ impl Shared {
         );
         self.baseline_ms.store(0, Ordering::Relaxed);
         self.position_ms.store(0, Ordering::Relaxed);
+        self.seek_remainder_ns.store(0, Ordering::Relaxed);
         self.seek_epoch.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut viz) = self.viz.lock() {
             viz.clear();
@@ -517,6 +532,7 @@ impl Shared {
         );
         self.baseline_ms.store(0, Ordering::Relaxed);
         self.position_ms.store(0, Ordering::Relaxed);
+        self.seek_remainder_ns.store(0, Ordering::Relaxed);
         self.seek_epoch.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut viz) = self.viz.lock() {
             viz.clear();
@@ -572,6 +588,20 @@ mod tests {
             shared.snapshot().track.and_then(|track| track.duration),
             Some(Duration::from_secs(41))
         );
+    }
+
+    #[test]
+    fn seeking_keeps_sub_millisecond_precision() {
+        // DAW 按帧定位：48 kHz 下 1 毫秒是 48 帧，丢掉余数就不是「误差 0」了。
+        let shared = Shared::new("测试设备".into());
+        let rate = 48_000u32;
+        for frames in [0u64, 1, 47, 48, 12_345, 123_456_789] {
+            shared.seek_to(frames as f64 / rate as f64);
+            let back = (shared.position_seconds() * rate as f64).round() as u64;
+            assert_eq!(back, frames, "定位到 {frames} 帧应当零误差");
+        }
+        shared.seek_to(2.5);
+        assert_eq!(shared.position_seconds(), 2.5);
     }
 
     #[test]

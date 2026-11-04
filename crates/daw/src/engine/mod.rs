@@ -244,6 +244,11 @@ impl DawEngine {
         self.shared.position_seconds()
     }
 
+    /// 播放头的工程帧位置。界面点标记定位后用它复查「误差 0」。
+    pub fn position_frames(&self) -> Frames {
+        seconds_to_frames(self.position_seconds(), self.project_rate)
+    }
+
     pub fn is_playing(&self) -> bool {
         self.shared.active.load(Ordering::Relaxed) && !self.shared.paused.load(Ordering::Relaxed)
     }

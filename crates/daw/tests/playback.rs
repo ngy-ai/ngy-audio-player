@@ -131,6 +131,47 @@ fn dragging_the_fader_never_stalls_playback() {
 }
 
 #[test]
+fn seeking_a_marker_frame_has_zero_error() {
+    // E3-1「点标尺上的标记能定位到该帧（误差 0）」在引擎这一侧的保证：
+    // 界面把标记的 `position` 直接交给 `seek(frames)`，这里验帧不会被秒换算吃掉。
+    let rate = 48_000;
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/tone.wav");
+    if !sample.exists() {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    }
+    let engine = match DawEngine::new(rate) {
+        Ok(engine) => engine,
+        Err(error) => {
+            eprintln!("跳过：没有可用的音频输出设备：{error}");
+            return;
+        }
+    };
+    let mut project = Project::new("定位测试", rate);
+    let track = project.add_track("A");
+    project.add_clip(track, Clip::new(sample, 0, rate as u64 * 10));
+    engine.set_project(project);
+
+    for frames in [0, 1, 47_999, 96_000 + 12_345, rate as u64 * 5] {
+        engine.seek(frames);
+        let mut landed = false;
+        for _ in 0..60 {
+            if engine.position_frames() == frames {
+                landed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            landed,
+            "定位到 {frames} 帧应当零误差，实际 {}",
+            engine.position_frames()
+        );
+    }
+    assert_eq!(engine.error(), None, "定位期间不该出错");
+}
+
+#[test]
 fn a_fader_move_is_recorded_into_the_lane() {
     // 录制点在混音线程里按块采样，离线渲染走不到这条路径，只能靠真实设备验。
     let rate = 48_000;
