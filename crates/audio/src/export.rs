@@ -301,9 +301,14 @@ impl WavSink {
         for sample in samples {
             // TPDF：两个均匀随机数相减，幅度在 ±1 个量化步长内。
             // 只在最终量化前加这一次——中间处理链上加会越叠越大。
+            //
+            // 数字静音保持为 0：给「本来就没有信号」的样本加抖动，只会把全零的
+            // 静音轨变成 ±1 LSB 的噪声，也破坏「静音导出全零」这条约定。
             let value = match self.noise.as_mut() {
-                Some(noise) => *sample + (noise.uniform() - noise.uniform()) * step,
-                None => *sample,
+                Some(noise) if *sample != 0.0 => {
+                    *sample + (noise.uniform() - noise.uniform()) * step
+                }
+                _ => *sample,
             };
             push_sample(&mut bytes, value, depth);
         }
@@ -531,6 +536,25 @@ mod tests {
         assert_eq!(fade_factor(99, 100, 0, 10), 0.1);
         assert_eq!(fade_factor(100, 100, 0, 10), 0.0);
         assert_eq!(fade_factor(10, 100, 0, 10), 1.0);
+    }
+
+    #[test]
+    fn dither_keeps_digital_silence_silent() {
+        // 分轨导出靠这条：静音轨的文件要逐样本为 0，而不是 ±1 LSB 的噪声。
+        let path =
+            std::env::temp_dir().join(format!("ngy-export-silence-{}.wav", std::process::id()));
+        let mut sink = WavSink::create(&path, 48_000, BitDepth::Bits16)
+            .unwrap()
+            .with_dither(true);
+        sink.write(&vec![0.0; 960]).unwrap();
+        sink.finish().unwrap();
+
+        let samples = decode_all(&path);
+        assert!(
+            samples.iter().all(|sample| *sample == 0.0),
+            "静音不该被抖动填成噪声"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
