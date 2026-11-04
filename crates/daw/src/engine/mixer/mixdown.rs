@@ -148,9 +148,10 @@ impl Mixer {
                 {
                     return false;
                 }
-                // 淡入淡出和片段增益是纯系数，就地更新。
+                // 淡入淡出、曲线和片段增益都是纯系数，就地更新，不用重建解码器。
                 current.clip.fade_in = next.fade_in;
                 current.clip.fade_out = next.fade_out;
+                current.clip.fade_curve = next.fade_curve;
                 current.clip_gain = next.gain_factor();
             }
 

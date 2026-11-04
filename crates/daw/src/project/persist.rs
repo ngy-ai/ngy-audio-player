@@ -52,7 +52,7 @@ pub fn load(path: &Path) -> anyhow::Result<Project> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{Clip, EffectKind, ParamTarget, TrackKind};
+    use crate::project::{Clip, EffectKind, FadeCurve, ParamTarget, TrackKind};
 
     fn temp_path(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("ngy-daw-{}-{tag}.ngyproj", std::process::id()))
@@ -130,6 +130,23 @@ mod tests {
         let mut temp = path.as_os_str().to_owned();
         temp.push(".tmp");
         assert!(!std::path::Path::new(&temp).exists());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn clips_without_a_fade_curve_load_as_linear() {
+        let path = temp_path("legacy-fade");
+        // 升级前的工程里没有 `fade_curve` 这个键，读进来必须还是线性，
+        // 否则老工程一打开听感就变了。
+        let json = r#"{"version":1,"sample_rate":44100,"tracks":[
+            {"id":1,"name":"轨","clips":[{"id":2,"source":"a.wav","start":0,"length":1000}]}
+        ]}"#;
+        std::fs::write(&path, json).unwrap();
+
+        let project = load(&path).unwrap();
+        let clip = &project.tracks[0].clips[0];
+        assert_eq!(clip.fade_curve, FadeCurve::Linear);
+        assert_eq!(clip.fade_factor(500), 1.0, "没设淡化就不该有衰减");
         let _ = std::fs::remove_file(&path);
     }
 

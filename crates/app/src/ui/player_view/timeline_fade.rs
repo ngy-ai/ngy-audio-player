@@ -203,4 +203,32 @@ impl PlayerView {
         ));
         cx.notify();
     }
+
+    /// 淡化曲线在三种之间轮换：右键菜单点一次换一种。
+    ///
+    /// 曲线只管手设的淡入淡出，重叠区的自动交叉固定等功率；
+    /// 还没设淡化长度时换了也听不出来，提示里顺带说一句。
+    pub(super) fn cycle_fade_curve(&mut self, clip_id: u64, cx: &mut Context<Self>) {
+        let Some(clip) = self.project.clip(clip_id) else {
+            return;
+        };
+        let next = clip.fade_curve.next();
+        let has_fades = clip.fade_in > 0 || clip.fade_out > 0;
+
+        self.push_undo();
+        if let Some(clip) = self.project.clip_mut(clip_id) {
+            clip.fade_curve = next;
+        }
+        // 曲线是纯系数，混音器走「结构没变」的快路径，不重建解码器。
+        self.sync_project();
+        self.daw_notice = Some((
+            if has_fades {
+                format!("淡化曲线：{}", next.label())
+            } else {
+                format!("淡化曲线：{}（还没设淡化长度）", next.label())
+            },
+            Instant::now(),
+        ));
+        cx.notify();
+    }
 }

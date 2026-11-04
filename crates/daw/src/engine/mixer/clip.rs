@@ -5,6 +5,7 @@ use std::time::Duration;
 use ngy_audio_engine::decode::{self, Decoder};
 use ngy_audio_engine::resample::StreamResampler;
 
+use crate::engine::BLOCK_FRAMES;
 use crate::project::Clip;
 use crate::time::{Frames, frames_to_seconds};
 
@@ -23,6 +24,9 @@ pub(super) struct ClipStream {
     resampler: Option<StreamResampler>,
     /// 重采样之后、还没被混音取走的交错样本。
     ready: Vec<f32>,
+    /// 本块每帧的手设淡化系数。曲线的分支与 `sin` 留在表外，
+    /// 内层循环只剩取值与相乘；构造时按块长备好，不在混音里扩容。
+    fade_table: Vec<f32>,
     eof: bool,
 }
 
@@ -47,6 +51,7 @@ impl ClipStream {
             decoder: None,
             resampler: None,
             ready: Vec::new(),
+            fade_table: vec![1.0; BLOCK_FRAMES],
             eof: false,
         }
     }
@@ -97,13 +102,18 @@ impl ClipStream {
 
         let available = (self.ready.len() / 2).min(frames);
         let base = offset_in_block * 2;
+        // 本块的手设淡化系数先算成表：三种曲线各有各的算式，
+        // 每帧一次 match + 乘幂不值当，内层只留取值。
+        if self.fade_table.len() < available {
+            self.fade_table.resize(available, 1.0);
+        }
+        for index in 0..available {
+            self.fade_table[index] = self.clip.fade_factor(self.cursor + index as u64);
+        }
         for index in 0..available {
             let position = self.cursor + index as u64;
             // 手设的淡化和自动交叉各自衰减，取更小的那个：谁淡得多听谁的。
-            let fade = self
-                .clip
-                .fade_factor(position)
-                .min(self.crossfade_gain(position));
+            let fade = self.fade_table[index].min(self.crossfade_gain(position));
             let gain = self.clip_gain * fade;
             out[base + index * 2] += self.ready[index * 2] * gain;
             out[base + index * 2 + 1] += self.ready[index * 2 + 1] * gain;

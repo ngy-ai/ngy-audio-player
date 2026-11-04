@@ -19,7 +19,7 @@ use ngy_audio_engine::export::{BitDepth, WavSink};
 
 use crate::engine::BLOCK_FRAMES;
 use crate::engine::params::{ParamKey, ParamSnapshot, effect_param};
-use crate::project::{Clip, EffectKind, MIN_GAIN_DB, Project};
+use crate::project::{Clip, EffectKind, FadeCurve, MIN_GAIN_DB, Project};
 use crate::time::Frames;
 
 use super::clip::ClipStream;

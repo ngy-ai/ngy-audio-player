@@ -132,6 +132,7 @@ impl PlayerView {
             let clip_id = clip.id;
             let title = clip_label(clip);
             let has_fades = clip.fade_in > 0 || clip.fade_out > 0;
+            let fade_curve = clip.fade_curve;
 
             let mut element = div()
                 .id(format!("daw-clip:{clip_id}"))
@@ -187,6 +188,14 @@ impl PlayerView {
                             "清除淡入淡出",
                             None,
                             !has_fades,
+                        ))
+                        // 标题里直接写当前曲线：不用点开子菜单也知道现在是哪一种。
+                        .item(menu_item(
+                            &view,
+                            MenuAction::CycleFadeCurve(clip_id),
+                            format!("淡化曲线：{}", fade_curve.label()),
+                            None,
+                            false,
                         ))
                         .separator()
                         .item(menu_item(

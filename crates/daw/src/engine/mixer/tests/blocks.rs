@@ -258,6 +258,18 @@ fn crossfade_out_falls_to_silence_at_the_end() {
 }
 
 #[test]
+fn the_fade_curve_does_not_touch_crossfades() {
+    // 重叠区固定等功率：换了手设曲线，自动交叉的系数也不该动。
+    let mut clip = Clip::new("a.wav".into(), 0, 1000);
+    clip.fade_curve = FadeCurve::SCurve;
+    let stream = ClipStream::new(&clip, RATE, 0, 500, 500);
+
+    assert!(stream.crossfade_gain(0).abs() < 1e-6);
+    assert!((stream.crossfade_gain(250) - 0.707_106_77).abs() < 1e-4);
+    assert_eq!(clip.fade_factor(250), 1.0, "曲线只管手设的淡化");
+}
+
+#[test]
 fn mix_path_has_no_locks_or_blocking_receives() {
     // 混音路径上出现锁或阻塞读就说明设计走样了，扫源码兜底：
     // 这几条规则没法靠类型系统保证，只能挡住最明显的写法。
