@@ -8,7 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::time::Frames;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// 样本级增益的合法范围（dB）。与推子同一套上下限，避免两处口径打架。
+pub const MIN_EDIT_GAIN_DB: f32 = -60.0;
+pub const MAX_EDIT_GAIN_DB: f32 = 24.0;
+
+/// 规范化的目标峰值上限：0 dBFS。再高就一定要削波，没有意义。
+pub const MAX_NORMALIZE_DB: f32 = 0.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum EditOperation {
     /// 只保留素材 `[start, end)`，其余丢掉。
     Trim { start: Frames, end: Frames },
@@ -16,4 +23,16 @@ pub enum EditOperation {
     Delete { start: Frames, end: Frames },
     /// 在素材第 `at` 帧处插入 `length` 帧静音。
     InsertSilence { at: Frames, length: Frames },
+    /// 把素材 `[start, end)` 倒过来放。
+    ///
+    /// 反转发生在原始素材上，所以先删一段再反转也不会把坐标搅乱：被删掉的帧
+    /// 只是不参与输出，剩下的帧仍按原来的先后次序倒排。
+    Reverse { start: Frames, end: Frames },
+    /// 整段增益（dB）。作用在编辑后的 PCM 上，与淡化、推子相乘。
+    Gain { db: f32 },
+    /// 把编辑后 PCM 的峰值提到 `target_db`，静音片段保持静音。
+    ///
+    /// 测量对象是**编辑之后**的内容：剪掉最响的一段再规范化，就不会被剪掉的
+    /// 部分拉低电平。
+    Normalize { target_db: f32 },
 }

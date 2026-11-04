@@ -62,6 +62,12 @@ pub(super) enum MenuAction {
     TrimClipToSelection(u64),
     DeleteClipSelection(u64),
     InsertSilenceInClip(u64),
+    /// 时间线：把标尺选区对应的素材倒过来放。
+    ReverseClipSelection(u64),
+    /// 时间线：给整段样本乘一个增益（dB）。
+    GainClip(u64),
+    /// 时间线：把片段峰值提到目标电平（dB）。
+    NormalizeClip(u64),
     ClearClipEdits(u64),
     /// 时间线：删掉一个片段。
     RemoveClip(u64),
@@ -303,6 +309,9 @@ impl PlayerView {
             MenuAction::TrimClipToSelection(clip) => self.trim_clip_to_selection(clip, cx),
             MenuAction::DeleteClipSelection(clip) => self.delete_clip_selection(clip, cx),
             MenuAction::InsertSilenceInClip(clip) => self.insert_silence_in_clip(clip, window, cx),
+            MenuAction::ReverseClipSelection(clip) => self.reverse_clip_selection(clip, cx),
+            MenuAction::GainClip(clip) => self.gain_clip_db(clip, window, cx),
+            MenuAction::NormalizeClip(clip) => self.normalize_clip_peak(clip, window, cx),
             MenuAction::ClearClipEdits(clip) => self.clear_clip_edits(clip, cx),
             MenuAction::RemoveClip(clip) => self.remove_timeline_clip(clip, cx),
             MenuAction::ClearClipFades(clip) => self.clear_clip_fades(clip, cx),

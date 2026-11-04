@@ -17,4 +17,4 @@ pub use apply::{
     MAX_EDIT_SECONDS, apply, insertion_point, logical_length, max_source_frames,
     selection_to_source, validate,
 };
-pub use operation::EditOperation;
+pub use operation::{EditOperation, MAX_EDIT_GAIN_DB, MAX_NORMALIZE_DB, MIN_EDIT_GAIN_DB};

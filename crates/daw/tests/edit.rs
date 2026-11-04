@@ -132,6 +132,24 @@ fn seeking_into_an_edited_clip_keeps_the_same_samples() {
 }
 
 #[test]
+fn reversed_and_normalized_edits_render_the_expected_pcm() {
+    let path = write_ramp("transform", 1_200);
+    let source = decode_all(&path);
+    let edits = [
+        EditOperation::Reverse {
+            start: 300,
+            end: 700,
+        },
+        EditOperation::Normalize { target_db: -6.0 },
+    ];
+    let project = project_with(&path, &edits, 1_200);
+
+    assert_eq!(project.length(), 1_200, "这两个操作不改变时间线长度");
+    assert_eq!(render(&project), edit::apply(&edits, &source, 1_200));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn edits_survive_a_save_load_save_round_trip() {
     let path = write_ramp("persist", 1_000);
     let project_path = std::env::temp_dir().join(format!(

@@ -1,4 +1,4 @@
-//! 片段编辑入口：切分，以及样本级的剪裁、删除、插入静音、清除。
+//! 片段编辑入口：切分，以及样本级的剪裁、删除、插入静音、反转、增益、规范化、清除。
 //!
 //! 操作只往 `Clip.edits` 里追加一条，素材文件不动；改完照旧走
 //! `push_undo → 改工程 → sync_project`。选区直接复用标尺的导出 / 循环区间，
@@ -112,6 +112,9 @@ impl PlayerView {
             EditOperation::Trim { .. } => "剪裁到选区",
             EditOperation::Delete { .. } => "删除选区",
             EditOperation::InsertSilence { .. } => "插入静音",
+            EditOperation::Reverse { .. } => "反转选区",
+            EditOperation::Gain { .. } => "整段增益",
+            EditOperation::Normalize { .. } => "峰值规范化",
         };
         self.edit_notice(
             format!("已{label}（片段内共 {} 次编辑）", preview.edits.len()),
@@ -141,6 +144,19 @@ impl PlayerView {
         match self.clip_selection(clip) {
             Ok((start, end)) => {
                 self.apply_clip_edit(clip_id, EditOperation::Delete { start, end }, cx);
+            }
+            Err(reason) => self.edit_notice(reason, cx),
+        }
+    }
+
+    /// 把标尺选区覆盖的素材倒过来放。
+    pub(crate) fn reverse_clip_selection(&mut self, clip_id: u64, cx: &mut Context<Self>) {
+        let Some(clip) = self.project.clip(clip_id) else {
+            return;
+        };
+        match self.clip_selection(clip) {
+            Ok((start, end)) => {
+                self.apply_clip_edit(clip_id, EditOperation::Reverse { start, end }, cx);
             }
             Err(reason) => self.edit_notice(reason, cx),
         }
@@ -227,6 +243,86 @@ impl PlayerView {
         });
     }
 
+    /// 给整段样本乘一个增益，dB 由输入框给。
+    pub(crate) fn gain_clip_db(
+        &mut self,
+        clip_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_db_edit_dialog(clip_id, DbEdit::Gain, window, cx);
+    }
+
+    /// 把片段峰值提到目标电平，目标由输入框给。
+    pub(crate) fn normalize_clip_peak(
+        &mut self,
+        clip_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_db_edit_dialog(clip_id, DbEdit::Normalize, window, cx);
+    }
+
+    /// 两个「输入 dB」的入口共用一套对话框：标题、范围、默认值不同，写入口相同。
+    fn open_db_edit_dialog(
+        &mut self,
+        clip_id: u64,
+        kind: DbEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project.clip(clip_id).is_none() {
+            return;
+        }
+        let range = kind.range();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(format!("{:.1}", kind.initial()))
+                .placeholder("dB，例如 -3.0")
+        });
+        let focused = Cell::new(false);
+        let view = cx.entity().downgrade();
+
+        window.open_alert_dialog(cx, move |alert, window, cx| {
+            if !focused.replace(true) {
+                input.update(cx, |state, cx| {
+                    state.select_all(window, cx);
+                    state.focus_handle(cx).focus(window, cx);
+                });
+            }
+            alert
+                .confirm()
+                .close_button(true)
+                .title(kind.label())
+                .description(kind.hint(range))
+                .ok_text("应用")
+                .cancel_text("取消")
+                .child(Input::new(&input))
+                .on_ok({
+                    let input = input.clone();
+                    let view = view.clone();
+                    move |_, _, cx| {
+                        let text = input.read(cx).value().trim().to_string();
+                        let Ok(db) = text.parse::<f32>() else {
+                            // 返回 false：不关对话框，让用户接着改。
+                            return false;
+                        };
+                        let (min, max) = range;
+                        if !db.is_finite() || db < min || db > max {
+                            return false;
+                        }
+                        let Some(view) = view.upgrade() else {
+                            return true;
+                        };
+                        view.update(cx, |this, cx| {
+                            this.apply_clip_edit(clip_id, kind.operation(db), cx);
+                        });
+                        true
+                    }
+                })
+        });
+    }
+
     /// 撤销全部样本级编辑：片段长度回到原始素材长度。
     pub(crate) fn clear_clip_edits(&mut self, clip_id: u64, cx: &mut Context<Self>) {
         let Some(clip) = self.project.clip(clip_id) else {
@@ -241,5 +337,52 @@ impl PlayerView {
         }
         self.sync_project();
         self.edit_notice("已清除片段的样本级编辑", cx);
+    }
+}
+
+/// 「输入 dB」的两种样本级操作。范围与文案集中在这里，对话框不必分两份。
+#[derive(Clone, Copy)]
+enum DbEdit {
+    Gain,
+    Normalize,
+}
+
+impl DbEdit {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Gain => "整段增益",
+            Self::Normalize => "峰值规范化",
+        }
+    }
+
+    fn range(self) -> (f32, f32) {
+        match self {
+            Self::Gain => (edit::MIN_EDIT_GAIN_DB, edit::MAX_EDIT_GAIN_DB),
+            Self::Normalize => (edit::MIN_EDIT_GAIN_DB, edit::MAX_NORMALIZE_DB),
+        }
+    }
+
+    fn initial(self) -> f32 {
+        match self {
+            Self::Gain => 0.0,
+            Self::Normalize => -1.0,
+        }
+    }
+
+    /// 说明要讲清作用对象与范围：增益是在样本上乘系数，规范化要测编辑后的峰值。
+    fn hint(self, (min, max): (f32, f32)) -> String {
+        match self {
+            Self::Gain => format!("把整段样本乘以一个增益，范围 {min}–{max} dB；源文件不会改动。"),
+            Self::Normalize => {
+                format!("把片段峰值提到目标电平，范围 {min}–{max} dB；静音片段保持静音。")
+            }
+        }
+    }
+
+    fn operation(self, db: f32) -> EditOperation {
+        match self {
+            Self::Gain => EditOperation::Gain { db },
+            Self::Normalize => EditOperation::Normalize { target_db: db },
+        }
     }
 }

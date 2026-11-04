@@ -270,6 +270,27 @@ impl PlayerView {
                         ))
                         .item(menu_item(
                             &view,
+                            MenuAction::ReverseClipSelection(clip_id),
+                            "反转标尺选区",
+                            None,
+                            !has_selection,
+                        ))
+                        .item(menu_item(
+                            &view,
+                            MenuAction::GainClip(clip_id),
+                            "整段增益…",
+                            None,
+                            false,
+                        ))
+                        .item(menu_item(
+                            &view,
+                            MenuAction::NormalizeClip(clip_id),
+                            "峰值规范化…",
+                            None,
+                            false,
+                        ))
+                        .item(menu_item(
+                            &view,
                             MenuAction::ClearClipEdits(clip_id),
                             format!("清除样本级编辑（{edit_count} 次）"),
                             None,

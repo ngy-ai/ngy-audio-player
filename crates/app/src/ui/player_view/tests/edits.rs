@@ -135,6 +135,48 @@ fn inserting_silence_lengthens_the_clip_and_is_undoable(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn reverse_gain_and_normalize_are_each_one_undo_step(cx: &mut TestAppContext) {
+    let (handle, view, clip_id, rate) = view_with_clip(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            assert!(
+                !this.apply_clip_edit(clip_id, EditOperation::Gain { db: 99.0 }, cx),
+                "越界增益要被 validate 挡掉"
+            );
+            assert!(edits(this).is_empty(), "非法参数不该写进工程");
+            assert!(this.daw_notice.is_some(), "要给出中文提示");
+
+            this.reverse_clip_selection(clip_id, cx);
+            assert_eq!(
+                edits(this),
+                vec![EditOperation::Reverse {
+                    start: rate * 2,
+                    end: rate * 4
+                }],
+                "反转用的是标尺选区映射出的原始素材坐标"
+            );
+            assert_eq!(length(this), rate * 10, "反转不改变长度");
+
+            assert!(this.apply_clip_edit(clip_id, EditOperation::Gain { db: -6.0 }, cx));
+            assert!(this.apply_clip_edit(
+                clip_id,
+                EditOperation::Normalize { target_db: -1.0 },
+                cx
+            ));
+            assert_eq!(edits(this).len(), 3);
+            assert_eq!(length(this), rate * 10, "增益与规范化都不改变长度");
+
+            for _ in 0..3 {
+                this.undo(window, cx);
+            }
+            assert!(edits(this).is_empty(), "三步编辑要能逐步退回");
+            assert_eq!(length(this), rate * 10);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn a_selection_outside_the_clip_is_refused_with_a_hint(cx: &mut TestAppContext) {
     let (handle, view, clip_id, rate) = view_with_clip(cx);
     cx.update_window(handle.into(), |_, _, cx| {

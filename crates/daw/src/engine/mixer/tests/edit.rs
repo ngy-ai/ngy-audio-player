@@ -156,6 +156,31 @@ fn several_edits_compose_in_the_mix() {
 }
 
 #[test]
+fn reversed_and_normalized_edits_match_the_reference() {
+    let edits = [
+        EditOperation::Reverse {
+            start: 100,
+            end: 400,
+        },
+        EditOperation::Normalize { target_db: -6.0 },
+    ];
+    let (path, source, project) = project_with("transform", &edits, 1_000);
+    assert_eq!(project.length(), 1_000, "反转与规范化都不改变长度");
+
+    let mixed = mix_all(&project);
+    let want = expected(&edits, &source, 1_000);
+    assert_samples(&mixed[..want.len()], &want);
+    let peak = want
+        .iter()
+        .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+    assert!(
+        (peak - 10f32.powf(-6.0 / 20.0)).abs() < 1e-3,
+        "规范化后峰值应落在目标附近：{peak}"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn changing_the_edit_list_forces_a_mixer_rebuild() {
     let (path, _, project) = project_with("rebuild", &[], 1_000);
     let mut mixer = mixer(&project, 0);

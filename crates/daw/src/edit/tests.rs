@@ -18,6 +18,11 @@ fn left(pcm: &[f32]) -> Vec<f32> {
     pcm.chunks_exact(2).map(|frame| frame[0]).collect()
 }
 
+fn peak(pcm: &[f32]) -> f32 {
+    pcm.iter()
+        .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
+}
+
 #[test]
 fn no_edits_pass_the_source_through_unchanged() {
     let source = signal(8);
@@ -130,6 +135,125 @@ fn the_cache_cap_follows_the_project_rate() {
     assert_eq!(max_source_frames(48_000), 48_000 * 60);
     assert_eq!(max_source_frames(44_100), 44_100 * 60);
     assert_eq!(MAX_EDIT_SECONDS, 60);
+}
+
+#[test]
+fn reverse_plays_the_source_range_backwards() {
+    let edits = [EditOperation::Reverse { start: 2, end: 5 }];
+    assert_eq!(logical_length(&edits, 8), 8, "反转不改变长度");
+    assert_eq!(
+        left(&apply(&edits, &signal(8), 8)),
+        vec![0.0, 1.0, 4.0, 3.0, 2.0, 5.0, 6.0, 7.0]
+    );
+}
+
+#[test]
+fn reversing_twice_restores_the_source() {
+    let source = signal(16);
+    let once = [EditOperation::Reverse { start: 3, end: 12 }];
+    let twice = [
+        EditOperation::Reverse { start: 3, end: 12 },
+        EditOperation::Reverse { start: 3, end: 12 },
+    ];
+    assert_ne!(apply(&once, &source, 16), source, "反一次应该听得出不同");
+    assert_eq!(apply(&twice, &source, 16), source, "反转两次等于原样");
+}
+
+#[test]
+fn reverse_keeps_source_coordinates_after_a_delete() {
+    // 先删原始素材第 3 帧，再把 [2, 5) 倒过来：输出里的 3 已经不在了，
+    // 剩下的 4、2 依次接在后面。坐标若按「上一步之后」算，这里会错位。
+    let edits = [
+        EditOperation::Delete { start: 3, end: 4 },
+        EditOperation::Reverse { start: 2, end: 5 },
+    ];
+    assert_eq!(
+        left(&apply(&edits, &signal(7), 7)),
+        vec![0.0, 1.0, 4.0, 2.0, 5.0, 6.0]
+    );
+}
+
+#[test]
+fn gain_scales_both_channels() {
+    let edits = [EditOperation::Gain { db: -6.0 }];
+    let factor = 10f32.powf(-6.0 / 20.0);
+    let pcm = apply(&edits, &signal(4), 4);
+    assert_eq!(pcm.len(), 8, "增益不改变长度");
+    for (index, sample) in pcm.iter().enumerate() {
+        let frame = (index / 2) as f32;
+        let want = if index % 2 == 0 { frame } else { -frame } * factor;
+        assert!(
+            (sample - want).abs() < 1e-6,
+            "第 {index} 个样本：{sample} != {want}"
+        );
+    }
+}
+
+#[test]
+fn normalize_raises_the_peak_to_the_target() {
+    let edits = [EditOperation::Normalize { target_db: 0.0 }];
+    let pcm = apply(&edits, &signal(4), 4);
+    assert!((left(&pcm)[3] - 1.0).abs() < 1e-6, "峰值到 0 dB");
+    assert!(
+        (left(&pcm)[1] - 1.0 / 3.0).abs() < 1e-6,
+        "其余样本按同一比例缩放"
+    );
+}
+
+#[test]
+fn normalize_measures_the_edited_content() {
+    // 剪掉最响的 4..8 之后峰值只剩 3，规范化要按剪完的内容算，
+    // 而不是按原始素材算（否则结果会低一截）。
+    let edits = [
+        EditOperation::Trim { start: 0, end: 4 },
+        EditOperation::Normalize { target_db: 0.0 },
+    ];
+    let pcm = apply(&edits, &signal(8), 8);
+    assert_eq!(left(&pcm), vec![0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]);
+}
+
+#[test]
+fn gain_before_normalize_is_overwritten_by_the_target() {
+    let gain_then_normalize = [
+        EditOperation::Gain { db: -6.0 },
+        EditOperation::Normalize { target_db: 0.0 },
+    ];
+    let normalize_then_gain = [
+        EditOperation::Normalize { target_db: 0.0 },
+        EditOperation::Gain { db: -6.0 },
+    ];
+    assert!((peak(&apply(&gain_then_normalize, &signal(4), 4)) - 1.0).abs() < 1e-6);
+    assert!(
+        (peak(&apply(&normalize_then_gain, &signal(4), 4)) - 10f32.powf(-6.0 / 20.0)).abs() < 1e-6,
+        "顺序不同结果就该不同"
+    );
+}
+
+#[test]
+fn normalizing_silence_stays_silent() {
+    let edits = [
+        EditOperation::InsertSilence { at: 0, length: 8 },
+        EditOperation::Normalize { target_db: 0.0 },
+    ];
+    let pcm = apply(&edits, &[], 0);
+    assert_eq!(pcm.len(), 16);
+    assert!(
+        pcm.iter().all(|sample| *sample == 0.0),
+        "不能把静音放大成噪声"
+    );
+}
+
+#[test]
+fn validate_rejects_bad_transform_parameters() {
+    let source_len = 100;
+    assert!(validate(&[EditOperation::Reverse { start: 5, end: 5 }], source_len).is_err());
+    assert!(validate(&[EditOperation::Reverse { start: 0, end: 101 }], source_len).is_err());
+    assert!(validate(&[EditOperation::Gain { db: f32::NAN }], source_len).is_err());
+    assert!(validate(&[EditOperation::Gain { db: 30.0 }], source_len).is_err());
+    assert!(validate(&[EditOperation::Normalize { target_db: 3.0 }], source_len).is_err());
+    assert!(validate(&[EditOperation::Normalize { target_db: -80.0 }], source_len).is_err());
+    assert!(validate(&[EditOperation::Gain { db: -6.0 }], source_len).is_ok());
+    assert!(validate(&[EditOperation::Normalize { target_db: -1.0 }], source_len).is_ok());
 }
 
 #[test]
