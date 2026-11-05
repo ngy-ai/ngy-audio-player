@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::bail;
 
 use ngy_audio_engine::encode::Encoder;
-use ngy_audio_engine::export::{BitDepth, ExportFormat, WavSink};
+use ngy_audio_engine::export::{BitDepth, DEFAULT_BITRATE, ExportFormat, WavSink};
 use ngy_audio_engine::loudness::Meter;
 
 use super::BLOCK_FRAMES;
@@ -84,6 +84,8 @@ pub struct RenderOptions {
     pub depth: BitDepth,
     /// 量化抖动的时机。压缩格式由编码器自己处理，这一项只影响 WAV。
     pub dither: Dither,
+    /// 编码码率（kbps）。只对 AAC / Opus 生效，其余格式按各自的参数编码。
+    pub bitrate_kbps: u16,
     /// 分轨导出。`Some` 时由 [`render_stems`](super::render_stems) 按每一轨各写一个文件，
     /// [`render`] 自己忽略这一项。
     pub stems: Option<StemOptions>,
@@ -96,6 +98,7 @@ impl Default for RenderOptions {
             normalize: Normalize::Off,
             depth: BitDepth::Bits16,
             dither: Dither::Auto,
+            bitrate_kbps: DEFAULT_BITRATE,
             stems: None,
         }
     }
@@ -181,7 +184,12 @@ pub(super) fn render_with_gain(
         );
     }
 
-    let mut encoder = Encoder::create(options.format, project.sample_rate, output)?;
+    let mut encoder = Encoder::create(
+        options.format,
+        project.sample_rate,
+        options.bitrate_kbps,
+        output,
+    )?;
     let result = render_into(
         &mut |block| encoder.write(block),
         project,

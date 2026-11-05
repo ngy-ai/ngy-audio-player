@@ -3,7 +3,7 @@
 //! 只存模式名，具体的目标电平是固定的一套——把它也存进设置文件，
 //! 用户改坏一个数字就会得到「响度 -3 LUFS」这种离谱结果。
 
-use ngy_audio_engine::export::BitDepth;
+use ngy_audio_engine::export::{BITRATES, BitDepth, DEFAULT_BITRATE};
 use ngy_daw::engine::{Dither, Normalize};
 
 use super::super::settings::read_setting;
@@ -72,6 +72,38 @@ pub(in crate::ui::player_view) fn saved_depth() -> BitDepth {
     match read_setting("daw.export.depth").as_deref() {
         Some("24") => BitDepth::Bits24,
         _ => BitDepth::Bits16,
+    }
+}
+
+/// 码率轮换：128 → 192 → 256 → 128。
+pub(in crate::ui::player_view) fn next_bitrate(bitrate: u16) -> u16 {
+    let index = BITRATES
+        .iter()
+        .position(|value| *value == bitrate)
+        .unwrap_or(1);
+    BITRATES[(index + 1) % BITRATES.len()]
+}
+
+/// 码率只对按码率编码的格式有意义，标题里写明，省得以为它对 WAV 也生效。
+pub(in crate::ui::player_view) fn bitrate_menu_label(bitrate: u16) -> String {
+    format!("导出码率（AAC / Opus）：{bitrate} kbps")
+}
+
+/// 设置文件里的值。
+pub(in crate::ui::player_view) fn bitrate_setting(bitrate: u16) -> &'static str {
+    match bitrate {
+        128 => "128",
+        256 => "256",
+        _ => "192",
+    }
+}
+
+/// 启动时读回上次选的码率。认不出来的值退回默认。
+pub(in crate::ui::player_view) fn saved_bitrate() -> u16 {
+    match read_setting("daw.export.bitrate").as_deref() {
+        Some("128") => 128,
+        Some("256") => 256,
+        _ => DEFAULT_BITRATE,
     }
 }
 

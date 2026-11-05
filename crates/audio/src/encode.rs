@@ -28,9 +28,12 @@ pub struct Encoder {
 
 impl Encoder {
     /// 起一个 ffmpeg 进程，准备接收 `rate` 采样率的 2 声道交错 `f32`。
+    ///
+    /// `bitrate_kbps` 只对 AAC / Opus 生效，其余格式按各自的参数编码。
     pub fn create(
         format: ExportFormat,
         rate: u32,
+        bitrate_kbps: u16,
         output: impl Into<PathBuf>,
     ) -> anyhow::Result<Self> {
         if format == ExportFormat::Wav {
@@ -53,7 +56,7 @@ impl Encoder {
             .args(["-f", "f32le", "-ar", rate.as_str(), "-ac", "2"])
             .arg("-i")
             .arg("pipe:0")
-            .args(format.codec_args())
+            .args(format.codec_args(bitrate_kbps))
             .arg(&output)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -126,6 +129,7 @@ impl Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::export::DEFAULT_BITRATE;
 
     fn tone(seconds: f32, rate: u32) -> Vec<f32> {
         let frames = (rate as f32 * seconds) as usize;
@@ -149,7 +153,8 @@ mod tests {
             return;
         }
         let output = temp_output("stream.flac");
-        let mut encoder = Encoder::create(ExportFormat::Flac, 48_000, &output).unwrap();
+        let mut encoder =
+            Encoder::create(ExportFormat::Flac, 48_000, DEFAULT_BITRATE, &output).unwrap();
         // 按混音块的粒度喂，和真实路径一样不整首缓冲。
         for block in tone(1.0, 48_000).chunks(512 * 2) {
             encoder.write(block).unwrap();
@@ -169,7 +174,8 @@ mod tests {
             return;
         }
         let output = temp_output("abort.flac");
-        let mut encoder = Encoder::create(ExportFormat::Flac, 48_000, &output).unwrap();
+        let mut encoder =
+            Encoder::create(ExportFormat::Flac, 48_000, DEFAULT_BITRATE, &output).unwrap();
         encoder.write(&tone(0.1, 48_000)).unwrap();
         encoder.abort();
         assert!(!output.exists(), "放弃编码不该留下半截文件");
@@ -177,12 +183,80 @@ mod tests {
 
     #[test]
     fn wav_does_not_go_through_the_encoder() {
-        let Err(error) = Encoder::create(ExportFormat::Wav, 48_000, temp_output("raw.wav")) else {
+        let Err(error) = Encoder::create(
+            ExportFormat::Wav,
+            48_000,
+            DEFAULT_BITRATE,
+            temp_output("raw.wav"),
+        ) else {
             panic!("WAV 不该走编码器");
         };
         assert!(
             format!("{error:#}").contains("直接写"),
             "错误信息：{error:#}"
+        );
+    }
+
+    /// 每个压缩格式都要能被本程序自己解回来：导出完打不开等于没导出。
+    #[test]
+    fn every_ffmpeg_format_can_be_decoded_back() {
+        for target in [
+            ExportFormat::Flac,
+            ExportFormat::Mp3,
+            ExportFormat::Ogg,
+            ExportFormat::Aac,
+            ExportFormat::Opus,
+        ] {
+            if !target.available() {
+                eprintln!("跳过 {}：本机 ffmpeg 没有对应编码器", target.label());
+                continue;
+            }
+            let output = temp_output(&format!("back.{}", target.extension()));
+            let mut encoder = Encoder::create(target, 48_000, DEFAULT_BITRATE, &output).unwrap();
+            for block in tone(1.0, 48_000).chunks(512 * 2) {
+                encoder.write(block).unwrap();
+            }
+            encoder.finish().unwrap();
+
+            let mut decoder = crate::decode::open(&output, 48_000).unwrap();
+            let mut frames = 0usize;
+            while let Some(chunk) = decoder.next_chunk().unwrap() {
+                frames += chunk.len() / 2;
+            }
+            // 编码器前后各有几十毫秒的延迟，不苛求精确到帧。
+            assert!(
+                frames > 48_000 * 4 / 5,
+                "{} 只解回 {frames} 帧，不到 0.8 秒",
+                target.label()
+            );
+            let _ = std::fs::remove_file(&output);
+        }
+    }
+
+    #[test]
+    fn higher_bitrate_makes_a_bigger_file() {
+        if !ExportFormat::Aac.available() {
+            eprintln!("跳过：本机 ffmpeg 没有 aac 编码器");
+            return;
+        }
+        let encode = |bitrate: u16| {
+            let output = temp_output(&format!("rate-{bitrate}.aac"));
+            let mut encoder = Encoder::create(ExportFormat::Aac, 48_000, bitrate, &output).unwrap();
+            for block in tone(1.0, 48_000).chunks(512 * 2) {
+                encoder.write(block).unwrap();
+            }
+            encoder.finish().unwrap();
+            let len = std::fs::metadata(&output).unwrap().len();
+            let _ = std::fs::remove_file(&output);
+            len
+        };
+
+        let low = encode(128);
+        let high = encode(256);
+        eprintln!("128 kbps → {low} 字节，256 kbps → {high} 字节");
+        assert!(
+            high > low * 3 / 2,
+            "256 kbps 应当明显大于 128 kbps：{low} → {high}"
         );
     }
 }

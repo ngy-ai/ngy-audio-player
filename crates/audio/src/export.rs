@@ -57,6 +57,12 @@ impl BitDepth {
     }
 }
 
+/// 可选的编码码率（kbps）。只对按码率编码的格式（AAC / Opus）有意义。
+pub const BITRATES: [u16; 3] = [128, 192, 256];
+
+/// 默认码率。192 kbps 在 AAC / Opus 上都是「听不出明显损失」的常用档。
+pub const DEFAULT_BITRATE: u16 = 192;
+
 /// 导出目标格式。
 ///
 /// WAV 由本程序直接写；其余格式交给系统 ffmpeg 编码——自己实现 FLAC / MP3
@@ -68,10 +74,19 @@ pub enum ExportFormat {
     Flac,
     Mp3,
     Ogg,
+    Aac,
+    Opus,
 }
 
 impl ExportFormat {
-    pub const ALL: [Self; 4] = [Self::Wav, Self::Flac, Self::Mp3, Self::Ogg];
+    pub const ALL: [Self; 6] = [
+        Self::Wav,
+        Self::Flac,
+        Self::Mp3,
+        Self::Ogg,
+        Self::Aac,
+        Self::Opus,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -79,6 +94,8 @@ impl ExportFormat {
             Self::Flac => "FLAC",
             Self::Mp3 => "MP3",
             Self::Ogg => "OGG",
+            Self::Aac => "AAC",
+            Self::Opus => "OPUS",
         }
     }
 
@@ -88,6 +105,8 @@ impl ExportFormat {
             Self::Flac => "flac",
             Self::Mp3 => "mp3",
             Self::Ogg => "ogg",
+            Self::Aac => "aac",
+            Self::Opus => "opus",
         }
     }
 
@@ -98,7 +117,14 @@ impl ExportFormat {
             Self::Flac => Some("flac"),
             Self::Mp3 => Some("libmp3lame"),
             Self::Ogg => Some("libvorbis"),
+            Self::Aac => Some("aac"),
+            Self::Opus => Some("libopus"),
         }
+    }
+
+    /// 这个格式是不是靠码率（而不是质量档）决定体积。
+    pub fn uses_bitrate(self) -> bool {
+        matches!(self, Self::Aac | Self::Opus)
     }
 
     /// 这台机器现在能不能导出这个格式。
@@ -110,16 +136,32 @@ impl ExportFormat {
     }
 
     /// 交给 ffmpeg 的编码参数。`encode` 模块的流式编码器也用它，保持两边一致。
-    pub(crate) fn codec_args(self) -> &'static [&'static str] {
-        match self {
-            Self::Wav => &[],
-            Self::Flac => &["-c:a", "flac", "-compression_level", "5"],
+    ///
+    /// `bitrate_kbps` 只在 [`Self::uses_bitrate`] 的格式上生效，其余格式忽略它。
+    pub(crate) fn codec_args(self, bitrate_kbps: u16) -> Vec<String> {
+        let mut args: Vec<String> = match self {
+            Self::Wav => Vec::new(),
+            Self::Flac => ["-c:a", "flac", "-compression_level", "5"]
+                .map(str::to_string)
+                .to_vec(),
             // VBR 质量档：比固定码率省事，音质也更稳。
-            Self::Mp3 => &["-c:a", "libmp3lame", "-q:a", "2"],
+            Self::Mp3 => ["-c:a", "libmp3lame", "-q:a", "2"]
+                .map(str::to_string)
+                .to_vec(),
             // Ogg 的页头带一个随机 bitstream 序列号，同一份输入编两次字节就不同了。
             // `bitexact` 让它用固定值，导出才能复现（同一工程两次导出结果一致）。
-            Self::Ogg => &["-c:a", "libvorbis", "-q:a", "6", "-fflags", "+bitexact"],
+            Self::Ogg => ["-c:a", "libvorbis", "-q:a", "6", "-fflags", "+bitexact"]
+                .map(str::to_string)
+                .to_vec(),
+            Self::Aac => vec!["-c:a".into(), "aac".into()],
+            Self::Opus => vec!["-c:a".into(), "libopus".into()],
+        };
+        if self.uses_bitrate() {
+            // 设置文件是可以手改的，别让一个离谱的数字变成 ffmpeg 的报错。
+            args.push("-b:a".into());
+            args.push(format!("{}k", bitrate_kbps.clamp(64, 512)));
         }
+        args
     }
 }
 
@@ -185,15 +227,21 @@ pub fn export(
         return Err(error);
     }
 
-    let encoded = transcode(&temp, plan.format, &plan.output);
+    let encoded = transcode(&temp, plan.format, DEFAULT_BITRATE, &plan.output);
     let _ = std::fs::remove_file(&temp);
     encoded
 }
 
 /// 把一个已经写好的 WAV 转成 `format`。WAV 不用转，直接返回。
 ///
+/// `bitrate_kbps` 只对 AAC / Opus 生效，其余格式忽略。
 /// ffmpeg 失败时顺手删掉 `output`：留一个打不开的文件，用户会以为导出成功了。
-pub fn transcode(wav: &Path, format: ExportFormat, output: &Path) -> anyhow::Result<()> {
+pub fn transcode(
+    wav: &Path,
+    format: ExportFormat,
+    bitrate_kbps: u16,
+    output: &Path,
+) -> anyhow::Result<()> {
     if format == ExportFormat::Wav {
         return Ok(());
     }
@@ -210,7 +258,7 @@ pub fn transcode(wav: &Path, format: ExportFormat, output: &Path) -> anyhow::Res
     command
         .args(["-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(wav)
-        .args(format.codec_args())
+        .args(format.codec_args(bitrate_kbps))
         .arg(output);
     let status = command
         .status()
@@ -538,6 +586,38 @@ mod tests {
         assert_eq!(fade_factor(99, 100, 0, 10), 0.1);
         assert_eq!(fade_factor(100, 100, 0, 10), 0.0);
         assert_eq!(fade_factor(10, 100, 0, 10), 1.0);
+    }
+
+    #[test]
+    fn bitrate_args_only_apply_to_bitrate_formats() {
+        let aac = ExportFormat::Aac.codec_args(192);
+        assert!(aac.iter().any(|arg| arg == "-b:a"), "{aac:?}");
+        assert!(aac.iter().any(|arg| arg == "192k"), "{aac:?}");
+
+        // 设置文件是可以手改的，离谱的数字要夹回合理范围再交给 ffmpeg。
+        let opus = ExportFormat::Opus.codec_args(9_999);
+        assert!(opus.iter().any(|arg| arg == "512k"), "{opus:?}");
+
+        // 走质量档的格式不该带上码率参数。
+        for target in [ExportFormat::Flac, ExportFormat::Mp3, ExportFormat::Ogg] {
+            let args = target.codec_args(192);
+            assert!(
+                !args.iter().any(|arg| arg == "-b:a"),
+                "{target:?}: {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_export_format_has_a_distinct_extension() {
+        let mut extensions: Vec<&str> = ExportFormat::ALL
+            .iter()
+            .map(|target| target.extension())
+            .collect();
+        let count = extensions.len();
+        extensions.sort_unstable();
+        extensions.dedup();
+        assert_eq!(extensions.len(), count, "导出格式的扩展名撞了");
     }
 
     #[test]

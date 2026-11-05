@@ -11,7 +11,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use ngy_audio_engine::export::BitDepth;
+use ngy_audio_engine::export::{BitDepth, ExportFormat};
 use ngy_daw::engine::Normalize;
 
 use crate::shell;
@@ -19,9 +19,9 @@ use crate::shell;
 use super::settings::write_setting;
 use super::timeline::{FadeEdge, ViewMode};
 use super::timeline_export::{
-    depth_menu_label, depth_setting, dither_menu_label, dither_setting, next_depth, next_dither,
-    next_normalize, normalize_menu_label, normalize_setting, stem_bus_menu_label, stem_bus_setting,
-    stems_menu_label, stems_setting,
+    bitrate_menu_label, bitrate_setting, depth_menu_label, depth_setting, dither_menu_label,
+    dither_setting, next_bitrate, next_depth, next_dither, next_normalize, normalize_menu_label,
+    normalize_setting, stem_bus_menu_label, stem_bus_setting, stems_menu_label, stems_setting,
 };
 use super::view::PlayerView;
 
@@ -37,6 +37,26 @@ fn speed_label(speed: f32) -> String {
         format!("{speed:.0}×")
     } else {
         format!("{speed:.2}×")
+    }
+}
+
+/// 菜单里的一行状态：这台机器现在能把工程导成哪些格式。
+///
+/// 缺 ffmpeg 或编码器时，保存框里选到不可用的格式只会得到一次失败的渲染；
+/// 提前写清楚，用户就不用点进去才知道。
+fn available_export_formats() -> String {
+    let available: Vec<&str> = ExportFormat::ALL
+        .iter()
+        .filter(|format| format.available())
+        .map(|format| format.label())
+        .collect();
+    if available.len() == 1 {
+        format!(
+            "可用导出格式：{}（其余格式需要 ffmpeg 及其编码器）",
+            available[0]
+        )
+    } else {
+        format!("可用导出格式：{}", available.join(" / "))
     }
 }
 
@@ -154,6 +174,11 @@ impl PlayerView {
             MenuAction::CycleExportDepth => {
                 self.export_depth = next_depth(self.export_depth);
                 write_setting("daw.export.depth", depth_setting(self.export_depth));
+                cx.notify();
+            }
+            MenuAction::CycleExportBitrate => {
+                self.export_bitrate = next_bitrate(self.export_bitrate);
+                write_setting("daw.export.bitrate", bitrate_setting(self.export_bitrate));
                 cx.notify();
             }
             MenuAction::CycleExportDither => {
@@ -349,9 +374,11 @@ impl PlayerView {
         // 菜单项只能拿 `Copy` 的值，勾选状态在建菜单时就得读出来。
         let export_normalize = self.export_normalize;
         let export_depth = self.export_depth;
+        let export_bitrate = self.export_bitrate;
         let export_stems = self.export_stems;
         let export_stem_bus = self.stem_include_bus;
         let export_dither = self.export_dither;
+        let available_export = available_export_formats();
         let file_menu = top("menu-file-button", "文件").dropdown_menu(move |menu, _, _| {
             menu.item(menu_item(
                 &file_view,
@@ -404,6 +431,13 @@ impl PlayerView {
             ))
             .item(menu_item(
                 &file_view,
+                MenuAction::CycleExportBitrate,
+                bitrate_menu_label(export_bitrate),
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
                 MenuAction::CycleExportDither,
                 dither_menu_label(export_dither),
                 None,
@@ -427,6 +461,8 @@ impl PlayerView {
                 )
                 .disabled(!export_stems),
             )
+            // 纯状态行：告诉用户这台机器上哪些格式真的能导。
+            .item(PopupMenuItem::new(available_export.clone()).disabled(true))
             .item(menu_item(
                 &file_view,
                 MenuAction::RevealLastExport,

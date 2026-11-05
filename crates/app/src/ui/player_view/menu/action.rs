@@ -22,6 +22,8 @@ pub(in crate::ui::player_view) enum MenuAction {
     CycleExportNormalize,
     /// 在 16 bit 与 24 bit 之间切换 WAV 导出的位深。
     CycleExportDepth,
+    /// 在 128 / 192 / 256 kbps 之间轮换 AAC / Opus 的编码码率。
+    CycleExportBitrate,
     /// 在「自动 / 始终开 / 关闭」之间切换量化抖动。
     CycleExportDither,
     /// 导出成「每轨一个文件」，而不是混成一份。

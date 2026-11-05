@@ -15,10 +15,10 @@ mod settings;
 
 pub(super) use job::RenderJob;
 pub(super) use settings::{
-    depth_menu_label, depth_setting, dither_menu_label, dither_setting, next_depth, next_dither,
-    next_normalize, normalize_menu_label, normalize_setting, saved_depth, saved_dither,
-    saved_normalize, saved_stem_bus, saved_stems, stem_bus_menu_label, stem_bus_setting,
-    stems_menu_label, stems_setting,
+    bitrate_menu_label, bitrate_setting, depth_menu_label, depth_setting, dither_menu_label,
+    dither_setting, next_bitrate, next_depth, next_dither, next_normalize, normalize_menu_label,
+    normalize_setting, saved_bitrate, saved_depth, saved_dither, saved_normalize, saved_stem_bus,
+    saved_stems, stem_bus_menu_label, stem_bus_setting, stems_menu_label, stems_setting,
 };
 
 #[cfg(test)]

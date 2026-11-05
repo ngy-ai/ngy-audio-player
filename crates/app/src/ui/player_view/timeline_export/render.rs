@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use gpui_kit::*;
 
+use ngy_audio_engine::export::ExportFormat;
 use ngy_daw::engine::{Normalize, RenderOptions, StemOptions};
 use ngy_daw::time::frames_to_seconds;
 
@@ -64,13 +65,13 @@ impl PlayerView {
             let picked = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut dialog = rfd::FileDialog::new()
-                        .set_title("导出工程")
-                        .add_filter("WAV（无损）", &["wav"])
-                        .add_filter("FLAC", &["flac"])
-                        .add_filter("MP3", &["mp3"])
-                        .add_filter("OGG", &["ogg"])
-                        .set_file_name(suggested);
+                    let mut dialog = rfd::FileDialog::new().set_title("导出工程");
+                    // 只列这台机器真能编码的格式：选一个缺编码器的格式再失败一次没意义。
+                    // 探测结果有进程内缓存，不会每次点导出都起进程。
+                    for format in ExportFormat::ALL.iter().filter(|format| format.available()) {
+                        dialog = dialog.add_filter(format.label(), &[format.extension()]);
+                    }
+                    let mut dialog = dialog.set_file_name(suggested);
                     if let Some(directory) = directory {
                         dialog = dialog.set_directory(directory);
                     }
@@ -117,6 +118,7 @@ impl PlayerView {
             normalize: self.export_normalize,
             depth: self.export_depth,
             dither: self.export_dither,
+            bitrate_kbps: self.export_bitrate,
             stems: stems.then_some(StemOptions { include_bus }),
         };
 

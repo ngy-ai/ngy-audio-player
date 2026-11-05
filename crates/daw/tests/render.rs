@@ -384,3 +384,50 @@ fn the_same_project_renders_ogg_byte_identical_twice() {
     let _ = std::fs::remove_file(&first);
     let _ = std::fs::remove_file(&second);
 }
+
+#[test]
+fn opus_export_can_be_decoded_back() {
+    if !ExportFormat::Opus.available() {
+        eprintln!("跳过：本机 ffmpeg 没有 libopus 编码器");
+        return;
+    }
+    let Some(tone) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+
+    let mut project = Project::new("Opus", RATE);
+    let track = project.add_track("A");
+    project.add_clip(track, Clip::new(tone, 0, RATE as u64));
+
+    // Opus 只认 8/12/16/24/48 kHz：工程就是 48 kHz，正好不用额外重采样。
+    let options = RenderOptions {
+        format: ExportFormat::Opus,
+        bitrate_kbps: 128,
+        ..Default::default()
+    };
+    let output = temp_output("opus").with_extension("opus");
+    render(
+        &project,
+        None,
+        &output,
+        options,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+
+    // 导出完能被本程序自己解回来，才算真的导出成功。
+    let mut decoder = decode::open(&output, RATE).unwrap();
+    let mut frames = 0usize;
+    while let Some(chunk) = decoder.next_chunk().unwrap() {
+        frames += chunk.len() / 2;
+    }
+    // 编码器有几十毫秒的延迟，不苛求精确到帧。
+    assert!(
+        frames > RATE as usize * 4 / 5,
+        "Opus 只解回 {frames} 帧，不到 0.8 秒"
+    );
+
+    let _ = std::fs::remove_file(&output);
+}

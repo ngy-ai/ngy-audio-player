@@ -147,6 +147,8 @@ pub struct PlayerView {
     pub(super) export_normalize: Normalize,
     /// WAV 导出的位深。同样存进设置。
     pub(super) export_depth: BitDepth,
+    /// AAC / Opus 的编码码率（kbps）。同样存进设置。
+    pub(super) export_bitrate: u16,
     /// 分轨导出：每条音频轨各写一个文件，而不是混成一份。
     pub(super) export_stems: bool,
     /// 分轨要不要连带下游总线与主链。关着是「推子后、发送前、不含总线」。
@@ -413,6 +415,7 @@ impl PlayerView {
             loop_sync_pending: false,
             export_normalize: super::timeline_export::saved_normalize(),
             export_depth: super::timeline_export::saved_depth(),
+            export_bitrate: super::timeline_export::saved_bitrate(),
             export_stems: super::timeline_export::saved_stems(),
             stem_include_bus: super::timeline_export::saved_stem_bus(),
             // 吸附默认开：绝大多数拖动都该对齐，关掉要走菜单。
