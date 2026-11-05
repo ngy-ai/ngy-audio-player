@@ -135,6 +135,24 @@ pub(in crate::ui::player_view) fn saved_dither() -> Dither {
     }
 }
 
+/// 分段导出要不要带上第一个标记之前的头部。默认不带：
+/// 那段通常是空白、试音或倒数，单独出一个文件反而要再删。
+pub(in crate::ui::player_view) fn saved_segment_head() -> bool {
+    read_setting("daw.export.segment-head").as_deref() == Some("1")
+}
+
+pub(in crate::ui::player_view) fn segment_head_setting(on: bool) -> &'static str {
+    if on { "1" } else { "0" }
+}
+
+pub(in crate::ui::player_view) fn segment_head_menu_label(on: bool) -> &'static str {
+    if on {
+        "分段导出：包含头部"
+    } else {
+        "分段导出：不含头部"
+    }
+}
+
 /// 分轨导出开关。默认关：一次写多个文件是少数场景，
 /// 留在上次的状态就好，别让用户点一次导出突然多出一堆文件。
 pub(in crate::ui::player_view) fn saved_stems() -> bool {

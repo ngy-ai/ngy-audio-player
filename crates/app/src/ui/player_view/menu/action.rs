@@ -16,6 +16,10 @@ pub(in crate::ui::player_view) enum MenuAction {
     SaveProject,
     /// 时间线：把整份工程或选区离线混成音频文件。
     RenderProject,
+    /// 按标记把工程切成多个文件分别导出。
+    RenderSegments,
+    /// 分段导出是否包含第一个标记之前的头部。
+    ToggleSegmentHead,
     /// 精确输入导出区间的起点与终点。
     SetExportRange,
     /// 在「关闭 → 峰值 → 响度」之间轮换导出归一化方式。

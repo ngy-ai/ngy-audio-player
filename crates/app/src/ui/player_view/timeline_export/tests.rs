@@ -9,7 +9,9 @@ use ngy_daw::engine::Dither;
 
 use super::paths::normalize_target;
 use super::range::{range_from_pixels, range_from_seconds};
-use super::settings::{bitrate_setting, dither_setting, next_bitrate, next_dither};
+use super::settings::{
+    bitrate_setting, dither_setting, next_bitrate, next_dither, segment_head_setting,
+};
 
 // `gpui_kit` 也有一个 `test` 属性，glob 导入后会盖掉 std 的 `#[test]`。
 use core::prelude::v1::test;
@@ -166,6 +168,12 @@ fn bitrate_cycle_walks_all_steps() {
 #[test]
 fn bitrate_settings_are_stable_strings() {
     assert_eq!(BITRATES.map(bitrate_setting), ["128", "192", "256"]);
+}
+
+#[test]
+fn segment_head_setting_is_a_flag() {
+    assert_eq!(segment_head_setting(false), "0");
+    assert_eq!(segment_head_setting(true), "1");
 }
 
 #[test]

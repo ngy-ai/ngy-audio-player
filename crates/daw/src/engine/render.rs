@@ -387,7 +387,7 @@ fn write_wav(
     }
 }
 
-fn render_into(
+pub(super) fn render_into(
     write: &mut impl FnMut(&[f32]) -> anyhow::Result<()>,
     project: &Project,
     start: Frames,

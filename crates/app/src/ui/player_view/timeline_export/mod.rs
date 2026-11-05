@@ -11,14 +11,16 @@ mod job;
 mod paths;
 mod range;
 mod render;
+mod segments;
 mod settings;
 
 pub(super) use job::RenderJob;
 pub(super) use settings::{
     bitrate_menu_label, bitrate_setting, depth_menu_label, depth_setting, dither_menu_label,
     dither_setting, next_bitrate, next_depth, next_dither, next_normalize, normalize_menu_label,
-    normalize_setting, saved_bitrate, saved_depth, saved_dither, saved_normalize, saved_stem_bus,
-    saved_stems, stem_bus_menu_label, stem_bus_setting, stems_menu_label, stems_setting,
+    normalize_setting, saved_bitrate, saved_depth, saved_dither, saved_normalize,
+    saved_segment_head, saved_stem_bus, saved_stems, segment_head_menu_label, segment_head_setting,
+    stem_bus_menu_label, stem_bus_setting, stems_menu_label, stems_setting,
 };
 
 #[cfg(test)]

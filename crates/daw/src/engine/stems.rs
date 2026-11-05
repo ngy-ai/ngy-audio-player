@@ -171,7 +171,7 @@ fn stem_path(
 }
 
 /// 文件名里替掉两个平台都不认的字符；空名字给一个兜底，别生成以点开头的隐藏文件。
-fn safe_stem(name: &str, fallback: &str) -> String {
+pub(super) fn safe_stem(name: &str, fallback: &str) -> String {
     let trimmed = name.trim();
     let raw = if trimmed.is_empty() {
         fallback

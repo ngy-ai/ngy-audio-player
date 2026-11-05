@@ -21,7 +21,8 @@ use super::timeline::{FadeEdge, ViewMode};
 use super::timeline_export::{
     bitrate_menu_label, bitrate_setting, depth_menu_label, depth_setting, dither_menu_label,
     dither_setting, next_bitrate, next_depth, next_dither, next_normalize, normalize_menu_label,
-    normalize_setting, stem_bus_menu_label, stem_bus_setting, stems_menu_label, stems_setting,
+    normalize_setting, segment_head_menu_label, segment_head_setting, stem_bus_menu_label,
+    stem_bus_setting, stems_menu_label, stems_setting,
 };
 use super::view::PlayerView;
 
@@ -162,6 +163,15 @@ impl PlayerView {
             MenuAction::OpenProject => self.open_project_dialog(window, cx),
             MenuAction::SaveProject => self.save_project_dialog(window, cx),
             MenuAction::RenderProject => self.render_project_dialog(window, cx),
+            MenuAction::RenderSegments => self.render_segments_dialog(window, cx),
+            MenuAction::ToggleSegmentHead => {
+                self.export_segment_head = !self.export_segment_head;
+                write_setting(
+                    "daw.export.segment-head",
+                    segment_head_setting(self.export_segment_head),
+                );
+                cx.notify();
+            }
             MenuAction::SetExportRange => self.open_export_range_dialog(window, cx),
             MenuAction::CycleExportNormalize => {
                 self.export_normalize = next_normalize(self.export_normalize);
@@ -375,6 +385,7 @@ impl PlayerView {
         let export_normalize = self.export_normalize;
         let export_depth = self.export_depth;
         let export_bitrate = self.export_bitrate;
+        let export_segment_head = self.export_segment_head;
         let export_stems = self.export_stems;
         let export_stem_bus = self.stem_include_bus;
         let export_dither = self.export_dither;
@@ -407,6 +418,20 @@ impl PlayerView {
                 "导出工程…",
                 None,
                 false,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::RenderSegments,
+                "按标记分段导出…",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::ToggleSegmentHead,
+                segment_head_menu_label(export_segment_head),
+                None,
+                export_segment_head,
             ))
             .item(menu_item(
                 &file_view,
