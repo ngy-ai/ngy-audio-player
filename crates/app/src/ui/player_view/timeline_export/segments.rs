@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use gpui_kit::*;
 
 use ngy_audio_engine::export::ExportFormat;
-use ngy_daw::engine::{SegmentOptions, render_segments, segment_plan};
+use ngy_daw::engine::{RenderOptions, SegmentOptions, render_segments, segment_plan};
 
 use super::super::view::PlayerView;
 use super::job::RenderJob;
@@ -87,12 +87,18 @@ impl PlayerView {
             Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
             _ => PathBuf::from("."),
         };
+        // 预设在这里只提供归一化 / 位深 / 抖动 / 码率：分段导出一次写多个文件，
+        // 格式仍由保存框决定，免得改了扩展名又和选的过滤器对不上。
+        let preset = self.render_preset.apply(RenderOptions {
+            format,
+            ..Default::default()
+        });
         let options = SegmentOptions {
             format,
-            depth: self.export_depth,
-            dither: self.export_dither,
-            bitrate_kbps: self.export_bitrate,
-            normalize: self.export_normalize,
+            depth: preset.depth,
+            dither: preset.dither,
+            bitrate_kbps: preset.bitrate_kbps,
+            normalize: preset.normalize,
             include_head: self.export_segment_head,
         };
         let project = self.project.clone();

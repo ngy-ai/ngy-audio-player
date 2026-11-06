@@ -102,25 +102,31 @@ impl PlayerView {
 
     fn start_render(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // 保存框里可能没写扩展名，也可能写了个不认识的：一律按 WAV 收尾。
-        let (path, format) = normalize_target(path);
-        if !format.available() {
-            self.export_notice(format!(
-                "导出 {} 需要 ffmpeg 带 {} 编码器；没装时只能导出 WAV",
-                format.label(),
-                format.encoder().unwrap_or("对应")
-            ));
-            return;
-        }
+        let (picked, picked_format) = normalize_target(path);
         let stems = self.export_stems;
         let include_bus = self.stem_include_bus;
-        let options = RenderOptions {
-            format,
+        let manual = RenderOptions {
+            format: picked_format,
             normalize: self.export_normalize,
             depth: self.export_depth,
             dither: self.export_dither,
             bitrate_kbps: self.export_bitrate,
+            output_rate: None,
+            true_peak_ceiling_db: None,
             stems: stems.then_some(StemOptions { include_bus }),
         };
+        // 预设只在导出这一刻覆盖选项，工程的任何字段都不动。
+        let options = self.render_preset.apply(manual);
+        if !options.format.available() {
+            self.export_notice(format!(
+                "导出 {} 需要 ffmpeg 带 {} 编码器；没装时只能导出 WAV",
+                options.format.label(),
+                options.format.encoder().unwrap_or("对应")
+            ));
+            return;
+        }
+        // 预设可能换了格式，扩展名要跟着改，免得 `.wav` 里装的是 AAC。
+        let path = picked.with_extension(options.format.extension());
 
         let project = self.project.clone();
         // 分轨是一条音频轨一个文件，提示里要说清会出几个。
@@ -198,7 +204,7 @@ impl PlayerView {
                         } else {
                             format!(
                                 "已导出 {}{}：{}",
-                                format.label(),
+                                options.format.label(),
                                 if options.normalize == Normalize::Off {
                                     ""
                                 } else {

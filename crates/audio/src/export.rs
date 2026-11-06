@@ -122,9 +122,11 @@ impl ExportFormat {
         }
     }
 
-    /// 这个格式是不是靠码率（而不是质量档）决定体积。
+    /// 这个格式是不是靠码率（而不是质量档 / 无损）决定体积。
+    ///
+    /// MP3 也在这里：播客预设要明确的 192 kbps，VBR 质量档给不出这个保证。
     pub fn uses_bitrate(self) -> bool {
-        matches!(self, Self::Aac | Self::Opus)
+        matches!(self, Self::Mp3 | Self::Aac | Self::Opus)
     }
 
     /// 这台机器现在能不能导出这个格式。
@@ -144,10 +146,7 @@ impl ExportFormat {
             Self::Flac => ["-c:a", "flac", "-compression_level", "5"]
                 .map(str::to_string)
                 .to_vec(),
-            // VBR 质量档：比固定码率省事，音质也更稳。
-            Self::Mp3 => ["-c:a", "libmp3lame", "-q:a", "2"]
-                .map(str::to_string)
-                .to_vec(),
+            Self::Mp3 => ["-c:a", "libmp3lame"].map(str::to_string).to_vec(),
             // Ogg 的页头带一个随机 bitstream 序列号，同一份输入编两次字节就不同了。
             // `bitexact` 让它用固定值，导出才能复现（同一工程两次导出结果一致）。
             Self::Ogg => ["-c:a", "libvorbis", "-q:a", "6", "-fflags", "+bitexact"]
@@ -598,8 +597,11 @@ mod tests {
         let opus = ExportFormat::Opus.codec_args(9_999);
         assert!(opus.iter().any(|arg| arg == "512k"), "{opus:?}");
 
-        // 走质量档的格式不该带上码率参数。
-        for target in [ExportFormat::Flac, ExportFormat::Mp3, ExportFormat::Ogg] {
+        let mp3 = ExportFormat::Mp3.codec_args(192);
+        assert!(mp3.iter().any(|arg| arg == "192k"), "{mp3:?}");
+
+        // 无损与质量档的格式不该带上码率参数。
+        for target in [ExportFormat::Flac, ExportFormat::Ogg] {
             let args = target.codec_args(192);
             assert!(
                 !args.iter().any(|arg| arg == "-b:a"),

@@ -5,12 +5,13 @@
 use std::path::PathBuf;
 
 use ngy_audio_engine::export::{BITRATES, DEFAULT_BITRATE, ExportFormat};
-use ngy_daw::engine::Dither;
+use ngy_daw::engine::{CustomPreset, Dither, RenderPreset};
 
 use super::paths::normalize_target;
 use super::range::{range_from_pixels, range_from_seconds};
 use super::settings::{
-    bitrate_setting, dither_setting, next_bitrate, next_dither, segment_head_setting,
+    bitrate_setting, dither_setting, next_bitrate, next_dither, next_preset, preset_setting,
+    segment_head_setting,
 };
 
 // `gpui_kit` 也有一个 `test` 属性，glob 导入后会盖掉 std 的 `#[test]`。
@@ -168,6 +169,28 @@ fn bitrate_cycle_walks_all_steps() {
 #[test]
 fn bitrate_settings_are_stable_strings() {
     assert_eq!(BITRATES.map(bitrate_setting), ["128", "192", "256"]);
+}
+
+#[test]
+fn preset_cycle_walks_all_modes() {
+    let mut preset = RenderPreset::Manual;
+    let mut seen = vec![preset_setting(preset)];
+    for _ in 0..4 {
+        preset = next_preset(preset);
+        seen.push(preset_setting(preset));
+    }
+    assert_eq!(seen, ["manual", "streaming", "podcast", "cd", "manual"]);
+}
+
+#[test]
+fn custom_preset_survives_a_settings_round_trip() {
+    let custom = CustomPreset {
+        bitrate_kbps: 128,
+        ..Default::default()
+    };
+    let text = preset_setting(RenderPreset::Custom(custom));
+    let restored = text.strip_prefix("custom:").and_then(CustomPreset::decode);
+    assert_eq!(restored, Some(custom), "重启后读回的自定义预设应当一致");
 }
 
 #[test]

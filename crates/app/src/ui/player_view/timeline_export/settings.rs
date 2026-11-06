@@ -4,7 +4,7 @@
 //! 用户改坏一个数字就会得到「响度 -3 LUFS」这种离谱结果。
 
 use ngy_audio_engine::export::{BITRATES, BitDepth, DEFAULT_BITRATE};
-use ngy_daw::engine::{Dither, Normalize};
+use ngy_daw::engine::{CustomPreset, Dither, Normalize, RenderPreset};
 
 use super::super::settings::read_setting;
 
@@ -132,6 +132,41 @@ pub(in crate::ui::player_view) fn saved_dither() -> Dither {
         Some("off") => Dither::Off,
         Some("always") => Dither::Always,
         _ => Dither::Auto,
+    }
+}
+
+/// 导出预设轮换：手动 → 流媒体 → 播客 → CD → 手动。
+pub(in crate::ui::player_view) fn next_preset(preset: RenderPreset) -> RenderPreset {
+    preset.next()
+}
+
+pub(in crate::ui::player_view) fn preset_menu_label(preset: RenderPreset) -> String {
+    format!("导出预设：{}", preset.label())
+}
+
+/// 设置文件里的值。自定义预设把整组选项编码成一个字符串。
+pub(in crate::ui::player_view) fn preset_setting(preset: RenderPreset) -> String {
+    match preset {
+        RenderPreset::Manual => "manual".into(),
+        RenderPreset::Streaming => "streaming".into(),
+        RenderPreset::Podcast => "podcast".into(),
+        RenderPreset::Cd => "cd".into(),
+        RenderPreset::Custom(custom) => format!("custom:{}", custom.encode()),
+    }
+}
+
+/// 启动时读回上次选的预设。认不出来或自定义内容坏掉，一律退回手动。
+pub(in crate::ui::player_view) fn saved_preset() -> RenderPreset {
+    match read_setting("daw.export.preset").as_deref() {
+        Some("streaming") => RenderPreset::Streaming,
+        Some("podcast") => RenderPreset::Podcast,
+        Some("cd") => RenderPreset::Cd,
+        Some(text) => text
+            .strip_prefix("custom:")
+            .and_then(CustomPreset::decode)
+            .map(RenderPreset::Custom)
+            .unwrap_or_default(),
+        None => RenderPreset::Manual,
     }
 }
 

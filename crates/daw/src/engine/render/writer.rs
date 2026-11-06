@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::bail;
 
 use ngy_audio_engine::export::{BitDepth, WavSink};
+use ngy_audio_engine::resample::StreamResampler;
 
 use super::super::BLOCK_FRAMES;
 use super::super::mixer::Mixer;
@@ -15,11 +16,13 @@ use super::options::{Dither, Take};
 use crate::project::Project;
 use crate::time::Frames;
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::engine) fn write_wav(
     project: &Project,
     take: Take,
     depth: BitDepth,
     dither: Dither,
+    output_rate: Option<u32>,
     output: PathBuf,
     cancel: &AtomicBool,
     progress: impl Fn(f32),
@@ -35,14 +38,15 @@ pub(in crate::engine) fn write_wav(
         );
     }
 
-    let mut sink =
-        WavSink::create(output, project.sample_rate, depth)?.with_dither(dither.enabled_for(depth));
+    let rate = output_rate.unwrap_or(project.sample_rate);
+    let mut sink = WavSink::create(output, rate, depth)?.with_dither(dither.enabled_for(depth));
     let written = render_into(
         &mut |block| sink.write(block),
         project,
         take.start,
         take.total,
         take.gain,
+        output_rate,
         cancel,
         progress,
     );
@@ -55,20 +59,28 @@ pub(in crate::engine) fn write_wav(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::engine) fn render_into(
     write: &mut impl FnMut(&[f32]) -> anyhow::Result<()>,
     project: &Project,
     start: Frames,
     total: Frames,
     gain: f32,
+    output_rate: Option<u32>,
     cancel: &AtomicBool,
     progress: impl Fn(f32),
 ) -> anyhow::Result<()> {
     // 从选区开头起步：混音器会把每条轨的解码游标直接对到那里。
     // 离线渲染不带参数快照：导出的应该是工程里存的值，不是界面正在拖的临时值。
     let mut mixer = Mixer::new(project, start, Arc::new(ParamSnapshot::new()));
+    // 目标采样率和工程不同时才起重采样器：CD 预设要 44.1 kHz，其余路径零开销。
+    let mut resampler = output_rate
+        .filter(|rate| *rate != project.sample_rate)
+        .map(|rate| StreamResampler::new(project.sample_rate, rate, 2))
+        .transpose()?;
     // 复用一个缓冲，别每块都重新分配。
     let mut block = Vec::new();
+    let mut converted = Vec::new();
     let mut written: Frames = 0;
 
     while written < total {
@@ -83,9 +95,22 @@ pub(in crate::engine) fn render_into(
                 *sample *= gain;
             }
         }
-        write(&block)?;
+        if let Some(resampler) = resampler.as_mut() {
+            converted.clear();
+            resampler.process(&block, &mut converted);
+            write(&converted)?;
+        } else {
+            write(&block)?;
+        }
         written += frames as u64;
         progress((written as f32 / total as f32).clamp(0.0, 1.0));
+    }
+
+    // 重采样器的 FFT 有内部延迟，收尾时要把压着的样本推出来，否则尾音会短一截。
+    if let Some(resampler) = resampler.as_mut() {
+        let mut tail = Vec::new();
+        resampler.finish(&mut tail);
+        write(&tail)?;
     }
 
     progress(1.0);

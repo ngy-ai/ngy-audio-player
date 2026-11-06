@@ -151,6 +151,8 @@ pub struct PlayerView {
     pub(super) export_bitrate: u16,
     /// 分段导出是否包含第一个标记之前的头部。
     pub(super) export_segment_head: bool,
+    /// 导出预设。只在导出时覆盖选项，不改工程。
+    pub(super) render_preset: ngy_daw::engine::RenderPreset,
     /// 分轨导出：每条音频轨各写一个文件，而不是混成一份。
     pub(super) export_stems: bool,
     /// 分轨要不要连带下游总线与主链。关着是「推子后、发送前、不含总线」。
@@ -419,6 +421,7 @@ impl PlayerView {
             export_depth: super::timeline_export::saved_depth(),
             export_bitrate: super::timeline_export::saved_bitrate(),
             export_segment_head: super::timeline_export::saved_segment_head(),
+            render_preset: super::timeline_export::saved_preset(),
             export_stems: super::timeline_export::saved_stems(),
             stem_include_bus: super::timeline_export::saved_stem_bus(),
             // 吸附默认开：绝大多数拖动都该对齐，关掉要走菜单。

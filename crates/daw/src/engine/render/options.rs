@@ -59,7 +59,7 @@ impl Dither {
 }
 
 /// 导出选项。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderOptions {
     pub format: ExportFormat,
     /// 要不要归一化、按哪种量归一化。开了要多混一遍测量，渲染时间翻倍。
@@ -68,8 +68,12 @@ pub struct RenderOptions {
     pub depth: BitDepth,
     /// 量化抖动的时机。压缩格式由编码器自己处理，这一项只影响 WAV。
     pub dither: Dither,
-    /// 编码码率（kbps）。只对 AAC / Opus 生效，其余格式按各自的参数编码。
+    /// 编码码率（kbps）。只对按码率编码的格式生效。
     pub bitrate_kbps: u16,
+    /// 输出采样率。`None` 表示沿用工程采样率；CD 预设会填 44.1 kHz。
+    pub output_rate: Option<u32>,
+    /// 真峰上限（dBTP），`None` 表示不限制。响度归一化撞到削顶时用它把增益压回来。
+    pub true_peak_ceiling_db: Option<f32>,
     /// 分轨导出。`Some` 时由 [`render_stems`](super::render_stems) 按每一轨各写一个文件，
     /// [`render`] 自己忽略这一项。
     pub stems: Option<StemOptions>,
@@ -83,6 +87,8 @@ impl Default for RenderOptions {
             depth: BitDepth::Bits16,
             dither: Dither::Auto,
             bitrate_kbps: DEFAULT_BITRATE,
+            output_rate: None,
+            true_peak_ceiling_db: None,
             stems: None,
         }
     }

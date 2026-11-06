@@ -174,9 +174,15 @@ fn render_wav_slices(
 ) -> anyhow::Result<()> {
     let total = project.length();
     // 归一化在整条混音上量一次，所有段共用同一个增益。
-    let gain = measure_gain(project, 0, total, options.normalize, cancel, |value| {
-        progress(value * 0.1)
-    })?;
+    let gain = measure_gain(
+        project,
+        0,
+        total,
+        options.normalize,
+        None,
+        cancel,
+        |value| progress(value * 0.1),
+    )?;
 
     let mut samples: Vec<f32> = Vec::with_capacity((total as usize).saturating_mul(2));
     render_into(
@@ -188,6 +194,7 @@ fn render_wav_slices(
         0,
         total,
         gain,
+        None,
         cancel,
         |value| progress(0.1 + value * 0.7),
     )?;
@@ -227,6 +234,7 @@ fn render_encoded_segments(
         0,
         project.length(),
         options.normalize,
+        None,
         cancel,
         |value| progress(value * 0.1),
     )?;
@@ -237,6 +245,8 @@ fn render_encoded_segments(
         depth: options.depth,
         dither: options.dither,
         bitrate_kbps: options.bitrate_kbps,
+        output_rate: None,
+        true_peak_ceiling_db: None,
         stems: None,
     };
 

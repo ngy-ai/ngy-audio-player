@@ -10,12 +10,13 @@ use crate::project::Project;
 use crate::time::Frames;
 
 /// 空跑一遍混音，按 `mode` 量出该乘的增益。整段是静音时原样输出，
-/// 别去乘一个无穷大。
+/// 别去乘一个无穷大。`ceiling` 是真峰上限（dBTP），撞到就压低增益。
 pub(in crate::engine) fn measure_gain(
     project: &Project,
     start: Frames,
     total: Frames,
     mode: Normalize,
+    ceiling: Option<f32>,
     cancel: &AtomicBool,
     progress: impl Fn(f32),
 ) -> anyhow::Result<f32> {
@@ -34,10 +35,13 @@ pub(in crate::engine) fn measure_gain(
                 start,
                 total,
                 1.0,
+                None,
                 cancel,
                 progress,
             )?;
-            Ok(gain_from_levels(peak_db(peak), target_db))
+            let gain = gain_from_levels(peak_db(peak), target_db);
+            // 峰值模式量的是样本峰值，拿它当真峰的保守上界。
+            Ok(apply_ceiling(gain, peak_db(peak), ceiling))
         }
         Normalize::Loudness { target_lufs } => {
             let mut meter = Meter::new(project.sample_rate);
@@ -53,12 +57,31 @@ pub(in crate::engine) fn measure_gain(
                 start,
                 total,
                 1.0,
+                None,
                 cancel,
                 progress,
             )?;
-            Ok(gain_from_levels(meter.reading().integrated, target_lufs))
+            let reading = meter.reading();
+            let gain = gain_from_levels(reading.integrated, target_lufs);
+            Ok(apply_ceiling(gain, reading.true_peak, ceiling))
         }
     }
+}
+
+/// 响度归一化会把整体抬高，可能顺带把真峰顶过 0 dBTP。测量那一遍的 `Meter`
+/// 已经算过真峰了，直接把增益按超出的分贝数压回来，不必再混一遍。
+fn apply_ceiling(gain: f32, measured_true_peak_db: f32, ceiling: Option<f32>) -> f32 {
+    let Some(ceiling) = ceiling else {
+        return gain;
+    };
+    if gain <= 0.0 || !measured_true_peak_db.is_finite() {
+        return gain;
+    }
+    let projected = measured_true_peak_db + 20.0 * gain.log10();
+    if projected <= ceiling {
+        return gain;
+    }
+    (gain * 10f32.powf((ceiling - projected) / 20.0)).clamp(0.0, 64.0)
 }
 
 fn peak_db(peak: f32) -> f32 {

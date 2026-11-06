@@ -6,6 +6,7 @@
 mod automation_write;
 mod mixer;
 mod params;
+mod preset;
 mod render;
 mod run;
 mod segments;
@@ -13,6 +14,7 @@ mod stems;
 
 pub use automation_write::WritePoint;
 pub use params::{ParamKey, ParamKind, ParamSnapshot};
+pub use preset::{CustomPreset, RenderPreset};
 pub use render::{Dither, Normalize, RenderOptions, render, render_samples, render_wav};
 pub use segments::{Segment, SegmentOptions, render_segments, segment_paths, segment_plan};
 pub use stems::{StemOptions, render_stems};

@@ -46,6 +46,7 @@ pub fn render(
             start,
             total,
             options.normalize,
+            options.true_peak_ceiling_db,
             cancel,
             |value: f32| progress(value * 0.5),
         )?
@@ -88,24 +89,22 @@ pub(in crate::engine) fn render_with_gain(
             take,
             options.depth,
             options.dither,
+            options.output_rate,
             output,
             cancel,
             progress,
         );
     }
 
-    let mut encoder = Encoder::create(
-        options.format,
-        project.sample_rate,
-        options.bitrate_kbps,
-        output,
-    )?;
+    let rate = options.output_rate.unwrap_or(project.sample_rate);
+    let mut encoder = Encoder::create(options.format, rate, options.bitrate_kbps, output)?;
     let result = render_into(
         &mut |block| encoder.write(block),
         project,
         take.start,
         take.total,
         take.gain,
+        options.output_rate,
         cancel,
         progress,
     );
@@ -145,6 +144,7 @@ pub fn render_wav(
         take,
         BitDepth::Bits16,
         Dither::Auto,
+        None,
         output.into(),
         cancel,
         progress,
@@ -171,6 +171,7 @@ pub fn render_samples(
         start,
         total,
         1.0,
+        None,
         cancel,
         |_| {},
     )?;

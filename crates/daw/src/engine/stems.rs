@@ -80,9 +80,15 @@ pub fn render_stems(
     // 逐轨各自归一化会把相对音量拉平，分轨就没法混回去了。
     let normalized = options.normalize != Normalize::Off;
     let gain = if normalized {
-        measure_gain(project, start, total, options.normalize, cancel, |value| {
-            progress(value * 0.5)
-        })?
+        measure_gain(
+            project,
+            start,
+            total,
+            options.normalize,
+            None,
+            cancel,
+            |value| progress(value * 0.5),
+        )?
     } else {
         1.0
     };
