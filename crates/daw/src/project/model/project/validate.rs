@@ -5,7 +5,8 @@
 
 use crate::edit;
 use crate::project::{
-    MAX_BUS_DEPTH, MAX_PITCH, MAX_RATE, MIN_PITCH, MIN_RATE, Project, timeline_frames,
+    MAX_BUS_DEPTH, MAX_LATENCY_SECS, MAX_PITCH, MAX_RATE, MIN_PITCH, MIN_RATE, Project,
+    timeline_frames,
 };
 
 impl Project {
@@ -16,11 +17,37 @@ impl Project {
     pub fn validate(&self) -> Result<(), String> {
         self.check_ids()?;
         self.check_routing()?;
+        self.check_latency()?;
         self.check_depths()?;
         self.check_bus_clips()?;
         self.check_automation()?;
         self.check_time_fit()?;
         self.check_edits()?;
+        Ok(())
+    }
+
+    /// 效果槽自报的延迟。混音器按它分配延迟线，手改 JSON 写个天文数字会直接
+    /// 把混音线程的内存吃光，加载时就拒绝。
+    fn check_latency(&self) -> Result<(), String> {
+        let limit = self.sample_rate.saturating_mul(MAX_LATENCY_SECS);
+        for track in &self.tracks {
+            for slot in &track.effects {
+                if slot.latency_frames > limit {
+                    return Err(format!(
+                        "轨道「{}」上的效果声明了 {} 帧延迟，超过 {MAX_LATENCY_SECS} 秒的上限",
+                        track.name, slot.latency_frames
+                    ));
+                }
+            }
+        }
+        for slot in &self.master.effects {
+            if slot.latency_frames > limit {
+                return Err(format!(
+                    "主总线上的效果声明了 {} 帧延迟，超过 {MAX_LATENCY_SECS} 秒的上限",
+                    slot.latency_frames
+                ));
+            }
+        }
         Ok(())
     }
 

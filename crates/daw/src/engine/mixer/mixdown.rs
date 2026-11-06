@@ -2,7 +2,7 @@
 //!
 //! 处理顺序是固定的，后续加功能只能往里插，不能调换：
 //!
-//! `片段解码 → 片段增益 → 淡入淡出 / 交叉淡化 → 轨道插入链 → 推子
+//! `片段解码 → 片段增益 → 淡入淡出 / 交叉淡化 → 轨道插入链 → 延迟补偿 → 推子
 //!  → 总线汇总（父总线的插入链 → 它自己的推子）→ 主总线`
 //!
 //! 总线按拓扑序求值：子轨先算完并汇入父总线的缓冲，父总线才跑自己的链与
@@ -17,6 +17,7 @@ use crate::time::Frames;
 
 use super::master::MasterStream;
 use super::meter::MeterBank;
+use super::pdc;
 use super::track::{SendTap, TrackStream};
 
 pub(crate) struct Mixer {
@@ -25,6 +26,9 @@ pub(crate) struct Mixer {
     master: MasterStream,
     /// 下一块要从工程的哪一帧开始。
     position: Frames,
+    /// 整个混音的固定延迟（各路径里最长的那个）。离线渲染要按它先空跑一段，
+    /// 否则开头的素材会晚到、末尾又来不及出来。
+    latency: Frames,
     /// 连续量参数。结构变化不走这里。
     params: Arc<ParamSnapshot>,
     /// 上次同步过的参数版本；`None` 表示还没同步过。
@@ -53,7 +57,8 @@ impl Mixer {
 
         let audible = project.audible();
         let (order, destinations) = build_routing(project);
-        let tracks: Vec<TrackStream> = project
+        let (delays, latency) = pdc::plan(project, &destinations);
+        let mut tracks: Vec<TrackStream> = project
             .tracks
             .iter()
             .enumerate()
@@ -61,12 +66,17 @@ impl Mixer {
                 TrackStream::new(track, audible[index], project.sample_rate, from)
             })
             .collect();
+        // 延迟线在这里一次分配好，`mix` 里只做搬运。
+        for (stream, delay) in tracks.iter_mut().zip(&delays) {
+            stream.set_delay(*delay);
+        }
         let lanes: Vec<AutomationLane> = project.automation.clone();
         let automation_active = lanes.iter().any(active_lane);
         let mut mixer = Self {
             tracks,
             master: MasterStream::new(&project.master, project.sample_rate),
             position: from,
+            latency: latency as Frames,
             params,
             params_version: None,
             audible,
@@ -133,6 +143,11 @@ impl Mixer {
 
     pub(crate) fn position(&self) -> Frames {
         self.position
+    }
+
+    /// 这条混音链的固定延迟（帧）。各路径最长的那条决定它，其余路径被延迟线补齐。
+    pub(crate) fn latency(&self) -> Frames {
+        self.latency
     }
 
     /// 更新「正在写入」的曲线集合。
@@ -339,6 +354,9 @@ impl Mixer {
                     track.render_clips(block_start, frames)?;
                 }
                 track.run_slots(sidechain.map(|_| scratch.as_slice()));
+                // 延迟补偿紧跟在插入链之后：后面无论是表、发送还是汇总，
+                // 拿到的都是已经对齐好的同一份信号。
+                track.apply_delay();
                 // 推子前的表在这里：插入链跑完、推子还没乘。
                 track.observe_pre_meter();
             }

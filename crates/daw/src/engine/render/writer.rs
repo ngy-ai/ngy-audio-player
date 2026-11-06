@@ -83,6 +83,19 @@ pub(in crate::engine) fn render_into(
     let mut converted = Vec::new();
     let mut written: Frames = 0;
 
+    // 延迟补偿会把整条混音往后推 `latency` 帧：先把这几帧空跑掉再开始写，
+    // 写出去的样本才与时间线对齐。空跑掉的尾部正好是末尾那一截，
+    // 所以「多跑几帧」和「不吞掉尾音」是同一件事。
+    let mut skipped: Frames = 0;
+    while skipped < mixer.latency() {
+        if cancel.load(Ordering::Relaxed) {
+            bail!("已取消");
+        }
+        let frames = (mixer.latency() - skipped).min(BLOCK_FRAMES as u64) as usize;
+        mixer.mix(&mut block, frames)?;
+        skipped += frames as u64;
+    }
+
     while written < total {
         if cancel.load(Ordering::Relaxed) {
             bail!("已取消");

@@ -12,6 +12,7 @@ mod fit;
 mod master;
 mod meter;
 mod mixdown;
+mod pdc;
 mod track;
 
 #[cfg(test)]

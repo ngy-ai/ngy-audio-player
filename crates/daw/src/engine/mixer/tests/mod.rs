@@ -12,6 +12,7 @@ mod effects;
 mod master;
 mod meter;
 mod params;
+mod pdc;
 mod rate;
 mod routing;
 mod sends;

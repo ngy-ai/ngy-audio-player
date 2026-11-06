@@ -135,6 +135,13 @@ pub struct EffectSlot {
     pub enabled: bool,
     #[serde(default)]
     pub params: EffectParams,
+    /// 这个槽自报的处理延迟（帧）。内置效果逐样本处理，全是 0；插件宿主
+    /// （M1-9）按插件自报的值填，混音器据此做延迟补偿（PDC）。
+    ///
+    /// 必须与真实延迟一致：写大了这条路径会被往后推，写小了会被提前，
+    /// 两种都比不补偿更难听出来是哪里错了。
+    #[serde(default)]
+    pub latency_frames: u32,
 }
 
 impl EffectSlot {
@@ -144,9 +151,14 @@ impl EffectSlot {
             kind,
             enabled: true,
             params: EffectParams::default(),
+            latency_frames: 0,
         }
     }
 }
+
+/// 单个槽允许声明的延迟上限（秒）。手改 JSON 写个 1e9 会让混音器为每轨
+/// 分配几 GB 的延迟线，加载时就得拦下。
+pub const MAX_LATENCY_SECS: u32 = 2;
 
 fn default_enabled() -> bool {
     true

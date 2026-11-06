@@ -23,6 +23,8 @@ pub(super) struct SlotStream {
     gain: f32,
     /// 侧链检测源在本混音器里的轨道下标。`None` 表示用自己检测。
     sidechain: Option<usize>,
+    /// 槽自报的处理延迟。补偿线的长度按它算，变了只能重建。
+    latency_frames: u32,
     /// 参数改过、还没套进 `chain`。
     dirty: bool,
 }
@@ -37,6 +39,7 @@ impl SlotStream {
             chain: Chain::new(rate),
             gain: 1.0,
             sidechain: None,
+            latency_frames: slot.latency_frames,
             dirty: true,
         };
         stream.apply();
@@ -44,8 +47,13 @@ impl SlotStream {
     }
 
     /// 结构没变时同步一份工程值。返回 `false` 表示槽的身份变了，必须重建。
+    ///
+    /// 自报延迟也算结构：它决定补偿线有多长，就地改会让两条路径错位。
     pub(super) fn update_from(&mut self, slot: &EffectSlot) -> bool {
         if self.id != slot.id || self.kind != slot.kind {
+            return false;
+        }
+        if self.latency_frames != slot.latency_frames {
             return false;
         }
         self.enabled = slot.enabled;
