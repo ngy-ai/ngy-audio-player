@@ -5,6 +5,7 @@
 
 mod automation_write;
 mod mixer;
+mod monitor;
 mod params;
 mod preset;
 mod record;

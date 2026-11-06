@@ -201,6 +201,13 @@ impl PlayerView {
                     solo_active,
                     cx,
                     move |this, _, cx| this.toggle_track_solo(track_id, cx),
+                ))
+                .child(flag_button(
+                    format!("daw-mixer-monitor:{track_id}"),
+                    "听",
+                    track.monitor,
+                    cx,
+                    move |this, _, cx| this.toggle_track_monitor(track_id, cx),
                 )),
         );
 

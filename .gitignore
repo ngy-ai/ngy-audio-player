@@ -21,3 +21,4 @@
 /testdata/*.ape
 /testdata/*.bin
 .DS_Store
+/Task.md

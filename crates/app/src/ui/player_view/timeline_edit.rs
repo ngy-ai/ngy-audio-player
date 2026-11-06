@@ -508,6 +508,35 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// 监听开关。输入只有一路，所以这是「谁在监听」而不是「各自开不开」：
+    /// 打开一条就把其余全部关掉。
+    pub(super) fn toggle_track_monitor(&mut self, track_id: u64, cx: &mut Context<Self>) {
+        let Some(track) = self.project.track(track_id) else {
+            return;
+        };
+        if track.is_bus() {
+            self.daw_notice = Some(("总线没有输入，监听不了".into(), Instant::now()));
+            cx.notify();
+            return;
+        }
+        let turning_on = !track.monitor;
+        self.push_undo();
+        for item in &mut self.project.tracks {
+            item.monitor = turning_on && item.id == track_id;
+        }
+        self.sync_project();
+        self.daw_notice = Some((
+            if turning_on {
+                // 软件监听必然有延迟（输入缓冲 + 一个混音块），别让人以为是零延迟。
+                "监听：开（有延迟；戴耳机，别对着音箱开）".into()
+            } else {
+                "监听：关".into()
+            },
+            Instant::now(),
+        ));
+        cx.notify();
+    }
+
     pub(super) fn toggle_track_solo(&mut self, track_id: u64, cx: &mut Context<Self>) {
         if self.project.track(track_id).is_none() {
             return;

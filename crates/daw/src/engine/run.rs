@@ -20,6 +20,7 @@ use crate::time::{Frames, frames_to_seconds, seconds_to_frames};
 
 use super::automation_write::Recorder;
 use super::mixer::{MeterBank, Mixer};
+use super::monitor;
 use super::params::ParamSnapshot;
 use super::record::RecordSession;
 use super::{BLOCK_FRAMES, Command, StoppedRecord};
@@ -66,20 +67,27 @@ impl RecordTap {
         })
     }
 
-    /// 把设备缓冲里的样本全部搬进会话。每圈都调，别让设备缓冲一直满着。
-    fn pump(&mut self) {
+    /// 把设备缓冲里的样本全部搬进会话，顺便按监听增益存一份给输出。
+    ///
+    /// 每圈都调，别让设备缓冲一直满着。`heard` 由调用方清空——它是这一圈的
+    /// 监听信号，下圈要重新攒。
+    fn pump(&mut self, monitor_gain: Option<f32>, heard: &mut Vec<f32>) {
         loop {
             let read = self.producer.read(&mut self.input);
             if read == 0 {
                 break;
             }
-            match self.resampler.as_mut() {
+            let source = match self.resampler.as_mut() {
                 Some(resampler) => {
                     self.converted.clear();
                     resampler.process(&self.input[..read], &mut self.converted);
-                    self.session.push(&self.converted);
+                    self.converted.as_slice()
                 }
-                None => self.session.push(&self.input[..read]),
+                None => &self.input[..read],
+            };
+            self.session.push(source);
+            if let Some(gain) = monitor_gain {
+                heard.extend(source.iter().map(|sample| sample * gain));
             }
         }
     }
@@ -113,6 +121,10 @@ pub(super) fn mix_loop(
     // 这一趟从哪一帧开始录。停止时和当前位置一起交回去，
     // 「片段长度」与「播放头走了多远」就是两个独立测出来的数，能互相校对。
     let mut record_from: Frames = 0;
+    // 软件监听的线性增益。没人在监听时是 `None`，输入只进录音不透到输出。
+    let mut monitor_gain: Option<f32> = None;
+    // 这一圈攒下来的监听信号，叠进输出块之后清空。
+    let mut heard: Vec<f32> = Vec::new();
 
     // 总线级别的重采样：工程率与设备率不同才需要。
     let mut resampler = if device_rate == project_rate {
@@ -150,6 +162,8 @@ pub(super) fn mix_loop(
                             loop_range = valid;
                             shared.set_loop_range(None);
                         }
+                        // 监听的开关与增益都写在工程里：结构命令到了就重算一次。
+                        monitor_gain = monitor::gain(&next);
                         project = Some(next);
                     }
                     Command::Play => {
@@ -297,7 +311,8 @@ pub(super) fn mix_loop(
                     Command::StopRecord(reply) => {
                         if let Some(mut tap) = record.take() {
                             // 取干净再交回去：最后几百毫秒的样本还在设备缓冲里。
-                            tap.pump();
+                            tap.pump(None, &mut heard);
+                            heard.clear();
                             tap.drain();
                             let _ = reply.send(StoppedRecord {
                                 session: tap.session,
@@ -381,8 +396,12 @@ pub(super) fn mix_loop(
         // —— 2.5 录音取样 ——
         // 输出缓冲满、暂时不混的时候也要把输入搬走：设备那边只有两秒余量，
         // 不搬就会开始丢样本。
+        //
+        // 监听信号只攒这一圈：这一圈要是没混成（缓冲满），丢掉的是几毫秒的
+        // 监听声，录音本身不受影响——比让它越攒越旧好。
+        heard.clear();
         if let Some(tap) = record.as_mut() {
-            tap.pump();
+            tap.pump(monitor_gain, &mut heard);
         }
 
         // —— 3. 缓冲够大就不再混 ——
@@ -417,6 +436,12 @@ pub(super) fn mix_loop(
         current.write_values(&mut write_scratch);
         for &(lane, value) in &write_scratch {
             recorder.record(lane, block_start, value);
+        }
+
+        // 软件监听叠在这一块上：限幅之后，所以自己夹一次量程。
+        if !heard.is_empty() {
+            monitor::mix_into(&mut mixed, &heard);
+            heard.clear();
         }
 
         // —— 5. 工程率 → 设备率 ——

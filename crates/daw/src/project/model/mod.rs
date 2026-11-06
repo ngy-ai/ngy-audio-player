@@ -32,4 +32,4 @@ pub use gain::{
 pub use marker::{Marker, segment_ranges};
 pub use master::MasterBus;
 pub use project::{FORMAT_VERSION, MAX_BUS_DEPTH, Project};
-pub use track::{ClipOverlap, Track, TrackKind};
+pub use track::{ClipOverlap, MAX_MONITOR_DB, Track, TrackKind};

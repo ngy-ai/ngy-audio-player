@@ -48,6 +48,21 @@ pub struct Track {
     /// 发送到辅助总线的支路（与主路由并行）。
     #[serde(default)]
     pub sends: Vec<Send>,
+    /// 录音时把输入直接叠到输出上（软件监听）。
+    ///
+    /// 输入只有一路，所以整个工程只认第一条打开的轨：同时开两条不会听到两遍。
+    #[serde(default)]
+    pub monitor: bool,
+    /// 监听增益，dB。上限写死在 [`MAX_MONITOR_DB`]：推高了会啸叫。
+    #[serde(default = "default_monitor_db")]
+    pub monitor_db: f32,
+}
+
+/// 监听增益的上限。0 dB 已经足够吵，再往上就是给自己找啸叫。
+pub const MAX_MONITOR_DB: f32 = 0.0;
+
+fn default_monitor_db() -> f32 {
+    -6.0
 }
 
 impl Track {
@@ -64,6 +79,8 @@ impl Track {
             output: None,
             effects: Vec::new(),
             sends: Vec::new(),
+            monitor: false,
+            monitor_db: default_monitor_db(),
         }
     }
 
