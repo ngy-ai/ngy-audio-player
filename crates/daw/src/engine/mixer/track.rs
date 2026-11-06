@@ -6,12 +6,15 @@
 //! 轨道缓冲的存在是为了让「每轨处理」和「汇总」分开：插入链、发送、表都要
 //! 用到推子之前的整块信号，直接往主输出上累加就没法回头处理了。
 
+use std::sync::Arc;
+
 use crate::engine::BLOCK_FRAMES;
 use crate::project::{Track, TrackKind, balance_gains, fader_factor};
 use crate::time::Frames;
 
 use super::clip::ClipStream;
 use super::effect::SlotStream;
+use super::meter::ChannelMeters;
 
 /// 一条发送在运行时的样子：目标已经换成下标，增益已经换成线性系数。
 #[derive(Clone, Copy)]
@@ -46,6 +49,9 @@ pub(super) struct TrackStream {
     pub(super) right_gain: f32,
     /// 本轨这一块的样本，推子之前。`new` 时一次分配够一块，之后只清空重填。
     pub(super) buffer: Vec<f32>,
+    /// 推子前 / 后的两只表。默认自带一份没人读的表：离线渲染与单元测试
+    /// 不需要为了「有没有表」多写一个 `Option` 分支，实时路径上换成共享句柄。
+    pub(super) meters: Arc<ChannelMeters>,
 }
 
 impl TrackStream {
@@ -91,6 +97,7 @@ impl TrackStream {
             right_gain: 0.0,
             // 按整块预留：`mix` 里只 resize 到这个长度，不再向系统要内存。
             buffer: Vec::with_capacity(BLOCK_FRAMES * 2),
+            meters: Arc::new(ChannelMeters::default()),
         };
         stream.refresh_gains(audible);
         stream
@@ -185,6 +192,16 @@ impl TrackStream {
     /// 侧链源的下标（取第一个接了侧链的槽）。
     pub(super) fn sidechain_source(&self) -> Option<usize> {
         self.slots.iter().find_map(|slot| slot.sidechain())
+    }
+
+    /// 推子前的表：插入链跑完、还没乘推子系数。
+    pub(super) fn observe_pre_meter(&self) {
+        self.meters.pre.observe_block(&self.buffer);
+    }
+
+    /// 推子后的表：真正送出去的那一份，post-fader 发送取的就是它。
+    pub(super) fn observe_post_meter(&self) {
+        self.meters.post.observe_block(&self.buffer);
     }
 
     /// 推子：把左右系数直接乘进缓冲。

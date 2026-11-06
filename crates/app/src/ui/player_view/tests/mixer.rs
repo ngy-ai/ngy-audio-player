@@ -292,6 +292,48 @@ fn many_tracks_stay_on_one_scrollable_row(cx: &mut TestAppContext) {
     .expect("窗口没跑起来");
 }
 
+/// 每条通道条与主总线都要有电平表，而且不能画到条子外面去。
+#[gpui_kit::test]
+fn every_strip_carries_a_meter(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    let track_id = cx
+        .update_window(handle.into(), |_, window, cx| {
+            view.update(cx, |this, cx| {
+                this.mode = ViewMode::Timeline;
+                let track_id = this.project.add_track("人声");
+                this.sync_track_sliders(window, cx);
+                this.toggle_mixer(window, cx);
+                track_id
+            })
+        })
+        .expect("窗口没跑起来");
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+
+        let strip = window
+            .try_find(format!("daw-mixer-strip:{track_id}"))
+            .unwrap_or_else(|| panic!("通道条没画出来：{track_id}"))
+            .bounds();
+        let meter = window
+            .try_find(format!("daw-mixer-meter:{track_id}"))
+            .unwrap_or_else(|| panic!("通道条上没有电平表：{track_id}"))
+            .bounds();
+        assert!(meter.size.width > px(0.0), "表没有宽度：{meter:?}");
+        assert!(meter.size.height > px(0.0), "表没有高度：{meter:?}");
+        assert!(
+            meter.origin.x >= strip.origin.x
+                && meter.origin.x + meter.size.width <= strip.origin.x + strip.size.width,
+            "表画到通道条外面了：{meter:?} / {strip:?}"
+        );
+        // 主总线同样有表，否则看不出总输出到过哪里。
+        let master_meter = window.find("daw-mixer-meter:master").bounds();
+        assert!(master_meter.size.height > px(0.0), "主总线没有表");
+    })
+    .expect("窗口没跑起来");
+}
+
 /// 条数少的时候整排要落在面板里，主总线不压住最后一条通道条。
 #[gpui_kit::test]
 fn strips_and_master_tile_the_panel(cx: &mut TestAppContext) {

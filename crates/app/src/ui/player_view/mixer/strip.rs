@@ -148,16 +148,19 @@ impl PlayerView {
         );
 
         root = root.child(
-            v_flex()
+            h_flex()
                 .w_full()
-                .items_center()
-                .gap_1()
-                .child(gain_slider)
+                .justify_center()
+                .items_start()
+                .gap(px(6.0))
+                .child(self.render_mixer_meter(Some(track_id), cx))
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted_foreground)
-                        .child(gain_text),
+                    v_flex().items_center().gap_1().child(gain_slider).child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_foreground)
+                            .child(gain_text),
+                    ),
                 ),
         );
 

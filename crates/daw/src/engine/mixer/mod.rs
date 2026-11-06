@@ -10,10 +10,13 @@ mod clip;
 mod effect;
 mod fit;
 mod master;
+mod meter;
 mod mixdown;
 mod track;
 
 #[cfg(test)]
 mod tests;
 
-pub(super) use mixdown::Mixer;
+pub(super) use meter::MeterBank;
+pub use meter::{MeterFrame, TrackLevel};
+pub(crate) use mixdown::Mixer;

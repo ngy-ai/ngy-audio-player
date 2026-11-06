@@ -24,7 +24,7 @@ use crate::shell;
 use crate::ui::spectrum::Spectrum;
 
 use super::lyrics::Lyrics;
-use super::mixer::{MixerParam, MixerSliders};
+use super::mixer::{MeterDisplay, MixerParam, MixerSliders};
 use super::project_recovery::RecoveryStore;
 use super::queue::{PlayMode, Playlist, SortKey};
 use super::seek::{SEEK_SETTLE_TIMEOUT, seek_target, snapshot_can_seek, value_value};
@@ -36,6 +36,8 @@ use super::timeline_export::RenderJob;
 
 /// 定时刷新间隔。频谱要跳得顺，但也没必要每帧算 FFT。
 const TICK: Duration = Duration::from_millis(80);
+/// 混音器展开时用的刷新间隔。电平表 30 Hz 左右就能连续，再快只是白烧 CPU。
+const METER_TICK: Duration = Duration::from_millis(33);
 /// 频谱柱数量。
 pub(super) const SPECTRUM_BANDS: usize = 44;
 
@@ -200,6 +202,11 @@ pub struct PlayerView {
     pub(super) mixer_drag: Option<(u64, MixerParam)>,
     /// 混音器的横向滚动位置。
     pub(super) mixer_scroll: ScrollHandle,
+    /// 混音器每轨 / 主总线的电平表显示状态（峰值、保持、削波）。
+    pub(super) mixer_meter: MeterDisplay,
+    /// 常驻 tick 的间隔。混音器展开时缩短到 30 Hz 左右，让电平表跟得上；
+    /// 由 `tick` 自己写，异步循环每次醒来读一次。
+    pub(super) tick_span: Rc<Cell<Duration>>,
 }
 
 /// 一次频谱试听的现场。
@@ -458,6 +465,8 @@ impl PlayerView {
             mixer_master_gain: None,
             mixer_drag: None,
             mixer_scroll: ScrollHandle::new(),
+            mixer_meter: MeterDisplay::default(),
+            tick_span: Rc::new(Cell::new(TICK)),
         };
 
         // 设置是在构造完之后才读到的，这里把开关同步给引擎。
@@ -498,10 +507,12 @@ impl PlayerView {
         .detach();
 
         // 唯一一个常驻任务：定时读引擎状态、推动进度条、喂频谱。
-        // 80ms 一次：比一帧慢，但足够让进度条与柱子看起来是连续的。
+        // 默认 80ms 一次：比一帧慢，但足够让进度条与柱子看起来是连续的；
+        // 混音器展开时 `tick` 会把间隔压到 [`METER_TICK`]。
+        let span = this.tick_span.clone();
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                cx.background_executor().timer(TICK).await;
+                cx.background_executor().timer(span.get()).await;
                 if this
                     .update_in(cx, |this, window, cx| this.tick(window, cx))
                     .is_err()
@@ -516,6 +527,9 @@ impl PlayerView {
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 下一拍什么时候来，由当前界面决定：混音器开着就要跟电平表。
+        let metering = self.mixer_open && self.mode == ViewMode::Timeline;
+        self.tick_span.set(if metering { METER_TICK } else { TICK });
         // 转换在后台跑，跟播放无关：先看它有没有结束，别被下面的提前返回挡住。
         self.poll_conversion(cx);
         // 输出错误与默认设备变化都在这里收口，播放列表和时间线共用恢复入口。
@@ -550,6 +564,10 @@ impl PlayerView {
         if self.mode == ViewMode::Timeline {
             // 自动化写入：写模式的起停与已录点的合并都靠这一拍。
             self.tick_automation_write(cx);
+            // 电平表同理：收起混音器就完全不读，别让混音线程陪着界面跑。
+            if self.mixer_open {
+                self.tick_mixer_meters(cx);
+            }
             // 底部进度条也跟当前视图走，别停在播放列表的旧位置上。
             if !self.scrubbing {
                 let rate = self.project.sample_rate;

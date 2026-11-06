@@ -9,9 +9,12 @@
 //! 结构变化（增删 / 重排效果槽、改路由、增删发送）一律整份工程下发。
 
 mod bus;
+mod meter;
 mod params;
 mod routing;
 mod strip;
+
+pub(super) use meter::MeterDisplay;
 
 use std::time::Instant;
 
@@ -622,6 +625,20 @@ impl PlayerView {
                     )),
             )
             .child(div().flex_1())
+            .child(
+                // 表接推子前还是后：推子前看素材，推子后看真正送出去的电平。
+                Button::new("daw-mixer-meter-tap")
+                    .small()
+                    .compact()
+                    .ghost()
+                    .label(if self.mixer_meter.pre_fader() {
+                        "表：推子前"
+                    } else {
+                        "表：推子后"
+                    })
+                    .tooltip("电平表接推子前还是推子后；点通道条上的红点清零削波")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_mixer_meter_tap(cx))),
+            )
             .child(
                 Button::new("daw-mixer-add-bus")
                     .small()

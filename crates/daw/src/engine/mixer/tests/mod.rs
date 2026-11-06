@@ -10,6 +10,7 @@ mod blocks;
 mod edit;
 mod effects;
 mod master;
+mod meter;
 mod params;
 mod rate;
 mod routing;

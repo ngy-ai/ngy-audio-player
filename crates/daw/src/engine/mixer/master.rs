@@ -3,6 +3,10 @@
 //! 顺序固定：**主插入链 → 主推子 → 软限幅**。限幅放最后是因为它要挡的是
 //! 主推子之后真正送出去的信号；先限幅再推增益，拉高推子就会重新越界。
 
+use std::sync::Arc;
+
+use ngy_audio_engine::dsp::PeakMeter;
+
 use crate::project::{MasterBus, fader_factor};
 
 use super::effect::SlotStream;
@@ -11,6 +15,8 @@ pub(super) struct MasterStream {
     pub(super) slots: Vec<SlotStream>,
     pub(super) gain_db: f32,
     pub(super) soft_limit: bool,
+    /// 主总线表。量的是真正送出去的那一块：主推子与限幅之后。
+    pub(super) meter: Arc<PeakMeter>,
     rate: u32,
 }
 
@@ -24,6 +30,7 @@ impl MasterStream {
                 .collect(),
             gain_db: master.gain_db,
             soft_limit: master.soft_limit,
+            meter: Arc::new(PeakMeter::new()),
             rate,
         }
     }
@@ -85,6 +92,9 @@ impl MasterStream {
                 *sample = soft_limit(*sample);
             }
         }
+
+        // 表量在最后：用户要看见的是「耳朵听到的那一块」有多大。
+        self.meter.observe_block(out);
     }
 }
 

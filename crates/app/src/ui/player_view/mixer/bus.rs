@@ -95,12 +95,20 @@ impl PlayerView {
                     .child(self.render_mixer_slots(SlotOwner::Master, cx)),
             )
             .child(
-                v_flex().w_full().items_center().gap_1().child(fader).child(
-                    div()
-                        .text_xs()
-                        .text_color(muted_foreground)
-                        .child(gain_text),
-                ),
+                h_flex()
+                    .w_full()
+                    .justify_center()
+                    .items_start()
+                    .gap(px(6.0))
+                    .child(self.render_mixer_meter(None, cx))
+                    .child(
+                        v_flex().items_center().gap_1().child(fader).child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_foreground)
+                                .child(gain_text),
+                        ),
+                    ),
             )
             .child(
                 h_flex()

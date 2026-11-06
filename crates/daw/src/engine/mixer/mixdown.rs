@@ -16,6 +16,7 @@ use crate::project::{AutomationLane, AutomationMode, Clip, Project, send_factor}
 use crate::time::Frames;
 
 use super::master::MasterStream;
+use super::meter::MeterBank;
 use super::track::{SendTap, TrackStream};
 
 pub(crate) struct Mixer {
@@ -79,6 +80,19 @@ impl Mixer {
         mixer.fill_sends(project);
         mixer.fill_sidechains(project);
         mixer
+    }
+
+    /// 挂上电平表句柄。混音线程每次重建混音器之后调用一次。
+    ///
+    /// 离线渲染与单元测试不调：`TrackStream` 自带一份没人读的表，
+    /// 免得为了「有没有表」在 `mix` 的每块每轨上多一个分支。
+    pub(crate) fn attach_meters(&mut self, bank: &MeterBank) {
+        let ids: Vec<u64> = self.tracks.iter().map(|track| track.id).collect();
+        let handles = bank.sync(&ids);
+        for (track, handle) in self.tracks.iter_mut().zip(handles) {
+            track.meters = handle;
+        }
+        self.master.meter = bank.master();
     }
 
     /// 把侧链源换成轨道下标。源不存在时按「不接侧链」处理。
@@ -298,8 +312,10 @@ impl Mixer {
         for step in 0..self.order.len() {
             let index = self.order[step];
             let destination = self.destinations[index];
-            // 静音轨连解码都省了：独奏别的轨时这里最省。
+            // 静音轨连解码都省了：独奏别的轨时这里最省。表也要跟着归零，
+            // 否则界面会停在最后一次读数上，看起来像还在响。
             if self.tracks[index].is_silent() {
+                self.tracks[index].meters.clear();
                 continue;
             }
             // 侧链：先把源轨这一块的缓冲拷进旁路缓冲，避免同时借用两条轨道。
@@ -323,11 +339,15 @@ impl Mixer {
                     track.render_clips(block_start, frames)?;
                 }
                 track.run_slots(sidechain.map(|_| scratch.as_slice()));
+                // 推子前的表在这里：插入链跑完、推子还没乘。
+                track.observe_pre_meter();
             }
 
             // pre-fader 发送取推子之前的信号；此时缓冲还没乘推子。
             self.route_sends(index, true);
             self.tracks[index].apply_fader();
+            // 推子后的表：post-fader 发送与汇总用的是同一份信号。
+            self.tracks[index].observe_post_meter();
             // post-fader 发送取推子之后的同一份信号。
             self.route_sends(index, false);
 

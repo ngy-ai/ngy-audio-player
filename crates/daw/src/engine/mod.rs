@@ -13,6 +13,7 @@ mod segments;
 mod stems;
 
 pub use automation_write::WritePoint;
+pub use mixer::{MeterFrame, TrackLevel};
 // `effect_param` 是界面与混音器共用的参数编号表，两边的魔数只能有一份。
 pub use params::{ParamKey, ParamKind, ParamSnapshot, effect_param};
 pub use preset::{CustomPreset, RenderPreset};
@@ -32,6 +33,8 @@ use ngy_audio_engine::state::Shared;
 
 use crate::project::Project;
 use crate::time::{Frames, seconds_to_frames};
+
+use self::mixer::MeterBank;
 
 /// 一次混多少帧。512@48k 约 10.7 ms，比设备回调的典型块略小，
 /// 让环形缓冲始终有一点余量吸收解码抖动。
@@ -64,6 +67,8 @@ pub struct DawEngine {
     commands: Sender<Command>,
     /// 连续量参数：拖推子 / 声像走这里，不发 `SetProject`。
     params: Arc<ParamSnapshot>,
+    /// 每轨 / 主总线的电平表。混音线程写，界面按自己的帧率读。
+    meters: Arc<MeterBank>,
     /// cpal 的 stream 必须在整个播放期间存活，drop 即停声。
     _stream: cpal::Stream,
     config: OutputConfig,
@@ -90,7 +95,11 @@ impl DawEngine {
         let worker_shared = shared.clone();
         let device_rate = config.rate;
         let params = Arc::new(ParamSnapshot::new());
-        let worker_params = params.clone();
+        let meters = Arc::new(MeterBank::default());
+        let worker_ui = run::UiChannels {
+            params: params.clone(),
+            meters: meters.clone(),
+        };
         // 值不变时每半秒落一个录制点：写模式手不动时，录制区间也要跟着往前走。
         let (recorder, writes, writes_dropped) =
             automation_write::channel(u64::from(project_rate) / 2);
@@ -103,7 +112,7 @@ impl DawEngine {
                     producer,
                     project_rate,
                     device_rate,
-                    worker_params,
+                    worker_ui,
                     recorder,
                 )
             })
@@ -113,6 +122,7 @@ impl DawEngine {
             shared,
             commands,
             params,
+            meters,
             _stream: stream,
             config,
             project_rate,
@@ -195,6 +205,14 @@ impl DawEngine {
     /// 参数快照的当前版本，给诊断面板看「到底有没有写进去」。
     pub fn params_version(&self) -> u64 {
         self.params.version()
+    }
+
+    /// 读走这一帧的电平表读数。
+    ///
+    /// 读一次清零一次：界面按自己的帧率（30 Hz 左右）调，混音线程不等它。
+    /// 暂停时返回的是一串 0，界面自己决定保持多久再落回去。
+    pub fn take_meters(&self) -> MeterFrame {
+        self.meters.take()
     }
 
     /// 开始 / 停止录制这些自动化轨（传空表示收笔）。

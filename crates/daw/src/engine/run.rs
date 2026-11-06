@@ -18,9 +18,18 @@ use crate::project::Project;
 use crate::time::{Frames, frames_to_seconds, seconds_to_frames};
 
 use super::automation_write::Recorder;
-use super::mixer::Mixer;
+use super::mixer::{MeterBank, Mixer};
 use super::params::ParamSnapshot;
 use super::{BLOCK_FRAMES, Command};
+
+/// 界面与混音线程共享的两样东西：连续量参数快照与电平表。
+///
+/// 打包在一起只是因为 `mix_loop` 的参数已经够多，两者都是「UI 写、混音读、
+/// 全程不重建」的同类东西。
+pub(super) struct UiChannels {
+    pub(super) params: Arc<ParamSnapshot>,
+    pub(super) meters: Arc<MeterBank>,
+}
 
 pub(super) fn mix_loop(
     shared: Arc<Shared>,
@@ -28,9 +37,10 @@ pub(super) fn mix_loop(
     mut producer: OutputProducer,
     project_rate: u32,
     mut device_rate: u32,
-    params: Arc<ParamSnapshot>,
+    ui: UiChannels,
     mut recorder: Recorder,
 ) {
+    let UiChannels { params, meters } = ui;
     let mut project: Option<Project> = None;
     let mut mixer: Option<Mixer> = None;
     let mut position: Frames = 0;
@@ -68,7 +78,8 @@ pub(super) fn mix_loop(
                         if !updated {
                             // 工程变短时把播放头夹回范围内，否则会停在时间线之外。
                             position = position.min(next.length());
-                            mixer = Some(fresh_mixer(&next, position, &params, &write_armed));
+                            mixer =
+                                Some(fresh_mixer(&next, position, &params, &write_armed, &meters));
                         }
                         let valid = valid_loop(loop_range, next.length());
                         if valid != loop_range {
@@ -88,9 +99,21 @@ pub(super) fn mix_loop(
                             };
                             if let Some(start) = restart {
                                 position = start;
-                                mixer = Some(fresh_mixer(project, start, &params, &write_armed));
+                                mixer = Some(fresh_mixer(
+                                    project,
+                                    start,
+                                    &params,
+                                    &write_armed,
+                                    &meters,
+                                ));
                             } else if mixer.is_none() {
-                                mixer = Some(fresh_mixer(project, position, &params, &write_armed));
+                                mixer = Some(fresh_mixer(
+                                    project,
+                                    position,
+                                    &params,
+                                    &write_armed,
+                                    &meters,
+                                ));
                             }
                             // 先把播放头与回调计数对齐，再放行，否则会先听到
                             // 缓冲区里上一次的尾巴。
@@ -110,7 +133,13 @@ pub(super) fn mix_loop(
                         pending.clear();
                         // 解码游标已经超前，只能重建。之后可以改成回退而不是重开文件。
                         if let Some(project) = &project {
-                            mixer = Some(fresh_mixer(project, position, &params, &write_armed));
+                            mixer = Some(fresh_mixer(
+                                project,
+                                position,
+                                &params,
+                                &write_armed,
+                                &meters,
+                            ));
                         }
                     }
                     Command::Seek(frames) => {
@@ -126,7 +155,13 @@ pub(super) fn mix_loop(
                         flush_and_wait(&shared);
                         pending.clear();
                         if let Some(project) = &project {
-                            mixer = Some(fresh_mixer(project, position, &params, &write_armed));
+                            mixer = Some(fresh_mixer(
+                                project,
+                                position,
+                                &params,
+                                &write_armed,
+                                &meters,
+                            ));
                         }
                     }
                     Command::SetLoop(range) => {
@@ -150,7 +185,13 @@ pub(super) fn mix_loop(
                         flush_and_wait(&shared);
                         pending.clear();
                         if let Some(project) = &project {
-                            mixer = Some(fresh_mixer(project, position, &params, &write_armed));
+                            mixer = Some(fresh_mixer(
+                                project,
+                                position,
+                                &params,
+                                &write_armed,
+                                &meters,
+                            ));
                         }
                     }
                     Command::SetAutomationWrite(lanes) => {
@@ -198,7 +239,13 @@ pub(super) fn mix_loop(
                             {
                                 position = start;
                             }
-                            mixer = Some(fresh_mixer(project, position, &params, &write_armed));
+                            mixer = Some(fresh_mixer(
+                                project,
+                                position,
+                                &params,
+                                &write_armed,
+                                &meters,
+                            ));
                         }
                         pending.clear();
                         shared.seek_to(frames_to_seconds(position, project_rate));
@@ -232,7 +279,7 @@ pub(super) fn mix_loop(
         if block_frames == 0 {
             if let (Some((start, _)), Some(project)) = (loop_range, project.as_ref()) {
                 position = start;
-                mixer = Some(fresh_mixer(project, start, &params, &write_armed));
+                mixer = Some(fresh_mixer(project, start, &params, &write_armed, &meters));
             }
             continue;
         }
@@ -268,7 +315,7 @@ pub(super) fn mix_loop(
             && let Some(project) = &project
         {
             position = start;
-            mixer = Some(fresh_mixer(project, start, &params, &write_armed));
+            mixer = Some(fresh_mixer(project, start, &params, &write_armed, &meters));
         }
 
         // —— 6. 到末尾就停住，等 UI 决定是重播还是不动 ——
@@ -296,9 +343,12 @@ fn fresh_mixer(
     from: Frames,
     params: &Arc<ParamSnapshot>,
     armed: &[u64],
+    meters: &MeterBank,
 ) -> Mixer {
     let mut mixer = Mixer::new(project, from, params.clone());
     mixer.set_write_armed(armed);
+    // 表句柄由 `MeterBank` 保管，重建混音器只是重新挂一次，读数不会断。
+    mixer.attach_meters(meters);
     mixer
 }
 
