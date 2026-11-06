@@ -71,3 +71,58 @@ fn a_bus_refuses_to_monitor_and_toggles_back_off(cx: &mut TestAppContext) {
 fn monitored(project: &ngy_daw::project::Project, track: u64) -> bool {
     project.track(track).is_some_and(|track| track.monitor)
 }
+
+#[gpui_kit::test]
+fn monitor_gain_refuses_to_go_above_zero(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    let track = cx
+        .update_window(handle.into(), |_, _, cx| {
+            view.update(cx, |this, cx| {
+                this.mode = ViewMode::Timeline;
+                let track = this.project.add_track("人声");
+                this.toggle_track_monitor(track, cx);
+                this.set_track_monitor_db(track, 6.0, cx);
+                track
+            })
+        })
+        .expect("窗口没跑起来");
+
+    cx.update(|app| {
+        let this = view.read(app);
+        let gain = this.project.track(track).expect("轨还在").monitor_db;
+        assert!((gain - -6.0).abs() < 1e-3, "+6 dB 不该被写进去：{gain}");
+        let notice = this.daw_notice.clone().expect("要提示");
+        assert!(notice.0.contains("上限"), "应当说明上限：{}", notice.0);
+    });
+}
+
+#[gpui_kit::test]
+fn pulling_monitor_gain_down_to_the_floor_reports_a_mute(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    let track = cx
+        .update_window(handle.into(), |_, _, cx| {
+            view.update(cx, |this, cx| {
+                this.mode = ViewMode::Timeline;
+                let track = this.project.add_track("人声");
+                this.toggle_track_monitor(track, cx);
+                this.set_track_monitor_db(track, -60.0, cx);
+                track
+            })
+        })
+        .expect("窗口没跑起来");
+
+    cx.update(|app| {
+        let this = view.read(app);
+        let gain = this.project.track(track).expect("轨还在").monitor_db;
+        assert!((gain - -60.0).abs() < 1e-3, "下限要能设进去：{gain}");
+        let notice = this.daw_notice.clone().expect("要提示");
+        assert!(
+            notice.0.contains("静音"),
+            "拉到下限要说清楚是静音：{}",
+            notice.0
+        );
+        assert!(monitored(&this.project, track), "静音不该顺手关掉监听开关");
+    });
+}

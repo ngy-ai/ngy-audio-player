@@ -10,6 +10,7 @@
 
 mod bus;
 mod meter;
+mod monitor;
 mod params;
 mod routing;
 mod strip;
@@ -625,6 +626,7 @@ impl PlayerView {
                     )),
             )
             .child(div().flex_1())
+            .child(self.render_mixer_monitor(cx))
             .child(
                 // 表接推子前还是后：推子前看素材，推子后看真正送出去的电平。
                 Button::new("daw-mixer-meter-tap")

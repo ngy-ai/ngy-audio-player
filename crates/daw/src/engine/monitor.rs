@@ -15,7 +15,13 @@ pub(super) fn gain(project: &Project) -> Option<f32> {
         .iter()
         .find(|track| track.monitor && !track.is_bus())?;
     // 上限写死在 0 dB：软件监听串回麦克风就会啸叫，给再多余地只是让它更容易叫。
-    Some(10f32.powf(track.monitor_db.clamp(MIN_GAIN_DB, MAX_MONITOR_DB) / 20.0))
+    let db = track.monitor_db.clamp(MIN_GAIN_DB, MAX_MONITOR_DB);
+    // 拉到下限就是静音。返回 `None` 而不是 -60 dB 的系数：闭麦要真的一个样本都不叠，
+    // 否则用户以为关了，耳机里还有一层几乎听不见的底噪。
+    if db <= MIN_GAIN_DB {
+        return None;
+    }
+    Some(10f32.powf(db / 20.0))
 }
 
 /// 把监听信号叠进输出块，并把结果夹回 ±1。

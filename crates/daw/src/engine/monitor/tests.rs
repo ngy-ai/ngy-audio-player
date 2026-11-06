@@ -43,6 +43,19 @@ fn a_bus_can_not_monitor_and_the_gain_is_capped_at_zero_db() {
 }
 
 #[test]
+fn pulling_the_monitor_gain_to_the_floor_mutes_the_input() {
+    let mut project = Project::new("监听", 48_000);
+    let track = project.add_track("A");
+    project.track_mut(track).unwrap().monitor = true;
+    project.track_mut(track).unwrap().monitor_db = -60.0;
+    assert_eq!(gain(&project), None, "拉到下限等于闭麦，不叠任何输入");
+
+    // 差一点点就不是静音：别把「-59.5 dB 很小声」也当成关了。
+    project.track_mut(track).unwrap().monitor_db = -59.5;
+    assert!(gain(&project).is_some(), "下限之上仍要出一点声");
+}
+
+#[test]
 fn summing_monitor_clamps_to_full_scale() {
     let mut block = vec![0.8, -0.8, 0.0, 0.2];
     let monitor = vec![0.6, -0.6, 0.5, 0.1];
