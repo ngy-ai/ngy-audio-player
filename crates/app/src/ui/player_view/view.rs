@@ -140,6 +140,8 @@ pub struct PlayerView {
     pub(super) daw_notice: Option<(String, Instant)>,
     /// 正在跑的工程导出。`None` 表示没有导出在跑。
     pub(super) render_job: Option<RenderJob>,
+    /// 正在录音的那条轨。`None` 表示没在录。
+    pub(super) record_track: Option<u64>,
     /// 标尺上拖出来的导出 / 循环区间（工程帧）。`None` 表示整条时间线。
     pub(super) export_range: Option<(Frames, Frames)>,
     /// 是否把当前选区作为 DAW 的循环播放范围。
@@ -434,6 +436,7 @@ impl PlayerView {
             timeline_fade_x: Rc::new(Cell::new(None)),
             daw_notice: None,
             render_job: None,
+            record_track: None,
             export_range: None,
             loop_selection: false,
             loop_sync_pending: false,

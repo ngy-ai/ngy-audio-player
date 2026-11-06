@@ -35,6 +35,17 @@ impl PlayerView {
                     .on_click(cx.listener(|this, _, _, cx| this.daw_toggle(cx))),
             )
             .child(
+                Button::new("daw-record")
+                    .ghost()
+                    .label(if self.record_track.is_some() {
+                        "停止录音"
+                    } else {
+                        "录音"
+                    })
+                    .tooltip("录到一条新轨：从播放头开始，停下后登记成片段")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_recording(window, cx))),
+            )
+            .child(
                 Button::new("daw-rewind")
                     .ghost()
                     .label("回到开头")

@@ -3,35 +3,17 @@
 //! 拖动用 `apply_mixer_param` 直接驱动：比起模拟鼠标按住再移动，
 //! 这样测的正是那条「拖动只写快照、松手才落工程」的规则本身。
 
-use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext, Entity, TestAppContext, px};
+use gpui_kit::{AppContext, TestAppContext, px};
 
 use ngy_daw::project::{self, EffectKind};
 
 use super::super::mixer::{MixerParam, SlotOwner};
 use super::super::timeline::ViewMode;
 use super::super::view::PlayerView;
-use super::harness::Harness;
-
-fn window_with_view(
-    cx: &mut TestAppContext,
-) -> (gpui_kit::WindowHandle<Harness>, Entity<PlayerView>) {
-    cx.update(gpui_kit::init);
-    let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
-    let handle = {
-        let slot = slot.clone();
-        cx.add_window(move |window, cx| {
-            let view = cx.new(|cx| PlayerView::new(window, cx));
-            *slot.borrow_mut() = Some(view.clone());
-            Harness { view }
-        })
-    };
-    (handle, slot.borrow().clone().expect("视图没有建出来"))
-}
+use super::harness::window_with_view;
 
 /// 一个能用的临时目录：测试并行跑，名字里带进程号与用例名。
 fn temp_dir(tag: &str) -> PathBuf {

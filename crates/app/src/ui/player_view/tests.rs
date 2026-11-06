@@ -16,6 +16,7 @@ mod mixer;
 mod playback;
 mod playlists;
 mod queue;
+mod record;
 mod recovery;
 mod rows;
 mod seek;

@@ -42,6 +42,23 @@ pub(super) fn tagged(path: &str, title: &str, artist: &str, album: &str) -> Arc<
     Arc::new(meta)
 }
 
+/// 只放一个 `PlayerView` 的窗口：不需要对话框的用例用它，省掉 Root 那层壳。
+pub(super) fn window_with_view(
+    cx: &mut TestAppContext,
+) -> (gpui_kit::WindowHandle<Harness>, Entity<PlayerView>) {
+    cx.update(gpui_kit::init);
+    let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
+    let handle = {
+        let slot = slot.clone();
+        cx.add_window(move |window, cx| {
+            let view = cx.new(|cx| PlayerView::new(window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            Harness { view }
+        })
+    };
+    (handle, slot.borrow().clone().expect("视图没有建出来"))
+}
+
 /// 带 Root 的窗口：对话框挂在 Root 上，只有这种窗口里才能点开确认框。
 pub(super) fn root_window(
     cx: &mut TestAppContext,
