@@ -142,6 +142,8 @@ pub struct PlayerView {
     pub(super) render_job: Option<RenderJob>,
     /// 正在录音的那条轨。`None` 表示没在录。
     pub(super) record_track: Option<u64>,
+    /// 录音预备轨：按录音键时直接录进这条，不再新建。`None` = 每次新建。
+    pub(super) record_armed: Option<u64>,
     /// 标尺上拖出来的导出 / 循环区间（工程帧）。`None` 表示整条时间线。
     pub(super) export_range: Option<(Frames, Frames)>,
     /// 是否把当前选区作为 DAW 的循环播放范围。
@@ -437,6 +439,7 @@ impl PlayerView {
             daw_notice: None,
             render_job: None,
             record_track: None,
+            record_armed: None,
             export_range: None,
             loop_selection: false,
             loop_sync_pending: false,

@@ -154,12 +154,21 @@ impl PlayerView {
                 })
             });
 
-        for clip in &track.clips {
+        // 只画当前在播的 take：同组的其它遍和它在时间线上完全重合，画上去既
+        // 看不清也点不着，切换入口放在右键菜单里。
+        for clip in track.audible_clips() {
             let start = frames_to_seconds(clip.start, rate) as f32 * zoom;
             let width = (frames_to_seconds(clip.length, rate) as f32 * zoom).max(2.0);
             let fade_in_px = (frames_to_seconds(clip.fade_in, rate) as f32 * zoom).min(width);
             let fade_out_px = (frames_to_seconds(clip.fade_out, rate) as f32 * zoom).min(width);
             let clip_id = clip.id;
+            // 同组 take 按录制顺序排；只有一条时菜单里不出现这一段。
+            let takes: Vec<(u64, bool)> = self
+                .project
+                .takes_of(clip_id)
+                .into_iter()
+                .map(|other| (other.id, other.take_active))
+                .collect();
             let title = clip_label(clip);
             let has_fades = clip.fade_in > 0 || clip.fade_out > 0;
             let fade_curve = clip.fade_curve;
@@ -201,6 +210,19 @@ impl PlayerView {
                 .context_menu({
                     let view = cx.entity().downgrade();
                     move |menu, _, _| {
+                        let mut menu = menu;
+                        if takes.len() > 1 {
+                            for (index, (take_id, active)) in takes.iter().enumerate() {
+                                menu = menu.item(menu_item(
+                                    &view,
+                                    MenuAction::SetActiveTake(*take_id),
+                                    format!("Take {}", index + 1),
+                                    None,
+                                    *active,
+                                ));
+                            }
+                            menu = menu.separator();
+                        }
                         let menu = menu
                             .item(menu_item(
                                 &view,

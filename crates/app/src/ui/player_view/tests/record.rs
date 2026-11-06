@@ -31,6 +31,50 @@ fn recording_without_a_device_explains_itself(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn arming_a_track_routes_the_next_take_into_it(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    let (armed, other) = cx
+        .update_window(handle.into(), |_, window, cx| {
+            view.update(cx, |this, cx| {
+                this.mode = ViewMode::Timeline;
+                let first = this.project.add_track("人声");
+                let second = this.project.add_track("吉他");
+
+                this.toggle_record_arm(first, cx);
+                assert_eq!(this.record_armed, Some(first), "点 R 就预备这条");
+                assert!(
+                    this.daw_notice
+                        .as_ref()
+                        .is_some_and(|(text, _)| text.contains("录音预备")),
+                    "要说明现在预备的是哪条"
+                );
+
+                // 输入只有一路，换一条就顶掉上一条。
+                this.toggle_record_arm(second, cx);
+                assert_eq!(this.record_armed, Some(second));
+
+                // 没有设备时录音失败，但预备轨必须原样留着，不能被当成「新建的轨」删掉。
+                this.toggle_recording(window, cx);
+                assert!(this.record_track.is_none(), "没设备录不起来");
+                assert!(this.project.track(first).is_some());
+                assert!(this.project.track(second).is_some());
+                assert_eq!(this.project.tracks.len(), 2, "失败不该删掉用户已有的轨");
+
+                this.toggle_record_arm(second, cx);
+                assert_eq!(this.record_armed, None, "再点一次就取消预备");
+                (first, second)
+            })
+        })
+        .expect("窗口没跑起来");
+
+    cx.update(|app| {
+        let this = view.read(app);
+        assert!(this.project.track(armed).is_some() && this.project.track(other).is_some());
+    });
+}
+
+#[gpui_kit::test]
 fn record_latency_calibration_is_stored_and_bounded(cx: &mut TestAppContext) {
     let (handle, view) = window_with_view(cx);
 

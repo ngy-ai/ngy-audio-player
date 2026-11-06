@@ -250,6 +250,7 @@ impl PlayerView {
             MenuAction::NormalizeClip(clip) => self.normalize_clip_peak(clip, window, cx),
             MenuAction::ClearClipEdits(clip) => self.clear_clip_edits(clip, cx),
             MenuAction::RemoveClip(clip) => self.remove_timeline_clip(clip, cx),
+            MenuAction::SetActiveTake(clip) => self.activate_take(clip, cx),
             MenuAction::ClearClipFades(clip) => self.clear_clip_fades(clip, cx),
             MenuAction::SetFadeIn(clip) => self.open_fade_dialog(clip, FadeEdge::In, window, cx),
             MenuAction::SetFadeOut(clip) => self.open_fade_dialog(clip, FadeEdge::Out, window, cx),

@@ -211,7 +211,8 @@ impl Mixer {
             if stream.id != track.id || stream.kind != track.kind || stream.output != track.output {
                 return false;
             }
-            let clips: Vec<&Clip> = track.clips.iter().filter(|clip| clip.length > 0).collect();
+            // 与 `TrackStream::new` 用同一套筛选：换 take 会改变条数 → 整份重建。
+            let clips: Vec<&Clip> = track.audible_clips().collect();
             if stream.clips.len() != clips.len() {
                 return false;
             }

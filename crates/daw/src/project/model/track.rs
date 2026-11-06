@@ -102,17 +102,33 @@ impl Track {
         balance_gains(self.pan)
     }
 
-    /// 轨道上所有片段的结束位置，给界面画长度用。
+    /// 真正参与混音 / 导出的片段。
+    ///
+    /// 被搁下的 take 与长度未知（0）的片段都在这里被挡掉：前者是同一段内容的
+    /// 另一个版本，放出来就是双份；后者还没探测清楚时长，混不了。
+    pub fn audible_clips(&self) -> impl Iterator<Item = &Clip> {
+        self.clips
+            .iter()
+            .filter(|clip| clip.length > 0 && clip.plays())
+    }
+
+    /// 轨道上所有可播片段的结束位置，给界面画长度用。
     pub fn end(&self) -> Frames {
-        self.clips.iter().map(Clip::end).max().unwrap_or_default()
+        self.audible_clips()
+            .map(Clip::end)
+            .max()
+            .unwrap_or_default()
     }
 
     /// 相邻片段的重叠区间，交叉淡化按这个算。
     ///
     /// 只比较按起点排序后的相邻两段：三段首尾相接式的重叠，中间那段会和
     /// 前后各算一次，已经够用，不必处理更复杂的拓扑。
+    ///
+    /// 只看可播片段，所以同组 take 之间不会互相做交叉淡化：它们在时间线上
+    /// 完全重合，同组里只有一条出声，没有任何东西需要交叉。
     pub fn overlaps(&self) -> Vec<ClipOverlap> {
-        let mut clips: Vec<&Clip> = self.clips.iter().filter(|clip| clip.length > 0).collect();
+        let mut clips: Vec<&Clip> = self.audible_clips().collect();
         clips.sort_by_key(|clip| clip.start);
 
         let mut overlaps = Vec::new();

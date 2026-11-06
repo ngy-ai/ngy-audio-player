@@ -41,15 +41,17 @@ def client_offset(hwnd):
     return point.x - rect.left, point.y - rect.top
 
 
-def click(hwnd, x, y):
+def click(hwnd, x, y, right=False):
     off_x, off_y = client_offset(hwnd)
     cx, cy = int(x - off_x), int(y - off_y)
     lparam = (cy << 16) | (cx & 0xFFFF)
+    # 先把指针挪过去，再按下 / 抬起；右键菜单只能靠 0x0204 打开。
+    down, up, buttons = (0x0204, 0x0205, 2) if right else (0x0201, 0x0202, 1)
     user32.PostMessageW(hwnd, 0x0200, 0, lparam)
     time.sleep(0.05)
-    user32.PostMessageW(hwnd, 0x0201, 1, lparam)
+    user32.PostMessageW(hwnd, down, buttons, lparam)
     time.sleep(0.08)
-    user32.PostMessageW(hwnd, 0x0202, 0, lparam)
+    user32.PostMessageW(hwnd, up, 0, lparam)
 
 
 def shot(hwnd, path):
@@ -104,9 +106,11 @@ def main():
     print(f"偏移: {client_offset(hwnd)}")
 
     for arg in sys.argv[3:]:
-        x, y = (int(part) for part in arg.split(","))
-        click(hwnd, x, y)
-        print(f"点击 {x},{y}")
+        # 「r:x,y」表示右击，其余是左击。
+        right = arg.startswith("r:")
+        x, y = (int(part) for part in arg.removeprefix("r:").split(","))
+        click(hwnd, x, y, right)
+        print(f"{'右击' if right else '点击'} {x},{y}")
 
     # 戳几下让窗口重绘，否则 PrintWindow 拿到的是上一帧。
     for _ in range(3):

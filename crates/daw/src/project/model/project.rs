@@ -130,6 +130,91 @@ impl Project {
         Some(id)
     }
 
+    /// 登记一条录音 take：同轨、同起点的录音自动归为一组。
+    ///
+    /// 第一遍不进组——只有一条时没有「挑哪遍」的问题；第二遍起归组，老的那条
+    /// 被搁下，新录的成为当前 take。组号就用组里第一条的 id：它已经小于发号器，
+    /// 复用不会和之后发的号撞上。
+    pub fn add_take(&mut self, track_id: u64, mut clip: Clip) -> Option<u64> {
+        if self
+            .tracks
+            .iter()
+            .find(|track| track.id == track_id)?
+            .is_bus()
+        {
+            return None;
+        }
+        // 走这条路进来的都是录音，别让调用方忘了打标记，否则第二遍就不归组。
+        clip.take = true;
+        // 只认「录音片段 + 同一起点」：手动拖出来的同区间片段不该被吞进组里。
+        let previous = self
+            .tracks
+            .iter()
+            .find(|track| track.id == track_id)?
+            .clips
+            .iter()
+            .find(|other| other.take && other.start == clip.start)
+            .map(|other| (other.id, other.take_group));
+
+        if let Some((first_id, group)) = previous {
+            let group = group.unwrap_or(first_id);
+            clip.take_group = Some(group);
+            clip.take_active = true;
+            let track = self.tracks.iter_mut().find(|track| track.id == track_id)?;
+            for other in &mut track.clips {
+                // 组里第一条可能还没组号，顺手补上。
+                if other.id == group || other.take_group == Some(group) {
+                    other.take_group = Some(group);
+                    other.take_active = false;
+                }
+            }
+        } else {
+            clip.take_group = None;
+            clip.take_active = true;
+        }
+        self.add_clip(track_id, clip)
+    }
+
+    /// 切到同组里的另一条 take。`false` 表示这条不在任何组里。
+    pub fn set_active_take(&mut self, clip_id: u64) -> bool {
+        let Some(group) = self.clip(clip_id).and_then(|clip| clip.take_group) else {
+            return false;
+        };
+        for track in &mut self.tracks {
+            if !track
+                .clips
+                .iter()
+                .any(|clip| clip.take_group == Some(group))
+            {
+                continue;
+            }
+            for clip in track
+                .clips
+                .iter_mut()
+                .filter(|clip| clip.take_group == Some(group))
+            {
+                clip.take_active = clip.id == clip_id;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// 同轨里和这条同组的所有 take，按加入顺序（也就是录制顺序）返回。
+    pub fn takes_of(&self, clip_id: u64) -> Vec<&Clip> {
+        let Some(clip) = self.clip(clip_id) else {
+            return Vec::new();
+        };
+        let Some(group) = clip.take_group else {
+            return Vec::new();
+        };
+        self.tracks
+            .iter()
+            .flat_map(|track| track.clips.iter())
+            .filter(|other| other.take_group == Some(group))
+            .collect()
+    }
+
     /// 往轨道插入链末尾加一个效果槽。
     pub fn add_effect(&mut self, track_id: u64, kind: EffectKind) -> Option<u64> {
         if !self.tracks.iter().any(|track| track.id == track_id) {
@@ -239,7 +324,19 @@ impl Project {
     pub fn remove_clip(&mut self, clip_id: u64) -> Option<Clip> {
         for track in &mut self.tracks {
             if let Some(index) = track.clips.iter().position(|clip| clip.id == clip_id) {
-                return Some(track.clips.remove(index));
+                let removed = track.clips.remove(index);
+                // 删掉的正是当前 take：让同组最后一条顶上，否则这段就哑了。
+                if removed.take_active
+                    && let Some(group) = removed.take_group
+                    && let Some(next) = track
+                        .clips
+                        .iter_mut()
+                        .rev()
+                        .find(|clip| clip.take_group == Some(group))
+                {
+                    next.take_active = true;
+                }
+                return Some(removed);
             }
         }
         None
@@ -477,15 +574,11 @@ impl Project {
             .collect()
     }
 
-    /// 工程总长：最后一个片段的结束位置。没有片段时为 0。
+    /// 工程总长：最后一个可播片段的结束位置。没有片段时为 0。
+    ///
+    /// 只看可播片段：被搁下的 take 再长也不该把工程（以及导出范围）撑长。
     pub fn length(&self) -> Frames {
-        self.tracks
-            .iter()
-            .flat_map(|track| track.clips.iter())
-            .filter(|clip| clip.length > 0)
-            .map(Clip::end)
-            .max()
-            .unwrap_or(0)
+        self.tracks.iter().map(Track::end).max().unwrap_or(0)
     }
 
     /// 只要有轨被独奏，其余轨都要静音。

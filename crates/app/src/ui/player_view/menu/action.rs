@@ -61,6 +61,8 @@ pub(in crate::ui::player_view) enum MenuAction {
     ClearClipEdits(u64),
     /// 时间线：删掉一个片段。
     RemoveClip(u64),
+    /// 时间线：切到同组里的另一条 take。
+    SetActiveTake(u64),
     /// 时间线：把片段的淡入淡出清零。
     ClearClipFades(u64),
     /// 时间线：精确输入淡入长度（秒）。

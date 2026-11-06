@@ -21,3 +21,4 @@ mod record;
 mod recovery;
 mod rows;
 mod seek;
+mod take;

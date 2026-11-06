@@ -172,6 +172,45 @@ mod tests {
     }
 
     #[test]
+    fn take_groups_survive_a_round_trip() {
+        let path = temp_path("takes");
+        let mut project = Project::new("take", 48_000);
+        let track = project.add_track("人声");
+        let first = project
+            .add_take(track, Clip::new("a.wav".into(), 0, 48_000))
+            .unwrap();
+        let second = project
+            .add_take(track, Clip::new("b.wav".into(), 0, 48_000))
+            .unwrap();
+
+        save(&project, &path).unwrap();
+        let loaded = load(&path).unwrap();
+        let a = loaded.clip(first).unwrap();
+        let b = loaded.clip(second).unwrap();
+        assert_eq!(a.take_group, b.take_group, "组号要原样读回来");
+        assert!(a.take_group.is_some(), "两条同段录音本来就在一组");
+        assert!(!a.take_active && b.take_active, "当前 take 也要保持");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn clips_without_take_fields_load_as_plain_material() {
+        let path = temp_path("legacy-take");
+        // 升级前的工程没有 take 字段：既不在组里，也必须照常出声。
+        let json = r#"{"version":1,"sample_rate":44100,"tracks":[
+            {"id":1,"name":"轨","clips":[{"id":2,"source":"a.wav","start":0,"length":1000}]}
+        ]}"#;
+        std::fs::write(&path, json).unwrap();
+
+        let project = load(&path).unwrap();
+        let clip = &project.tracks[0].clips[0];
+        assert_eq!(clip.take_group, None);
+        assert!(clip.take_active, "旧片段默认要在播");
+        assert!(clip.plays());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn newer_version_is_rejected() {
         let path = temp_path("future");
         std::fs::write(&path, br#"{"version":999,"sample_rate":48000}"#).unwrap();

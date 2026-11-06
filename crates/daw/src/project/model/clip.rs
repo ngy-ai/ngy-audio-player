@@ -93,9 +93,22 @@ pub struct Clip {
     pub pitch_semitones: f32,
     /// 这一条是录音落下来的 take，而不是导入的素材。
     ///
-    /// 只用于界面区分（列表里标注、后续「重录 / 选 take」），不参与混音。
+    /// 只用于界面区分（列表里标注、自动归组），不参与混音。
     #[serde(default)]
     pub take: bool,
+    /// 同一段内容的第几遍录音共用一个组号。`None` = 不在任何 take 组里。
+    ///
+    /// 同组的片段落在同一区间、内容不同：只有 [`Clip::take_active`] 那条出声，
+    /// 否则两遍录音会叠在一起听成双份。组号由 [`crate::project::Project`] 发号。
+    #[serde(default)]
+    pub take_group: Option<u64>,
+    /// 同组里当前在播的那条。不在组里的片段恒为 `true`。
+    #[serde(default = "default_take_active")]
+    pub take_active: bool,
+}
+
+fn default_take_active() -> bool {
+    true
 }
 
 impl Clip {
@@ -117,11 +130,26 @@ impl Clip {
             rate: 1.0,
             pitch_semitones: 0.0,
             take: false,
+            take_group: None,
+            take_active: true,
         }
     }
 
     pub fn end(&self) -> Frames {
         self.start.saturating_add(self.length)
+    }
+
+    /// 这条要不要出声：take 组里只有选中的那条参与混音与导出。
+    pub fn plays(&self) -> bool {
+        self.take_group.is_none() || self.take_active
+    }
+
+    /// 和另一条是不是同一组的不同 take。
+    pub fn same_take_group(&self, other: &Self) -> bool {
+        match (self.take_group, other.take_group) {
+            (Some(left), Some(right)) => left == right,
+            _ => false,
+        }
     }
 
     pub fn has_edits(&self) -> bool {

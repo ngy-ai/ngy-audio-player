@@ -38,29 +38,73 @@ impl PlayerView {
         }
     }
 
-    /// 开始录音：新建一条轨并把输入设备接上去。
+    /// 切换录音预备轨。输入只有一路，所以同时只能预备一条。
+    pub(super) fn toggle_record_arm(&mut self, track_id: u64, cx: &mut Context<Self>) {
+        let Some((name, is_bus)) = self
+            .project
+            .track(track_id)
+            .map(|track| (track.name.clone(), track.is_bus()))
+        else {
+            return;
+        };
+        if is_bus {
+            self.edit_notice("总线没有输入，不能录进去", cx);
+            return;
+        }
+        if self.record_track.is_some() {
+            self.edit_notice("正在录音，先停下再改预备轨", cx);
+            return;
+        }
+        self.record_armed = (self.record_armed != Some(track_id)).then_some(track_id);
+        let text = match self.record_armed {
+            Some(_) => format!("录音预备：轨「{name}」"),
+            None => "录音预备：关（下次录音新建一轨）".to_string(),
+        };
+        self.edit_notice(text, cx);
+    }
+
+    /// 开始录音：录进预备轨（R），没有预备轨就新建一条。
     ///
-    /// 录到新轨而不是「选中的轨」是因为时间线还没有轨道选择概念；
-    /// 猜错轨道比多一条轨难收拾得多。
+    /// 之所以需要「预备」而不是猜「选中的轨」：时间线没有轨道选择概念，猜错轨道
+    /// 比多一条轨难收拾得多。预备轨同时也是重录同一段的入口——同一起点再录一遍
+    /// 会自动归成 take。
     fn start_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.daw.is_none() {
             self.daw_notice = Some(("没有可用的音频设备，没法录音".into(), Instant::now()));
             cx.notify();
             return;
         }
-        let index = self
-            .project
-            .tracks
-            .iter()
-            .filter(|track| !track.is_bus())
-            .count()
-            + 1;
-        let track = self.project.add_track(format!("录音 {index}"));
+        let armed = self
+            .record_armed
+            .filter(|id| self.project.track(*id).is_some_and(|track| !track.is_bus()));
+        let (track, created, name) = match armed {
+            Some(track) => {
+                let name = self
+                    .project
+                    .track(track)
+                    .map(|item| item.name.clone())
+                    .unwrap_or_else(|| "预备轨".into());
+                (track, false, name)
+            }
+            None => {
+                let index = self
+                    .project
+                    .tracks
+                    .iter()
+                    .filter(|track| !track.is_bus())
+                    .count()
+                    + 1;
+                let name = format!("录音 {index}");
+                (self.project.add_track(name.clone()), true, name)
+            }
+        };
         // 目录与文件名先算好：`recordings_dir` 借用整份 `self`，不能和
         // 下面 `self.daw` 的可变借用同时活着。
         let dir = self.recordings_dir();
         if let Err(error) = std::fs::create_dir_all(&dir) {
-            self.project.tracks.retain(|item| item.id != track);
+            if created {
+                self.project.tracks.retain(|item| item.id != track);
+            }
             self.daw_notice = Some((
                 format!("建不了录音目录 {}：{error}", dir.display()),
                 Instant::now(),
@@ -79,12 +123,14 @@ impl PlayerView {
                 // 先让混音器认识这条空轨：录音期间不再发结构更新。
                 self.sync_project();
                 self.daw_notice = Some((
-                    format!("录音中 · 轨「录音 {index}」· 停止后再登记片段"),
+                    format!("录音中 · 轨「{name}」· 停止后再登记片段"),
                     Instant::now(),
                 ));
             }
             Err(error) => {
-                self.project.tracks.retain(|item| item.id != track);
+                if created {
+                    self.project.tracks.retain(|item| item.id != track);
+                }
                 self.daw_notice = Some((format!("开不了录音：{error:#}"), Instant::now()));
             }
         }
@@ -109,7 +155,8 @@ impl PlayerView {
                 let start = self.project.record_start(take.start);
                 let mut clip = Clip::new(take.file.path.clone(), start, frames);
                 clip.take = true;
-                self.project.add_clip(track, clip);
+                // 同起点的第二遍起自动归组：老的那条被搁下，新的成为当前 take。
+                let clip_id = self.project.add_take(track, clip);
                 self.sync_project();
                 let rate = self.project.sample_rate;
                 let seconds = frames as f64 / f64::from(rate);
@@ -123,6 +170,13 @@ impl PlayerView {
                 if offset > 0 {
                     let ms = offset as f64 * 1000.0 / f64::from(rate);
                     hint.push_str(&format!("（已按校准前移 {ms:.0} ms）"));
+                }
+                // 归了组的才提一遍「第几遍」，单条录音不必提醒怎么挑。
+                let takes = clip_id
+                    .map(|id| self.project.takes_of(id).len())
+                    .unwrap_or(0);
+                if takes > 1 {
+                    hint.push_str(&format!("（第 {takes} 遍 take，右键片段可切回其它遍）"));
                 }
                 self.daw_notice =
                     Some((format!("录音结束：{seconds:.2} 秒{hint}"), Instant::now()));

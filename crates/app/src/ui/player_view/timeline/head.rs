@@ -101,6 +101,22 @@ impl PlayerView {
                 }
             };
 
+            let record = {
+                let button = Button::new(format!("daw-arm:{track_id}"))
+                    .small()
+                    .compact()
+                    .label("R")
+                    .tooltip("录音预备：按录音键直接录进这条轨；同一起点再录一遍会归成 take")
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_record_arm(track_id, cx)),
+                    );
+                if self.record_armed == Some(track_id) {
+                    button.primary()
+                } else {
+                    button.ghost()
+                }
+            };
+
             column = column.child(
                 v_flex()
                     .id(format!("daw-track-head:{track_id}"))
@@ -183,6 +199,7 @@ impl PlayerView {
                                     .text_color(foreground)
                                     .child(track.name.clone()),
                             )
+                            .child(record)
                             .child(auto)
                             .child(mute)
                             .child(solo),

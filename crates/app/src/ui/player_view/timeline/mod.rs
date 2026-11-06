@@ -9,6 +9,7 @@ mod fade;
 mod head;
 mod layout;
 mod metrics;
+mod take;
 mod toolbar;
 mod types;
 

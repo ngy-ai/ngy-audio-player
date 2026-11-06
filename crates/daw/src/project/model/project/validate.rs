@@ -22,6 +22,7 @@ impl Project {
         self.check_depths()?;
         self.check_bus_clips()?;
         self.check_automation()?;
+        self.check_takes()?;
         self.check_time_fit()?;
         self.check_edits()?;
         Ok(())
@@ -60,6 +61,32 @@ impl Project {
             return Err(format!(
                 "录音延迟校准值 {ms} ms 超出 0–{MAX_RECORD_LATENCY_MS} ms 的范围"
             ));
+        }
+        Ok(())
+    }
+
+    /// take 组：同一段内容只能有一条在播。
+    ///
+    /// 界面只会把一条设成 active，但手改 JSON 让两条都为 true 就直接叠成双份，
+    /// 而且听上去像「录音串音」，很难想到是文件的问题。
+    fn check_takes(&self) -> Result<(), String> {
+        let mut playing: Vec<u64> = Vec::new();
+        for track in &self.tracks {
+            for clip in &track.clips {
+                let Some(group) = clip.take_group else {
+                    continue;
+                };
+                if !clip.take_active {
+                    continue;
+                }
+                if playing.contains(&group) {
+                    return Err(format!(
+                        "轨道「{}」的 take 组 {group} 里有不止一条片段在播",
+                        track.name
+                    ));
+                }
+                playing.push(group);
+            }
         }
         Ok(())
     }

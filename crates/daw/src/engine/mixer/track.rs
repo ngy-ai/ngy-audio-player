@@ -69,9 +69,7 @@ impl TrackStream {
             // 发送的目标要换成下标，由 `Mixer` 建好轨道之后再填。
             sends: Vec::new(),
             clips: track
-                .clips
-                .iter()
-                .filter(|clip| clip.length > 0)
+                .audible_clips()
                 .map(|clip| {
                     let cross_in = overlaps
                         .iter()
