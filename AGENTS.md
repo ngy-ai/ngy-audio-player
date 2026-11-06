@@ -69,6 +69,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 6. ffmpeg 是可选依赖：未安装时内置格式仍要能播，界面要明确提示。
 7. 不要为了小功能引入新的原生依赖；优先使用现有库（Symphonia、cpal、rubato、
    lofty、ringbuf、rustfft、image、rfd）。
+8. 唯一允许「运行期动态加载」的例外是插件宿主（见
+   `docs/adr/0009-plugin-host.md`）：只做 CLAP，加载 `*.clap`，不静态链接任何插件
+   SDK，也不让插件概念漏进 `crates/audio`。插件实例只活在混音线程，cpal 回调照旧
+   不碰插件。
 
 ## 文件规模与拆分
 
