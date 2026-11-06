@@ -91,6 +91,11 @@ pub struct Clip {
     /// 变调（半音），时长不变。0 表示不变调。
     #[serde(default)]
     pub pitch_semitones: f32,
+    /// 这一条是录音落下来的 take，而不是导入的素材。
+    ///
+    /// 只用于界面区分（列表里标注、后续「重录 / 选 take」），不参与混音。
+    #[serde(default)]
+    pub take: bool,
 }
 
 impl Clip {
@@ -111,6 +116,7 @@ impl Clip {
             gain_db: 0.0,
             rate: 1.0,
             pitch_semitones: 0.0,
+            take: false,
         }
     }
 

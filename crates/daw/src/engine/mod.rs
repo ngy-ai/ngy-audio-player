@@ -18,18 +18,21 @@ pub use mixer::{MeterFrame, TrackLevel};
 // `effect_param` 是界面与混音器共用的参数编号表，两边的魔数只能有一份。
 pub use params::{ParamKey, ParamKind, ParamSnapshot, effect_param};
 pub use preset::{CustomPreset, RenderPreset};
-pub use record::{RecordSession, RecordedTake};
+pub use record::{RecordSession, RecordedFile};
 pub use render::{Dither, Normalize, RenderOptions, render, render_samples, render_wav};
 pub use segments::{Segment, SegmentOptions, render_segments, segment_paths, segment_plan};
 pub use stems::{StemOptions, render_stems};
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use ringbuf::traits::Consumer as _;
 
+use ngy_audio_engine::input::{self, InputProducer};
 use ngy_audio_engine::output::{self, OutputConfig, OutputProducer};
 use ngy_audio_engine::state::Shared;
 
@@ -53,6 +56,13 @@ pub(super) enum Command {
     SetLoop(Option<(Frames, Frames)>),
     /// 正在写入自动化的曲线（自动化轨 id，空表示收笔）。
     SetAutomationWrite(Vec<u64>),
+    /// 开始录音。会话与输入流一起交给混音线程：它负责把样本搬进队列。
+    StartRecord {
+        session: Box<RecordSession>,
+        producer: InputProducer,
+    },
+    /// 停止录音，把会话与播放头起止一起交回来。
+    StopRecord(Sender<StoppedRecord>),
     /// 替换失效的输出设备，并从已经听到的位置继续。
     RestartOutput {
         producer: OutputProducer,
@@ -61,6 +71,24 @@ pub(super) enum Command {
         resume: bool,
         ended: bool,
     },
+}
+
+/// 混音线程交回来的录音：会话 + 播放头在这一趟录音里走过的区间。
+pub(super) struct StoppedRecord {
+    pub(super) session: RecordSession,
+    pub(super) start: Frames,
+    pub(super) end: Frames,
+}
+
+/// 一次录音的结果。
+pub struct RecordedTake {
+    /// 落盘的临时 WAV，以及真正写进去的帧数。
+    pub file: RecordedFile,
+    /// 录音开始时播放头所在的工程帧：登记片段就放在这里。
+    pub start: Frames,
+    /// 同一段时间里播放头走过的帧数。和 `file.frames` 的差就是丢帧 / 时钟偏差，
+    /// 界面可以据此提示「这一条比播放头短了 X ms」。
+    pub played: Frames,
 }
 
 /// DAW 对外的唯一入口。UI 只跟它说话，不碰线程、环形缓冲与解码器。
@@ -79,6 +107,11 @@ pub struct DawEngine {
     writes: ringbuf::HeapCons<WritePoint>,
     /// 队列满了被丢掉的点数，给界面提示「录漏了」用。
     writes_dropped: Arc<AtomicU64>,
+    /// 是否正在录音。输入流已经交给混音线程，这里只留一个状态位防重入。
+    recording: bool,
+    /// 混音线程把结束的录音会话从这里交回来。
+    record_reply: Sender<StoppedRecord>,
+    record_incoming: Receiver<StoppedRecord>,
 }
 
 impl DawEngine {
@@ -105,6 +138,9 @@ impl DawEngine {
         // 值不变时每半秒落一个录制点：写模式手不动时，录制区间也要跟着往前走。
         let (recorder, writes, writes_dropped) =
             automation_write::channel(u64::from(project_rate) / 2);
+        // 录音会话干完活从混音线程交回 UI 线程：写盘收尾在 UI 侧做，
+        // 别让 `finish` 的 join 卡住正在出声音的那条线程。
+        let (record_reply, record_incoming) = channel::<StoppedRecord>();
         std::thread::Builder::new()
             .name("daw-mix".into())
             .spawn(move || {
@@ -130,6 +166,9 @@ impl DawEngine {
             project_rate,
             writes,
             writes_dropped,
+            recording: false,
+            record_reply,
+            record_incoming,
         })
     }
 
@@ -237,6 +276,54 @@ impl DawEngine {
     /// 队列满时丢掉多少个点。非 0 说明这一趟录漏了，界面要如实提示。
     pub fn automation_writes_dropped(&self) -> u64 {
         self.writes_dropped.load(Ordering::Relaxed)
+    }
+
+    /// 开始录音：打开默认输入设备，把样本写进 `path` 指向的 24 bit WAV。
+    ///
+    /// 建文件和开设备都在这里做，失败立刻返回给界面——录了三分钟才发现
+    /// 麦克风没打开是最糟的体验。录音从当前播放头开始，并自动开始播放。
+    pub fn start_recording(&mut self, track: u64, path: impl Into<PathBuf>) -> anyhow::Result<()> {
+        if self.recording {
+            bail!("已经在录音了");
+        }
+        let producer = input::open().context("打开输入设备失败")?;
+        let session = RecordSession::start(track, path, self.project_rate)?;
+        // `SendError` 里带着 `Command`（非 Sync），不能直接走 `context`。
+        self.commands
+            .send(Command::StartRecord {
+                session: Box::new(session),
+                producer,
+            })
+            .map_err(|_| anyhow::anyhow!("混音线程已经退出，无法开始录音"))?;
+        self.recording = true;
+        Ok(())
+    }
+
+    /// 停止录音，交出已经落盘的那一段。
+    ///
+    /// 长度以**实际写出**的帧为准，而不是播放头走了多远：磁盘偶尔跟不上时，
+    /// 宁可片段短一点，也不要在时间线上凭空补一段没录到的声音。
+    pub fn stop_recording(&mut self) -> anyhow::Result<RecordedTake> {
+        if !self.recording {
+            bail!("没有在录音");
+        }
+        self.recording = false;
+        self.commands
+            .send(Command::StopRecord(self.record_reply.clone()))
+            .map_err(|_| anyhow::anyhow!("混音线程已经退出，无法停止录音"))?;
+        let stopped = self
+            .record_incoming
+            .recv_timeout(Duration::from_secs(1))
+            .context("混音线程没有把录音交回来")?;
+        Ok(RecordedTake {
+            file: stopped.session.finish()?,
+            start: stopped.start,
+            played: stopped.end.saturating_sub(stopped.start),
+        })
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording
     }
 
     pub fn play(&self) {

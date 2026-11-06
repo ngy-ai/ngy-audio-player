@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use ringbuf::traits::{Observer as _, Producer as _};
 
+use ngy_audio_engine::input::InputProducer;
 use ngy_audio_engine::output::OutputProducer;
 use ngy_audio_engine::resample::StreamResampler;
 use ngy_audio_engine::state::Shared;
@@ -20,7 +21,8 @@ use crate::time::{Frames, frames_to_seconds, seconds_to_frames};
 use super::automation_write::Recorder;
 use super::mixer::{MeterBank, Mixer};
 use super::params::ParamSnapshot;
-use super::{BLOCK_FRAMES, Command};
+use super::record::RecordSession;
+use super::{BLOCK_FRAMES, Command, StoppedRecord};
 
 /// 界面与混音线程共享的两样东西：连续量参数快照与电平表。
 ///
@@ -29,6 +31,63 @@ use super::{BLOCK_FRAMES, Command};
 pub(super) struct UiChannels {
     pub(super) params: Arc<ParamSnapshot>,
     pub(super) meters: Arc<MeterBank>,
+}
+
+/// 录音时挂在混音线程上的取样器。
+///
+/// 输入设备交付的是**设备率**样本（见 `ngy_audio_engine::input`），工程率不同就在
+/// 这里转一次：这是非实时线程，扩容不会被回调听到。
+struct RecordTap {
+    session: RecordSession,
+    producer: InputProducer,
+    resampler: Option<StreamResampler>,
+    input: Vec<f32>,
+    converted: Vec<f32>,
+}
+
+impl RecordTap {
+    fn new(
+        session: RecordSession,
+        producer: InputProducer,
+        project_rate: u32,
+    ) -> anyhow::Result<Self> {
+        let input_rate = producer.config().rate;
+        let resampler = if input_rate == project_rate {
+            None
+        } else {
+            Some(StreamResampler::new(input_rate, project_rate, 2)?)
+        };
+        Ok(Self {
+            session,
+            producer,
+            resampler,
+            input: vec![0.0; BLOCK_FRAMES * 2],
+            converted: Vec::new(),
+        })
+    }
+
+    /// 把设备缓冲里的样本全部搬进会话。每圈都调，别让设备缓冲一直满着。
+    fn pump(&mut self) {
+        loop {
+            let read = self.producer.read(&mut self.input);
+            if read == 0 {
+                break;
+            }
+            match self.resampler.as_mut() {
+                Some(resampler) => {
+                    self.converted.clear();
+                    resampler.process(&self.input[..read], &mut self.converted);
+                    self.session.push(&self.converted);
+                }
+                None => self.session.push(&self.input[..read]),
+            }
+        }
+    }
+
+    /// 丢掉设备缓冲里还没取的样本。暂停 / 停止之后再取会让旧声音落到新位置。
+    fn drain(&mut self) {
+        while self.producer.read(&mut self.input) > 0 {}
+    }
 }
 
 pub(super) fn mix_loop(
@@ -49,6 +108,11 @@ pub(super) fn mix_loop(
     let mut write_armed: Vec<u64> = Vec::new();
     // 每块采样出来的写入值。复用同一份 Vec，混音线程里不新申请内存。
     let mut write_scratch: Vec<(u64, f32)> = Vec::with_capacity(64);
+    // 正在录的那一趟。`None` 就是没在录。
+    let mut record: Option<RecordTap> = None;
+    // 这一趟从哪一帧开始录。停止时和当前位置一起交回去，
+    // 「片段长度」与「播放头走了多远」就是两个独立测出来的数，能互相校对。
+    let mut record_from: Frames = 0;
 
     // 总线级别的重采样：工程率与设备率不同才需要。
     let mut resampler = if device_rate == project_rate {
@@ -131,6 +195,10 @@ pub(super) fn mix_loop(
                         shared.paused.store(true, Ordering::Relaxed);
                         flush_and_wait(&shared);
                         pending.clear();
+                        // 暂停期间的输入不能留到恢复后再录：那会把旧声音塞进新位置。
+                        if let Some(tap) = record.as_mut() {
+                            tap.drain();
+                        }
                         // 解码游标已经超前，只能重建。之后可以改成回退而不是重开文件。
                         if let Some(project) = &project {
                             mixer = Some(fresh_mixer(
@@ -192,6 +260,50 @@ pub(super) fn mix_loop(
                                 &write_armed,
                                 &meters,
                             ));
+                        }
+                    }
+                    Command::StartRecord { session, producer } => {
+                        // 录音要出声音：没在播就先把播放开起来。
+                        let tap = RecordTap::new(*session, producer, project_rate);
+                        match tap {
+                            Ok(tap) => record = Some(tap),
+                            Err(error) => {
+                                store_error(&shared, &error);
+                                continue;
+                            }
+                        }
+                        if let Some(project) = &project {
+                            if position >= project.length() {
+                                position = 0;
+                            }
+                            mixer = Some(fresh_mixer(
+                                project,
+                                position,
+                                &params,
+                                &write_armed,
+                                &meters,
+                            ));
+                            shared.seek_to(frames_to_seconds(position, project_rate));
+                            flush_and_wait(&shared);
+                            pending.clear();
+                            shared.ended.store(false, Ordering::Relaxed);
+                            shared.active.store(true, Ordering::Relaxed);
+                            shared.paused.store(false, Ordering::Relaxed);
+                        }
+                        // 录的是「已经听到」的位置，不是解码游标：后者提前跑了
+                        // 一整圈缓冲，拿它当起点会让片段比播放头长出好几秒。
+                        record_from = seconds_to_frames(shared.position_seconds(), project_rate);
+                    }
+                    Command::StopRecord(reply) => {
+                        if let Some(mut tap) = record.take() {
+                            // 取干净再交回去：最后几百毫秒的样本还在设备缓冲里。
+                            tap.pump();
+                            tap.drain();
+                            let _ = reply.send(StoppedRecord {
+                                session: tap.session,
+                                start: record_from,
+                                end: seconds_to_frames(shared.position_seconds(), project_rate),
+                            });
                         }
                     }
                     Command::SetAutomationWrite(lanes) => {
@@ -266,6 +378,13 @@ pub(super) fn mix_loop(
             continue;
         }
 
+        // —— 2.5 录音取样 ——
+        // 输出缓冲满、暂时不混的时候也要把输入搬走：设备那边只有两秒余量，
+        // 不搬就会开始丢样本。
+        if let Some(tap) = record.as_mut() {
+            tap.pump();
+        }
+
         // —— 3. 缓冲够大就不再混 ——
         if producer.vacant_len() < BLOCK_FRAMES * 2 {
             std::thread::sleep(Duration::from_millis(2));
@@ -319,8 +438,10 @@ pub(super) fn mix_loop(
         }
 
         // —— 6. 到末尾就停住，等 UI 决定是重播还是不动 ——
+        // 录音时不看末尾：过了工程结尾还要继续录，不然长过现有工程的素材永远录不进来。
         if let Some(project) = &project
             && loop_range.is_none()
+            && record.is_none()
             && position >= project.length()
             && pending.is_empty()
         {

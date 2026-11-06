@@ -23,9 +23,9 @@ const QUEUE_SECS: usize = 2;
 /// 写盘线程没数据时的睡眠间隔。2 ms 足够细，又不至于把 CPU 烧起来。
 const IDLE_SLEEP: Duration = Duration::from_millis(2);
 
-/// 一次录音落盘的结果。
+/// 一次录音落盘的结果：文件在哪儿、真正写进去多少帧。
 #[derive(Debug, Clone)]
-pub struct RecordedTake {
+pub struct RecordedFile {
     pub path: PathBuf,
     pub frames: u64,
 }
@@ -114,12 +114,12 @@ impl RecordSession {
     }
 
     /// 收尾：等队列写完、回填 WAV 头，交出结果。
-    pub fn finish(mut self) -> Result<RecordedTake> {
+    pub fn finish(mut self) -> Result<RecordedFile> {
         self.stop_and_join();
         if let Some(cause) = self.error.lock().ok().and_then(|slot| slot.clone()) {
             bail!("录音写盘出错：{cause}");
         }
-        Ok(RecordedTake {
+        Ok(RecordedFile {
             path: self.path.clone(),
             frames: self.written(),
         })

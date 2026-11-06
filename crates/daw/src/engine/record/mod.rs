@@ -6,4 +6,4 @@
 
 mod session;
 
-pub use session::{RecordSession, RecordedTake};
+pub use session::{RecordSession, RecordedFile};
