@@ -12,6 +12,7 @@ mod library;
 mod lyrics;
 mod markers;
 mod menu;
+mod mixer;
 mod playback;
 mod playlists;
 mod queue;

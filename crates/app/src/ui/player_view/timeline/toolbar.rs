@@ -57,6 +57,17 @@ impl PlayerView {
                     .label("定位播放头")
                     .on_click(cx.listener(|this, _, _, cx| this.follow_playhead(cx))),
             )
+            .child(
+                Button::new("daw-mixer-toggle")
+                    .ghost()
+                    .label(if self.mixer_open {
+                        "混音器：开"
+                    } else {
+                        "混音器"
+                    })
+                    .tooltip("展开 / 收起通道条：效果链、发送与输出路由")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_mixer(window, cx))),
+            )
             .child({
                 let view = cx.entity().downgrade();
                 let picker = view.clone();

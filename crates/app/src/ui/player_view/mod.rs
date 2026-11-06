@@ -23,6 +23,7 @@ mod import;
 mod library;
 mod lyrics;
 mod menu;
+mod mixer;
 mod playback;
 mod playlists;
 mod project_recovery;

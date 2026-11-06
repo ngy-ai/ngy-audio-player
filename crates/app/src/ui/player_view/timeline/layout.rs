@@ -36,7 +36,7 @@ impl PlayerView {
 
         // 纵向滚动放在最外层，左右两列是它的子元素：滚一次两边一起动，
         // 不需要拿两个句柄去手动对齐。横向滚动仍然只在右列内部。
-        root.child(
+        root = root.child(
             div()
                 .id("daw-timeline-body")
                 .flex_1()
@@ -52,7 +52,14 @@ impl PlayerView {
                         .child(self.render_track_heads(cx))
                         .child(self.render_timeline_canvas(cx)),
                 ),
-        )
-        .into_any_element()
+        );
+
+        // 混音器独立成一块：时间线本体（轨道头 + 画布）的布局一点不动，
+        // 面板只是根节点下多出来的一行固定高度，收起时连这一行都没有。
+        if self.mixer_open {
+            root = root.child(self.render_mixer(cx));
+        }
+
+        root.into_any_element()
     }
 }

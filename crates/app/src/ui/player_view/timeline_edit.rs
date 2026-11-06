@@ -16,6 +16,7 @@ use ngy_daw::engine::DawEngine;
 use ngy_daw::project::{Clip, MAX_GAIN_DB, MIN_GAIN_DB, Project};
 use ngy_daw::time::{frames_to_seconds, seconds_to_frames};
 
+use super::mixer::MixerParam;
 use super::timeline::ViewMode;
 use super::view::PlayerView;
 
@@ -190,6 +191,8 @@ impl PlayerView {
         self.seek_pending = None;
         self.loop_selection = false;
         self.track_sliders.clear();
+        self.mixer_sliders.clear();
+        self.mixer_drag = None;
         if let Some(engine) = &self.daw {
             engine.set_project(self.project.clone());
         }
@@ -319,7 +322,7 @@ impl PlayerView {
             let dragging = Rc::new(Cell::new(false));
             cx.subscribe_in(&gain, window, {
                 let dragging = dragging.clone();
-                move |this, _, event: &SliderEvent, _, cx| {
+                move |this, _, event: &SliderEvent, window, cx| {
                     let released = matches!(event, SliderEvent::Release(_));
                     let value = match event {
                         SliderEvent::Change(value) | SliderEvent::Release(value) => {
@@ -346,6 +349,8 @@ impl PlayerView {
                     if let Some(track) = this.project.track_mut(track_id) {
                         track.gain_db = value;
                     }
+                    // 混音器面板开着时，那边的推子读的是同一份值。
+                    this.push_mixer_slider(track_id, MixerParam::Gain, value, window, cx);
                     this.sync_project();
                     cx.notify();
                 }
@@ -355,7 +360,7 @@ impl PlayerView {
             let dragging = Rc::new(Cell::new(false));
             cx.subscribe_in(&pan_state, window, {
                 let dragging = dragging.clone();
-                move |this, _, event: &SliderEvent, _, cx| {
+                move |this, _, event: &SliderEvent, window, cx| {
                     let released = matches!(event, SliderEvent::Release(_));
                     let value = match event {
                         SliderEvent::Change(value) | SliderEvent::Release(value) => {
@@ -380,6 +385,7 @@ impl PlayerView {
                     if let Some(track) = this.project.track_mut(track_id) {
                         track.pan = value;
                     }
+                    this.push_mixer_slider(track_id, MixerParam::Pan, value, window, cx);
                     this.sync_project();
                     cx.notify();
                 }
@@ -394,6 +400,9 @@ impl PlayerView {
                 },
             );
         }
+
+        // 混音器也有一份推子，一起补齐并把工程值写回。
+        self.sync_mixer_sliders(window, cx);
     }
 
     /// 片段被拖到 `track_id` 轨的 `x` 像素处：换算成帧再改起点（跨轨也可以）。
@@ -517,7 +526,22 @@ impl PlayerView {
         }
         self.push_undo();
         self.project.tracks.retain(|track| track.id != track_id);
+        // 被删的轨可能正是别人的输出 / 发送 / 侧链目标：一并清掉。留着的话
+        // 下次加载会被 `validate` 拦下，工程就成了一份打不开的文件。
+        for track in &mut self.project.tracks {
+            if track.output == Some(track_id) {
+                track.output = None;
+            }
+            track.sends.retain(|send| send.target != track_id);
+            for slot in &mut track.effects {
+                if slot.params.sidechain == Some(track_id) {
+                    slot.params.sidechain = None;
+                }
+            }
+        }
         self.track_sliders.remove(&track_id);
+        self.mixer_sliders.remove(&track_id);
+        self.mixer_drag = None;
         self.sync_project();
         cx.notify();
     }
@@ -689,6 +713,8 @@ impl PlayerView {
                         this.undo.clear();
                         this.redo.clear();
                         this.track_sliders.clear();
+                        this.mixer_sliders.clear();
+                        this.mixer_drag = None;
                         if this.mode == ViewMode::Timeline {
                             if rate_changed {
                                 this.daw = None;

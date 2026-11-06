@@ -24,6 +24,7 @@ use crate::shell;
 use crate::ui::spectrum::Spectrum;
 
 use super::lyrics::Lyrics;
+use super::mixer::{MixerParam, MixerSliders};
 use super::project_recovery::RecoveryStore;
 use super::queue::{PlayMode, Playlist, SortKey};
 use super::seek::{SEEK_SETTLE_TIMEOUT, seek_target, snapshot_can_seek, value_value};
@@ -187,6 +188,18 @@ pub struct PlayerView {
     pub(super) timeline_vscroll: ScrollHandle,
     /// 每轨的增益 / 声像滑块。轨道增删时同步，切进时间线时补齐。
     pub(super) track_sliders: HashMap<u64, TrackSliders>,
+
+    /// 混音器面板是否展开。
+    pub(super) mixer_open: bool,
+    /// 混音器里每轨的推子 / 声像。和轨道头那一套分开建：两处同时可见，
+    /// 共用同一个 `Entity` 会让滑块的悬停 / 拖动状态互相干扰。
+    pub(super) mixer_sliders: HashMap<u64, MixerSliders>,
+    /// 主推子。主总线没有声像，只有这一条。
+    pub(super) mixer_master_gain: Option<Entity<SliderState>>,
+    /// 正在拖的混音器控件。一次拖动只压一步撤销，松手才清。
+    pub(super) mixer_drag: Option<(u64, MixerParam)>,
+    /// 混音器的横向滚动位置。
+    pub(super) mixer_scroll: ScrollHandle,
 }
 
 /// 一次频谱试听的现场。
@@ -440,6 +453,11 @@ impl PlayerView {
             timeline_scroll: ScrollHandle::new(),
             timeline_vscroll: ScrollHandle::new(),
             track_sliders: HashMap::new(),
+            mixer_open: false,
+            mixer_sliders: HashMap::new(),
+            mixer_master_gain: None,
+            mixer_drag: None,
+            mixer_scroll: ScrollHandle::new(),
         };
 
         // 设置是在构造完之后才读到的，这里把开关同步给引擎。
