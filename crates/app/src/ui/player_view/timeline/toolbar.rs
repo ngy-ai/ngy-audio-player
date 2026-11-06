@@ -46,6 +46,18 @@ impl PlayerView {
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_recording(window, cx))),
             )
             .child(
+                // 声卡输入延迟只能用户自己量：cpal 不报采集缓冲，宿主补了也可能是错的。
+                Button::new("daw-record-latency")
+                    .ghost()
+                    .small()
+                    .compact()
+                    .label(format!("录音延迟 {:.0} ms", self.project.record_latency_ms))
+                    .tooltip("录音延迟校准：录进来的素材比播放头晚多少，登记片段时按它前移起点")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_record_latency_dialog(window, cx)
+                    })),
+            )
+            .child(
                 Button::new("daw-rewind")
                     .ghost()
                     .label("回到开头")

@@ -3,12 +3,15 @@
 //! 落盘、长度、延迟补偿都在引擎侧（`ngy_daw::engine`）；界面只做三件事：
 //! 决定录到哪条轨、给个文件名、把结果登记回工程。
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::*;
 use gpui_kit::*;
 
-use ngy_daw::project::Clip;
+use ngy_daw::project::{Clip, MAX_RECORD_LATENCY_MS};
 
 use super::settings::library_path;
 use super::view::PlayerView;
@@ -101,7 +104,10 @@ impl PlayerView {
         match engine.stop_recording() {
             Ok(take) => {
                 let frames = take.file.frames.max(1);
-                let mut clip = Clip::new(take.file.path.clone(), take.start, frames);
+                // 设备的采集缓冲不进播放头，录进来的素材整体偏晚；按校准值前移起点。
+                let offset = self.project.record_offset_frames();
+                let start = self.project.record_start(take.start);
+                let mut clip = Clip::new(take.file.path.clone(), start, frames);
                 clip.take = true;
                 self.project.add_clip(track, clip);
                 self.sync_project();
@@ -109,11 +115,15 @@ impl PlayerView {
                 let seconds = frames as f64 / f64::from(rate);
                 // 差得多说明磁盘或设备掉队了，如实说一句，别让用户以为录全了。
                 let slip = take.played.saturating_sub(frames) as f64 / f64::from(rate);
-                let hint = if slip > 0.02 {
+                let mut hint = if slip > 0.02 {
                     format!("（比播放头短 {:.0} ms）", slip * 1000.0)
                 } else {
                     String::new()
                 };
+                if offset > 0 {
+                    let ms = offset as f64 * 1000.0 / f64::from(rate);
+                    hint.push_str(&format!("（已按校准前移 {ms:.0} ms）"));
+                }
                 self.daw_notice =
                     Some((format!("录音结束：{seconds:.2} 秒{hint}"), Instant::now()));
             }
@@ -122,6 +132,85 @@ impl PlayerView {
             }
         }
         cx.notify();
+    }
+}
+
+impl PlayerView {
+    /// 录音延迟校准的输入框。值存工程：同一台机器上所有录音都要按它补偿。
+    pub(super) fn open_record_latency_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.project.record_latency_ms;
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(format!("{current:.1}"))
+                .placeholder("毫秒，例如 12")
+        });
+        let focused = Cell::new(false);
+        let view = cx.entity().downgrade();
+
+        window.open_alert_dialog(cx, move |alert, window, cx| {
+            if !focused.replace(true) {
+                input.update(cx, |state, cx| {
+                    state.select_all(window, cx);
+                    state.focus_handle(cx).focus(window, cx);
+                });
+            }
+            alert
+                .confirm()
+                .close_button(true)
+                .title("录音延迟校准")
+                .description(format!(
+                    "把声卡的输出接回输入，量一次「录进来的声音比播放头晚多少」，把毫秒数填在这里。\
+                     之后每次录音都会把片段起点前移同样的量；范围 0 到 {MAX_RECORD_LATENCY_MS:.0} ms。"
+                ))
+                .ok_text("应用")
+                .cancel_text("取消")
+                .child(Input::new(&input))
+                .on_ok({
+                    let view = view.clone();
+                    let input = input.clone();
+                    move |_, _, cx| {
+                        let text = input.read(cx).value().trim().to_string();
+                        let Ok(value) = text.parse::<f32>() else {
+                            return false;
+                        };
+                        let Some(view) = view.upgrade() else {
+                            return true;
+                        };
+                        let in_range = value.is_finite()
+                            && (0.0..=MAX_RECORD_LATENCY_MS).contains(&value);
+                        view.update(cx, |this, cx| {
+                            this.set_record_latency_ms(value, cx);
+                        });
+                        // 越界时视图只提示不写，输入框留着让用户就地改。
+                        in_range
+                    }
+                })
+        });
+    }
+
+    /// 写校准值。越界只提示不写：悄悄钳到边界会让人以为「校准好了」。
+    pub(crate) fn set_record_latency_ms(&mut self, ms: f32, cx: &mut Context<Self>) {
+        if !ms.is_finite() || !(0.0..=MAX_RECORD_LATENCY_MS).contains(&ms) {
+            self.edit_notice(
+                format!("录音延迟校准范围 0 到 {MAX_RECORD_LATENCY_MS:.0} ms"),
+                cx,
+            );
+            return;
+        }
+        if (self.project.record_latency_ms - ms).abs() < 1e-3 {
+            return;
+        }
+        self.push_undo();
+        self.project.record_latency_ms = ms;
+        self.sync_project();
+        self.edit_notice(
+            format!("录音延迟校准：{ms:.1} ms（登记片段时起点前移同样的量）"),
+            cx,
+        );
     }
 }
 

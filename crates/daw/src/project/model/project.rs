@@ -14,7 +14,7 @@ use super::marker::Marker;
 use super::master::MasterBus;
 use super::track::{Track, TrackKind};
 use crate::edit;
-use crate::time::Frames;
+use crate::time::{Frames, seconds_to_frames};
 
 mod validate;
 
@@ -32,6 +32,12 @@ pub(super) const SPLIT_FADE: Frames = 240;
 
 /// 总线嵌套上限。超过这个层数，工程本身就难看清了，链路延迟也越滚越大。
 pub const MAX_BUS_DEPTH: usize = 10;
+
+/// 录音延迟校准的上限（毫秒）。
+///
+/// 半秒已经是「明显不对」的量级：正常声卡是几到几十毫秒。再往上是把设备缓冲
+/// 长度填错了，与其接受一个荒唐值把片段整体搬走，不如拒绝并让人回去看设置。
+pub const MAX_RECORD_LATENCY_MS: f32 = 500.0;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Project {
@@ -51,6 +57,12 @@ pub struct Project {
     /// 时间线标记（E3 起生效）。
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// 录音延迟校准（毫秒）：录进来的素材比播放头晚这么多。
+    ///
+    /// 这是「设备输入延迟 + 缓冲」的合成值，宿主测不出来（cpal 不报采集缓冲），
+    /// 所以只能由用户用回路校一次，之后每次录音都按它把片段起点前移。
+    #[serde(default)]
+    pub record_latency_ms: f32,
     /// 统一发号，避免轨道和片段各自维护计数器后在存盘/读盘之间撞号。
     #[serde(default)]
     pub(crate) next_id: u64,
@@ -66,8 +78,23 @@ impl Project {
             master: MasterBus::default(),
             automation: Vec::new(),
             markers: Vec::new(),
+            record_latency_ms: 0.0,
             next_id: 1,
         }
+    }
+
+    /// 校准值换算成工程帧。负数、NaN 一律当 0：素材不会比播放头还早到。
+    pub fn record_offset_frames(&self) -> Frames {
+        let ms = self.record_latency_ms;
+        if !ms.is_finite() || ms <= 0.0 {
+            return 0;
+        }
+        seconds_to_frames(f64::from(ms) / 1000.0, self.sample_rate)
+    }
+
+    /// 录音片段该落到哪一帧：按校准值把起点前移，但不会越过工程开头。
+    pub fn record_start(&self, start: Frames) -> Frames {
+        start.saturating_sub(self.record_offset_frames())
     }
 
     /// 新工程的默认采样率。和播放内核的默认设备率一致，减少一次重采样。

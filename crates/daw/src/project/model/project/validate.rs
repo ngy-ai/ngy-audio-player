@@ -5,8 +5,8 @@
 
 use crate::edit;
 use crate::project::{
-    MAX_BUS_DEPTH, MAX_LATENCY_SECS, MAX_PITCH, MAX_RATE, MIN_PITCH, MIN_RATE, Project,
-    timeline_frames,
+    MAX_BUS_DEPTH, MAX_LATENCY_SECS, MAX_PITCH, MAX_RATE, MAX_RECORD_LATENCY_MS, MIN_PITCH,
+    MIN_RATE, Project, timeline_frames,
 };
 
 impl Project {
@@ -18,6 +18,7 @@ impl Project {
         self.check_ids()?;
         self.check_routing()?;
         self.check_latency()?;
+        self.check_record_latency()?;
         self.check_depths()?;
         self.check_bus_clips()?;
         self.check_automation()?;
@@ -47,6 +48,18 @@ impl Project {
                     slot.latency_frames
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// 录音延迟校准：手改 JSON 写成负数或天文数字会把每条新录音整体搬走，
+    /// 而且搬得越远越难看出问题出在这里。
+    fn check_record_latency(&self) -> Result<(), String> {
+        let ms = self.record_latency_ms;
+        if !ms.is_finite() || !(0.0..=MAX_RECORD_LATENCY_MS).contains(&ms) {
+            return Err(format!(
+                "录音延迟校准值 {ms} ms 超出 0–{MAX_RECORD_LATENCY_MS} ms 的范围"
+            ));
         }
         Ok(())
     }
