@@ -7,6 +7,7 @@ mod automation_write;
 mod mixer;
 mod params;
 mod preset;
+mod record;
 mod render;
 mod run;
 mod segments;
@@ -17,6 +18,7 @@ pub use mixer::{MeterFrame, TrackLevel};
 // `effect_param` 是界面与混音器共用的参数编号表，两边的魔数只能有一份。
 pub use params::{ParamKey, ParamKind, ParamSnapshot, effect_param};
 pub use preset::{CustomPreset, RenderPreset};
+pub use record::{RecordSession, RecordedTake};
 pub use render::{Dither, Normalize, RenderOptions, render, render_samples, render_wav};
 pub use segments::{Segment, SegmentOptions, render_segments, segment_paths, segment_plan};
 pub use stems::{StemOptions, render_stems};
