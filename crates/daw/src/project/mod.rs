@@ -3,6 +3,7 @@
 //! `mod.rs` 只做声明与导出，实现分在 `model`（数据结构）、`persist`（读写）和
 //! `relink`（素材丢失后的重新定位）。
 
+mod assets;
 mod model;
 mod persist;
 mod relink;
@@ -15,5 +16,6 @@ pub use model::{
     ParamTarget, Project, Send, Track, TrackKind, balance_gains, db_to_factor, fader_factor,
     material_frames, segment_ranges, send_factor, timeline_frames,
 };
+pub use assets::{ASSETS_SUFFIX, CollectReport, assets_dir, collect, relativized, resolve};
 pub use persist::{load, save};
 pub use relink::{RelinkReport, missing_sources, relink};

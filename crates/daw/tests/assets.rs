@@ -1,0 +1,190 @@
+﻿//! 素材收集：工程目录自包含，拷到别的机器仍能打开。
+//!
+//! 全部在临时目录里跑：复制、改路径、存盘、把原素材删掉，再看能不能读回来。
+
+use std::path::{Path, PathBuf};
+
+use ngy_daw::project::{self, Clip, Project, assets_dir, collect, relativized};
+
+const RATE: u32 = 48_000;
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ngy-daw-assets-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("建临时目录");
+    dir
+}
+
+fn write(path: &Path) -> PathBuf {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("建父目录");
+    }
+    std::fs::write(path, b"fake-audio").expect("写占位素材");
+    path.to_path_buf()
+}
+
+fn project_with(sources: &[PathBuf]) -> Project {
+    let mut project = Project::new("收集", RATE);
+    let track = project.add_track("人声");
+    for (index, source) in sources.iter().enumerate() {
+        project
+            .add_clip(
+                track,
+                Clip::new(source.clone(), index as u64 * 100, RATE as u64),
+            )
+            .expect("轨还在");
+    }
+    project
+}
+
+fn sources(project: &Project) -> Vec<PathBuf> {
+    project
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .map(|clip| clip.source.clone())
+        .collect()
+}
+
+#[test]
+fn collecting_copies_material_next_to_the_project_and_makes_paths_relative() {
+    let root = temp_dir("basic");
+    let project_path = root.join("song.ngyproj");
+    let material = write(&root.join("外景/人声.wav"));
+    let mut project = project_with(&[material.clone()]);
+
+    let report = collect(&mut project, &project_path).expect("收集素材");
+    assert_eq!(report.copied, 1, "{report:?}");
+    assert_eq!(report.dir, assets_dir(&project_path));
+    assert!(root.join("song.assets/人声.wav").is_file(), "副本要落地");
+    assert!(material.is_file(), "源文件不能被搬走");
+
+    let stored = &sources(&project)[0];
+    assert!(stored.is_relative(), "工程里要写成相对路径：{stored:?}");
+    assert_eq!(stored, Path::new("song.assets/人声.wav"));
+}
+
+#[test]
+fn collecting_twice_does_not_copy_again() {
+    let root = temp_dir("twice");
+    let project_path = root.join("song.ngyproj");
+    let material = write(&root.join("src/kick.wav"));
+    let mut project = project_with(&[material]);
+
+    let first = collect(&mut project, &project_path).expect("收集素材");
+    assert_eq!(first.copied, 1);
+
+    // 第二次：路径已经是相对的，按工程目录算出来就在素材目录里。
+    let abs = root.join(&sources(&project)[0]);
+    let mut again = project_with(&[abs]);
+    let second = collect(&mut again, &project_path).expect("收集素材");
+    assert_eq!(second.copied, 0, "已经在素材目录里就不该再复制");
+    assert_eq!(second.reused, 1, "{second:?}");
+}
+
+#[test]
+fn one_file_used_by_several_clips_is_copied_once() {
+    let root = temp_dir("shared");
+    let project_path = root.join("song.ngyproj");
+    let material = write(&root.join("src/loop.wav"));
+    let mut project = project_with(&[material.clone(), material]);
+
+    let report = collect(&mut project, &project_path).expect("收集素材");
+    assert_eq!(report.copied, 1, "同一素材只复制一份：{report:?}");
+    let stored = sources(&project);
+    assert_eq!(stored[0], stored[1], "两个片段指向同一个副本");
+    assert_eq!(stored[0], Path::new("song.assets/loop.wav"));
+}
+
+#[test]
+fn two_different_files_with_the_same_name_do_not_overwrite_each_other() {
+    let root = temp_dir("clash");
+    let project_path = root.join("song.ngyproj");
+    let a = write(&root.join("take-a/kick.wav"));
+    let b = write(&root.join("take-b/kick.wav"));
+    let mut project = project_with(&[a, b]);
+
+    let report = collect(&mut project, &project_path).expect("收集素材");
+    assert_eq!(report.copied, 2, "两个不同的文件都要复制：{report:?}");
+    let stored = sources(&project);
+    assert_ne!(stored[0], stored[1], "同名文件必须分开存：{stored:?}");
+    assert!(root.join(&stored[0]).is_file());
+    assert!(root.join(&stored[1]).is_file());
+}
+
+#[test]
+fn a_source_that_is_already_gone_is_reported_not_faked() {
+    let root = temp_dir("missing");
+    let project_path = root.join("song.ngyproj");
+    let gone = root.join("src/丢了.wav");
+    let mut project = project_with(&[gone.clone()]);
+
+    let report = collect(&mut project, &project_path).expect("收集素材");
+    assert_eq!(report.copied, 0);
+    assert_eq!(report.missing, vec![gone.clone()]);
+    assert_eq!(
+        sources(&project),
+        vec![gone],
+        "找不到的素材保持原路径，方便之后重定位"
+    );
+}
+
+#[test]
+fn a_collected_project_still_opens_after_the_originals_are_moved_away() {
+    let root = temp_dir("portable");
+    let project_path = root.join("song.ngyproj");
+    let original = write(&root.join("外景/vox.wav"));
+    let mut project = project_with(&[original.clone()]);
+
+    collect(&mut project, &project_path).expect("收集素材");
+    project::save(&project, &project_path).expect("保存工程");
+
+    // 相当于用户把整个工程目录拷走：原素材不在了。
+    std::fs::remove_file(&original).expect("删掉原素材");
+    assert!(!original.exists());
+
+    let loaded = project::load(&project_path).expect("工程要能打开");
+    let stored = &sources(&loaded)[0];
+    assert!(stored.is_absolute(), "读回来要解析成绝对路径：{stored:?}");
+    assert!(stored.is_file(), "解析出来的副本要真实存在：{stored:?}");
+    assert_eq!(stored, &root.join("song.assets/vox.wav"));
+}
+
+#[test]
+fn material_outside_the_project_folder_stays_absolute() {
+    let root = temp_dir("outside");
+    let project_dir = root.join("工程");
+    std::fs::create_dir_all(&project_dir).expect("建工程目录");
+    let project_path = project_dir.join("song.ngyproj");
+    let outside = write(&root.join("别处/bgm.wav"));
+    let mut project = project_with(&[outside.clone()]);
+
+    let stored = relativized(&project, &project_dir);
+    assert_eq!(sources(&stored), vec![outside], "工程目录外的不该变相对");
+
+    collect(&mut project, &project_path).expect("收集素材");
+    let inside = relativized(&project, &project_dir);
+    assert_eq!(
+        sources(&inside)[0],
+        Path::new("song.assets/bgm.wav"),
+        "收集进来的才写相对"
+    );
+}
+
+#[test]
+fn loading_resolves_relative_paths_against_the_project_file() {
+    let root = temp_dir("resolve");
+    let project_path = root.join("song.ngyproj");
+    std::fs::create_dir_all(root.join("song.assets")).expect("建素材目录");
+    write(&root.join("song.assets/a.wav"));
+
+    let mut project = Project::new("相对", RATE);
+    let track = project.add_track("人声");
+    project
+        .add_clip(track, Clip::new("song.assets/a.wav".into(), 0, RATE as u64))
+        .expect("轨还在");
+    project::save(&project, &project_path).expect("保存");
+
+    let loaded = project::load(&project_path).expect("打开");
+    assert_eq!(sources(&loaded)[0], root.join("song.assets/a.wav"));
+}

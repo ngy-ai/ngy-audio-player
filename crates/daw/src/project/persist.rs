@@ -8,11 +8,19 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 
+use super::assets;
 use super::model::{FORMAT_VERSION, Project};
 
 /// 写到 `path`。先写同目录的临时文件再改名，写到一半崩溃不会毁掉原工程。
+///
+/// 落盘前把工程目录里的素材路径改成相对路径：整个目录搬走后仍能打开。
+/// 内存里那份不动，保持绝对路径。
 pub fn save(project: &Project, path: &Path) -> anyhow::Result<()> {
-    let json = serde_json::to_vec_pretty(project).context("序列化工程失败")?;
+    let to_write = match path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(dir) => assets::relativized(project, dir),
+        None => project.clone(),
+    };
+    let json = serde_json::to_vec_pretty(&to_write).context("序列化工程失败")?;
 
     let mut temp: OsString = path.as_os_str().to_owned();
     temp.push(".tmp");
@@ -46,6 +54,10 @@ pub fn load(path: &Path) -> anyhow::Result<Project> {
         .validate()
         .map_err(|error| anyhow::anyhow!("工程校验失败：{error}"))?;
     project.repair_ids();
+    // 相对路径按工程目录解析：之后整套代码都可以把 `Clip.source` 当绝对路径用。
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        assets::resolve(&mut project, dir);
+    }
     Ok(project)
 }
 
