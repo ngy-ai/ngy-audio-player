@@ -8,6 +8,7 @@ mod model;
 mod persist;
 mod relink;
 
+pub use assets::{ASSETS_SUFFIX, CollectReport, assets_dir, collect, relativized, resolve};
 pub use model::{
     AutomationLane, AutomationMode, AutomationPoint, Clip, ClipOverlap, Curve, EffectKind,
     EffectParams, EffectSlot, EnvelopePoint, FORMAT_VERSION, FadeCurve, MAX_BUS_DEPTH,
@@ -16,6 +17,5 @@ pub use model::{
     ParamTarget, Project, Send, Track, TrackKind, balance_gains, db_to_factor, fader_factor,
     material_frames, segment_ranges, send_factor, timeline_frames,
 };
-pub use assets::{ASSETS_SUFFIX, CollectReport, assets_dir, collect, relativized, resolve};
 pub use persist::{load, save};
 pub use relink::{RelinkReport, missing_sources, relink};
