@@ -165,6 +165,7 @@ impl PlayerView {
             MenuAction::OpenProject => self.open_project_dialog(window, cx),
             MenuAction::SaveProject => self.save_project_dialog(window, cx),
             MenuAction::RelinkSources => self.relink_sources_dialog(window, cx),
+            MenuAction::CollectSources => self.collect_sources(window, cx),
             MenuAction::RenderProject => self.render_project_dialog(window, cx),
             MenuAction::RenderSegments => self.render_segments_dialog(window, cx),
             MenuAction::ToggleSegmentHead => {

@@ -23,14 +23,14 @@ fn write(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn project_with(sources: &[PathBuf]) -> Project {
+fn project_with(sources: &[&Path]) -> Project {
     let mut project = Project::new("收集", RATE);
     let track = project.add_track("人声");
     for (index, source) in sources.iter().enumerate() {
         project
             .add_clip(
                 track,
-                Clip::new(source.clone(), index as u64 * 100, RATE as u64),
+                Clip::new(source.to_path_buf(), index as u64 * 100, RATE as u64),
             )
             .expect("轨还在");
     }
@@ -51,7 +51,7 @@ fn collecting_copies_material_next_to_the_project_and_makes_paths_relative() {
     let root = temp_dir("basic");
     let project_path = root.join("song.ngyproj");
     let material = write(&root.join("外景/人声.wav"));
-    let mut project = project_with(&[material.clone()]);
+    let mut project = project_with(&[&material]);
 
     let report = collect(&mut project, &project_path).expect("收集素材");
     assert_eq!(report.copied, 1, "{report:?}");
@@ -69,14 +69,14 @@ fn collecting_twice_does_not_copy_again() {
     let root = temp_dir("twice");
     let project_path = root.join("song.ngyproj");
     let material = write(&root.join("src/kick.wav"));
-    let mut project = project_with(&[material]);
+    let mut project = project_with(&[&material]);
 
     let first = collect(&mut project, &project_path).expect("收集素材");
     assert_eq!(first.copied, 1);
 
     // 第二次：路径已经是相对的，按工程目录算出来就在素材目录里。
     let abs = root.join(&sources(&project)[0]);
-    let mut again = project_with(&[abs]);
+    let mut again = project_with(&[&abs]);
     let second = collect(&mut again, &project_path).expect("收集素材");
     assert_eq!(second.copied, 0, "已经在素材目录里就不该再复制");
     assert_eq!(second.reused, 1, "{second:?}");
@@ -87,7 +87,7 @@ fn one_file_used_by_several_clips_is_copied_once() {
     let root = temp_dir("shared");
     let project_path = root.join("song.ngyproj");
     let material = write(&root.join("src/loop.wav"));
-    let mut project = project_with(&[material.clone(), material]);
+    let mut project = project_with(&[&material, &material]);
 
     let report = collect(&mut project, &project_path).expect("收集素材");
     assert_eq!(report.copied, 1, "同一素材只复制一份：{report:?}");
@@ -102,7 +102,7 @@ fn two_different_files_with_the_same_name_do_not_overwrite_each_other() {
     let project_path = root.join("song.ngyproj");
     let a = write(&root.join("take-a/kick.wav"));
     let b = write(&root.join("take-b/kick.wav"));
-    let mut project = project_with(&[a, b]);
+    let mut project = project_with(&[&a, &b]);
 
     let report = collect(&mut project, &project_path).expect("收集素材");
     assert_eq!(report.copied, 2, "两个不同的文件都要复制：{report:?}");
@@ -117,7 +117,7 @@ fn a_source_that_is_already_gone_is_reported_not_faked() {
     let root = temp_dir("missing");
     let project_path = root.join("song.ngyproj");
     let gone = root.join("src/丢了.wav");
-    let mut project = project_with(&[gone.clone()]);
+    let mut project = project_with(&[&gone]);
 
     let report = collect(&mut project, &project_path).expect("收集素材");
     assert_eq!(report.copied, 0);
@@ -134,7 +134,7 @@ fn a_collected_project_still_opens_after_the_originals_are_moved_away() {
     let root = temp_dir("portable");
     let project_path = root.join("song.ngyproj");
     let original = write(&root.join("外景/vox.wav"));
-    let mut project = project_with(&[original.clone()]);
+    let mut project = project_with(&[&original]);
 
     collect(&mut project, &project_path).expect("收集素材");
     project::save(&project, &project_path).expect("保存工程");
@@ -157,7 +157,7 @@ fn material_outside_the_project_folder_stays_absolute() {
     std::fs::create_dir_all(&project_dir).expect("建工程目录");
     let project_path = project_dir.join("song.ngyproj");
     let outside = write(&root.join("别处/bgm.wav"));
-    let mut project = project_with(&[outside.clone()]);
+    let mut project = project_with(&[&outside]);
 
     let stored = relativized(&project, &project_dir);
     assert_eq!(sources(&stored), vec![outside], "工程目录外的不该变相对");

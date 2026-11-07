@@ -44,6 +44,8 @@ pub(in crate::ui::player_view) enum MenuAction {
     ToggleTimeline,
     /// 素材被移走后，按文件名把它们指回新位置。
     RelinkSources,
+    /// 把工程引用的素材复制进 `<工程名>.assets/`，让工程目录自包含。
+    CollectSources,
     /// 时间线：在播放头处把片段切成两段。
     SplitClip(u64),
     /// 时间线：片段的样本级编辑（选区来自标尺的导出 / 循环区间）。

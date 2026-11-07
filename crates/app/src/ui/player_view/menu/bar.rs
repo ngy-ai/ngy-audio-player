@@ -70,6 +70,13 @@ impl PlayerView {
             ))
             .item(menu_item(
                 &file_view,
+                MenuAction::CollectSources,
+                "收集素材到工程目录…",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
                 MenuAction::RenderProject,
                 "导出工程…",
                 None,
