@@ -46,6 +46,9 @@ use self::mixer::MeterBank;
 /// 让环形缓冲始终有一点余量吸收解码抖动。
 const BLOCK_FRAMES: usize = 512;
 
+/// 混音块大小（帧）。诊断面板要显示它，也方便对照「把块调小就更容易欠载」。
+pub const BLOCK_FRAMES_HINT: usize = BLOCK_FRAMES;
+
 pub(super) enum Command {
     /// 工程发生变化（加轨、改增益、剪片段）。混音线程会重建所有流。
     SetProject(Project),
@@ -108,6 +111,8 @@ pub struct DawEngine {
     writes: ringbuf::HeapCons<WritePoint>,
     /// 队列满了被丢掉的点数，给界面提示「录漏了」用。
     writes_dropped: Arc<AtomicU64>,
+    /// 混音供不上设备的次数（环形缓冲见了底）。诊断面板读它判断「是不是这台机器跟不上」。
+    underruns: Arc<AtomicU64>,
     /// 是否正在录音。输入流已经交给混音线程，这里只留一个状态位防重入。
     recording: bool,
     /// 混音线程把结束的录音会话从这里交回来。
@@ -132,9 +137,11 @@ impl DawEngine {
         let device_rate = config.rate;
         let params = Arc::new(ParamSnapshot::new());
         let meters = Arc::new(MeterBank::default());
+        let underruns = Arc::new(AtomicU64::new(0));
         let worker_ui = run::UiChannels {
             params: params.clone(),
             meters: meters.clone(),
+            underruns: underruns.clone(),
         };
         // 值不变时每半秒落一个录制点：写模式手不动时，录制区间也要跟着往前走。
         let (recorder, writes, writes_dropped) =
@@ -167,6 +174,7 @@ impl DawEngine {
             project_rate,
             writes,
             writes_dropped,
+            underruns,
             recording: false,
             record_reply,
             record_incoming,
@@ -275,6 +283,11 @@ impl DawEngine {
     }
 
     /// 队列满时丢掉多少个点。非 0 说明这一趟录漏了，界面要如实提示。
+    /// 混音供不上设备的累计次数。只增不减：诊断面板看的是「这一场会话里有没有掉过」。
+    pub fn underruns(&self) -> u64 {
+        self.underruns.load(Ordering::Relaxed)
+    }
+
     pub fn automation_writes_dropped(&self) -> u64 {
         self.writes_dropped.load(Ordering::Relaxed)
     }

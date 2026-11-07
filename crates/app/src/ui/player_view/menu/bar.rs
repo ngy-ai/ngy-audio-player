@@ -359,6 +359,14 @@ impl PlayerView {
                 auto_maintain,
             ))
             .separator()
+            .item(menu_item(
+                &settings_view,
+                MenuAction::Diagnostics,
+                "诊断面板…",
+                None,
+                false,
+            ))
+            .separator()
             .item(PopupMenuItem::new(status_text.clone()).disabled(true))
         });
 

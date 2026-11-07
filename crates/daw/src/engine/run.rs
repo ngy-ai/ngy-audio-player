@@ -4,7 +4,7 @@
 //! 叠加出来的，而不是从一个解码器顺序读出来的。
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,8 @@ use super::{BLOCK_FRAMES, Command, StoppedRecord};
 pub(super) struct UiChannels {
     pub(super) params: Arc<ParamSnapshot>,
     pub(super) meters: Arc<MeterBank>,
+    /// 欠载计数：缓冲见底时加一，诊断面板只读。
+    pub(super) underruns: Arc<AtomicU64>,
 }
 
 /// 录音时挂在混音线程上的取样器。
@@ -107,7 +109,11 @@ pub(super) fn mix_loop(
     ui: UiChannels,
     mut recorder: Recorder,
 ) {
-    let UiChannels { params, meters } = ui;
+    let UiChannels {
+        params,
+        meters,
+        underruns,
+    } = ui;
     let mut project: Option<Project> = None;
     let mut mixer: Option<Mixer> = None;
     let mut position: Frames = 0;
@@ -408,6 +414,12 @@ pub(super) fn mix_loop(
         if producer.vacant_len() < BLOCK_FRAMES * 2 {
             std::thread::sleep(Duration::from_millis(2));
             continue;
+        }
+
+        // 该混的时候缓冲里连一整块都没有：设备已经在等我们了，这一圈算一次欠载。
+        // 刚起步的第一块不算——那时候缓冲本来就是空的。
+        if position > 0 && producer.occupied_len() < BLOCK_FRAMES {
+            underruns.fetch_add(1, Ordering::Relaxed);
         }
 
         // —— 4. 混一块；末端截断，不能把选区后的样本带进这一圈 ——

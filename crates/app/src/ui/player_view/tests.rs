@@ -5,6 +5,7 @@
 mod automation;
 mod collect;
 mod convert;
+mod diagnostics;
 mod edits;
 mod export;
 mod file_assoc;

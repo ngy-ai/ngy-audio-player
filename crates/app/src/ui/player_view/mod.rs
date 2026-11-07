@@ -15,6 +15,7 @@ mod automation_write;
 mod collect;
 mod convert;
 mod device_recovery;
+mod diagnostics;
 mod dialogs;
 mod editor;
 mod effects;

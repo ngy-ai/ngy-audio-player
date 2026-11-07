@@ -54,6 +54,8 @@ pub(in crate::ui::player_view) enum MenuAction {
     SaveAsTemplate,
     /// 从模板新建一个还没保存的工程。
     NewFromTemplate,
+    /// 把设备 / 工程 / 依赖的状态摊成一段文本，可一键复制。
+    Diagnostics,
     /// 时间线：在播放头处把片段切成两段。
     SplitClip(u64),
     /// 时间线：片段的样本级编辑（选区来自标尺的导出 / 循环区间）。

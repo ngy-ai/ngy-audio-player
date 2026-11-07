@@ -170,6 +170,7 @@ impl PlayerView {
             MenuAction::RestoreSnapshot => self.restore_snapshot_dialog(window, cx),
             MenuAction::SaveAsTemplate => self.save_as_template(cx),
             MenuAction::NewFromTemplate => self.new_from_template_dialog(window, cx),
+            MenuAction::Diagnostics => self.show_diagnostics(window, cx),
             MenuAction::RenderProject => self.render_project_dialog(window, cx),
             MenuAction::RenderSegments => self.render_segments_dialog(window, cx),
             MenuAction::ToggleSegmentHead => {

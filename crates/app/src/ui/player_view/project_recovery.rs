@@ -32,6 +32,11 @@ impl RecoveryStore {
         Self { path }
     }
 
+    /// 副本落在哪儿。诊断面板要把它显示出来，用户才能自己去看/删。
+    pub(super) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     pub(super) fn load(&self) -> anyhow::Result<Option<Project>> {
         if !self.path.exists() {
             return Ok(None);
