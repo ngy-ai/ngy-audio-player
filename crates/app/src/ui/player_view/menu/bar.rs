@@ -63,6 +63,13 @@ impl PlayerView {
             ))
             .item(menu_item(
                 &file_view,
+                MenuAction::RelinkSources,
+                "重新定位素材…",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
                 MenuAction::RenderProject,
                 "导出工程…",
                 None,

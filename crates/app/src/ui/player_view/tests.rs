@@ -19,6 +19,7 @@ mod playlists;
 mod queue;
 mod record;
 mod recovery;
+mod relink;
 mod rows;
 mod seek;
 mod take;

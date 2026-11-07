@@ -754,6 +754,8 @@ impl PlayerView {
                         }
                         this.sync_track_sliders(window, cx);
                         this.daw_notice = Some(("工程已打开".into(), Instant::now()));
+                        // 素材可能被移走了：先说出来，别等播放到那一段才失败。
+                        this.notice_missing_sources(cx);
                     }
                     Err(error) => {
                         this.daw_notice = Some((format!("打开失败：{error:#}"), Instant::now()));

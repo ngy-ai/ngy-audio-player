@@ -42,6 +42,8 @@ pub(in crate::ui::player_view) enum MenuAction {
     RevealLastExport,
     /// 在「播放列表」和「多轨时间线」之间切换。
     ToggleTimeline,
+    /// 素材被移走后，按文件名把它们指回新位置。
+    RelinkSources,
     /// 时间线：在播放头处把片段切成两段。
     SplitClip(u64),
     /// 时间线：片段的样本级编辑（选区来自标尺的导出 / 循环区间）。

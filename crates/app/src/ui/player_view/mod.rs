@@ -29,6 +29,7 @@ mod playlists;
 mod project_recovery;
 mod queue;
 mod record;
+mod relink;
 mod render;
 mod seek;
 mod settings;
