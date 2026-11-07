@@ -77,6 +77,34 @@ impl PlayerView {
             ))
             .item(menu_item(
                 &file_view,
+                MenuAction::SaveAsTemplate,
+                "保存为模板…",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::NewFromTemplate,
+                "从模板新建…",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::SaveSnapshot,
+                "留一份快照",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
+                MenuAction::RestoreSnapshot,
+                "恢复快照…",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
                 MenuAction::RenderProject,
                 "导出工程…",
                 None,

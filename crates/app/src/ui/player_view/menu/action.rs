@@ -46,6 +46,14 @@ pub(in crate::ui::player_view) enum MenuAction {
     RelinkSources,
     /// 把工程引用的素材复制进 `<工程名>.assets/`，让工程目录自包含。
     CollectSources,
+    /// 给当前工程留一份带时间戳的只读快照。
+    SaveSnapshot,
+    /// 从快照恢复工程。
+    RestoreSnapshot,
+    /// 把当前工程的轨道结构存成模板（不含片段）。
+    SaveAsTemplate,
+    /// 从模板新建一个还没保存的工程。
+    NewFromTemplate,
     /// 时间线：在播放头处把片段切成两段。
     SplitClip(u64),
     /// 时间线：片段的样本级编辑（选区来自标尺的导出 / 循环区间）。

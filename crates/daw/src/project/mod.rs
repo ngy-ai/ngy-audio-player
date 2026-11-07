@@ -7,6 +7,7 @@ mod assets;
 mod model;
 mod persist;
 mod relink;
+mod template;
 
 pub use assets::{ASSETS_SUFFIX, CollectReport, assets_dir, collect, relativized, resolve};
 pub use model::{
@@ -19,3 +20,4 @@ pub use model::{
 };
 pub use persist::{load, save};
 pub use relink::{RelinkReport, missing_sources, relink};
+pub use template::template_of;

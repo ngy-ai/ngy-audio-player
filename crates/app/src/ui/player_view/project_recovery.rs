@@ -111,6 +111,42 @@ impl PlayerView {
         }
     }
 
+    /// 换一份工程进来（恢复副本 / 恢复快照 / 从模板新建都走这里）。
+    ///
+    /// 换工程意味着撤销历史、推子实体、选区全部失效，这些必须一起清；不清的话
+    /// 会出现「撤销把旧工程的片段贴到新工程里」这种没法解释的状态。
+    pub(super) fn adopt_project(
+        &mut self,
+        project: Project,
+        project_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rate_changed = project.sample_rate != self.project.sample_rate;
+        self.project = project;
+        self.project_path = project_path;
+        self.project_dirty = true;
+        self.undo.clear();
+        self.redo.clear();
+        self.track_sliders.clear();
+        self.mixer_sliders.clear();
+        self.mixer_drag = None;
+        self.export_range = None;
+        self.loop_selection = false;
+        self.loop_sync_pending = false;
+        self.seek_pending = None;
+        self.schedule_autosave();
+        if self.mode == ViewMode::Timeline {
+            if rate_changed {
+                self.daw = None;
+                self.ensure_daw(cx);
+            } else if let Some(engine) = &self.daw {
+                engine.set_project(self.project.clone());
+            }
+        }
+        self.sync_track_sliders(window, cx);
+    }
+
     pub(super) fn restore_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.pending_recovery.take() else {
             return;
