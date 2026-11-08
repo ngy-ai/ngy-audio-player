@@ -19,7 +19,7 @@ pub use mixer::{MeterFrame, TrackLevel};
 // `effect_param` 是界面与混音器共用的参数编号表，两边的魔数只能有一份。
 pub use params::{ParamKey, ParamKind, ParamSnapshot, effect_param};
 pub use preset::{CustomPreset, RenderPreset};
-pub use record::{RecordSession, RecordedFile};
+pub use record::{Punch, RecordSession, RecordedFile};
 pub use render::{Dither, Normalize, RenderOptions, render, render_samples, render_wav};
 pub use segments::{Segment, SegmentOptions, render_segments, segment_paths, segment_plan};
 pub use stems::{StemOptions, render_stems};
@@ -61,9 +61,11 @@ pub(super) enum Command {
     /// 正在写入自动化的曲线（自动化轨 id，空表示收笔）。
     SetAutomationWrite(Vec<u64>),
     /// 开始录音。会话与输入流一起交给混音线程：它负责把样本搬进队列。
+    /// `punch` 限定只保留这个区间内的样本（`None` = 从按下那一刻一直录）。
     StartRecord {
         session: Box<RecordSession>,
         producer: InputProducer,
+        punch: Option<Punch>,
     },
     /// 停止录音，把会话与播放头起止一起交回来。
     StopRecord(Sender<StoppedRecord>),
@@ -88,10 +90,13 @@ pub(super) struct StoppedRecord {
 pub struct RecordedTake {
     /// 落盘的临时 WAV，以及真正写进去的帧数。
     pub file: RecordedFile,
-    /// 录音开始时播放头所在的工程帧：登记片段就放在这里。
+    /// 录进文件的第一帧对应的工程帧：登记片段就放在这里。
+    ///
+    /// 区间录音时它是区间开头，而不是按下录音时播放头的位置——中间那段预卷不进文件。
+    /// 一帧都没写时退回按下录音时的位置。
     pub start: Frames,
-    /// 同一段时间里播放头走过的帧数。和 `file.frames` 的差就是丢帧 / 时钟偏差，
-    /// 界面可以据此提示「这一条比播放头短了 X ms」。
+    /// 这一段**应该**有多长：区间录音是区间长度，否则是播放头走过的距离。
+    /// 和 `file.frames` 的差就是丢帧 / 时钟偏差，界面可以据此提示「比该有的短了 X ms」。
     pub played: Frames,
 }
 
@@ -296,7 +301,15 @@ impl DawEngine {
     ///
     /// 建文件和开设备都在这里做，失败立刻返回给界面——录了三分钟才发现
     /// 麦克风没打开是最糟的体验。录音从当前播放头开始，并自动开始播放。
-    pub fn start_recording(&mut self, track: u64, path: impl Into<PathBuf>) -> anyhow::Result<()> {
+    ///
+    /// `punch` 是只保留的区间（工程帧）：进场之前与出场之后的样本都不写盘，
+    /// 文件第一帧就是区间开头。区间之外照常播放，方便跟着唱。
+    pub fn start_recording(
+        &mut self,
+        track: u64,
+        path: impl Into<PathBuf>,
+        punch: Option<Punch>,
+    ) -> anyhow::Result<()> {
         if self.recording {
             bail!("已经在录音了");
         }
@@ -307,6 +320,7 @@ impl DawEngine {
             .send(Command::StartRecord {
                 session: Box::new(session),
                 producer,
+                punch,
             })
             .map_err(|_| anyhow::anyhow!("混音线程已经退出，无法开始录音"))?;
         self.recording = true;

@@ -109,7 +109,15 @@ impl PlayerView {
         lines.push(format!(
             "录音：{}",
             match (self.record_track.is_some(), self.record_armed) {
-                (true, _) => "进行中".to_string(),
+                // 区间录音时把区间写出来：日志里能直接看出这一趟只留了哪一段。
+                (true, _) => match self.record_punch {
+                    Some((start, end)) => format!(
+                        "进行中（区间 {:.3}–{:.3} 秒）",
+                        start as f64 / f64::from(self.project.sample_rate.max(1)),
+                        end as f64 / f64::from(self.project.sample_rate.max(1))
+                    ),
+                    None => "进行中".to_string(),
+                },
                 (false, Some(track)) => format!("待录（预备轨 {track}）"),
                 (false, None) => "空闲".to_string(),
             }

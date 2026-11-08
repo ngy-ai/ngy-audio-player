@@ -42,8 +42,25 @@ impl PlayerView {
                     } else {
                         "录音"
                     })
-                    .tooltip("录到一条新轨：从播放头开始，停下后登记成片段")
+                    .tooltip(if self.punch_enabled {
+                        "录进区间：进区间前不写盘，到区间末尾自动收尾并登记成片段"
+                    } else {
+                        "录到一条新轨：从播放头开始，停下后登记成片段"
+                    })
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_recording(window, cx))),
+            )
+            .child(
+                Button::new("daw-punch")
+                    .ghost()
+                    .small()
+                    .compact()
+                    .label(if self.punch_enabled {
+                        "区间：开"
+                    } else {
+                        "区间录音"
+                    })
+                    .tooltip("只录标尺选区那一段：进区间前不写盘，到区间末尾自动收尾")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_punch(cx))),
             )
             .child(
                 // 声卡输入延迟只能用户自己量：cpal 不报采集缓冲，宿主补了也可能是错的。

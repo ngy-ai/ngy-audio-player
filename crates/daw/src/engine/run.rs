@@ -22,7 +22,7 @@ use super::automation_write::Recorder;
 use super::mixer::{MeterBank, Mixer};
 use super::monitor;
 use super::params::ParamSnapshot;
-use super::record::RecordSession;
+use super::record::{Punch, PunchTrim, RecordSession};
 use super::{BLOCK_FRAMES, Command, StoppedRecord};
 
 /// 界面与混音线程共享的两样东西：连续量参数快照与电平表。
@@ -44,15 +44,20 @@ struct RecordTap {
     session: RecordSession,
     producer: InputProducer,
     resampler: Option<StreamResampler>,
+    /// 区间录音的裁剪：只把手伸进区间的那一截写进会话。
+    trim: PunchTrim,
     input: Vec<f32>,
     converted: Vec<f32>,
 }
 
 impl RecordTap {
+    /// `origin` 是这一趟第一帧输入对应的工程帧，区间裁剪按它换算绝对位置。
     fn new(
         session: RecordSession,
         producer: InputProducer,
         project_rate: u32,
+        punch: Option<Punch>,
+        origin: Frames,
     ) -> anyhow::Result<Self> {
         let input_rate = producer.config().rate;
         let resampler = if input_rate == project_rate {
@@ -64,6 +69,7 @@ impl RecordTap {
             session,
             producer,
             resampler,
+            trim: PunchTrim::new(punch, origin),
             input: vec![0.0; BLOCK_FRAMES * 2],
             converted: Vec::new(),
         })
@@ -73,21 +79,40 @@ impl RecordTap {
     ///
     /// 每圈都调，别让设备缓冲一直满着。`heard` 由调用方清空——它是这一圈的
     /// 监听信号，下圈要重新攒。
+    ///
+    /// 区间外的样本照样要取走（不取设备缓冲就会满），只是不写盘：监听也照旧，
+    /// 预卷时听得见自己才跟得上。
     fn pump(&mut self, monitor_gain: Option<f32>, heard: &mut Vec<f32>) {
+        // 拆开借用：`source` 借的是 `converted` / `input`，同时还要写 `session` 和 `trim`。
+        let Self {
+            session,
+            producer,
+            resampler,
+            trim,
+            input,
+            converted,
+        } = self;
         loop {
-            let read = self.producer.read(&mut self.input);
+            let read = producer.read(input);
             if read == 0 {
                 break;
             }
-            let source = match self.resampler.as_mut() {
+            let frames = match resampler.as_mut() {
                 Some(resampler) => {
-                    self.converted.clear();
-                    resampler.process(&self.input[..read], &mut self.converted);
-                    self.converted.as_slice()
+                    converted.clear();
+                    resampler.process(&input[..read], converted);
+                    converted.len() / 2
                 }
-                None => &self.input[..read],
+                None => read / 2,
             };
-            self.session.push(source);
+            let window = trim.window(frames);
+            let source: &[f32] = match resampler {
+                Some(_) => converted.as_slice(),
+                None => &input[..read],
+            };
+            if !window.is_empty() {
+                session.push(&source[window.start * 2..window.end * 2]);
+            }
             if let Some(gain) = monitor_gain {
                 heard.extend(source.iter().map(|sample| sample * gain));
             }
@@ -97,6 +122,18 @@ impl RecordTap {
     /// 丢掉设备缓冲里还没取的样本。暂停 / 停止之后再取会让旧声音落到新位置。
     fn drain(&mut self) {
         while self.producer.read(&mut self.input) > 0 {}
+    }
+
+    /// 交回这一趟的区间：起点是真正写进文件的第一帧，`None` 时退回按下录音的位置。
+    fn span(&self, fallback_start: Frames, playhead: Frames) -> (Frames, Frames) {
+        let start = self.trim.first_frame().unwrap_or(fallback_start);
+        // 区间录音的「应有长度」是区间本身；拿播放头算会把预卷也算进去，
+        // 界面据此提示「录缺了」就会误报。
+        let end = match self.trim.punch_frames() {
+            Some(frames) => start + frames,
+            None => playhead,
+        };
+        (start, end)
     }
 }
 
@@ -282,16 +319,12 @@ pub(super) fn mix_loop(
                             ));
                         }
                     }
-                    Command::StartRecord { session, producer } => {
+                    Command::StartRecord {
+                        session,
+                        producer,
+                        punch,
+                    } => {
                         // 录音要出声音：没在播就先把播放开起来。
-                        let tap = RecordTap::new(*session, producer, project_rate);
-                        match tap {
-                            Ok(tap) => record = Some(tap),
-                            Err(error) => {
-                                store_error(&shared, &error);
-                                continue;
-                            }
-                        }
                         if let Some(project) = &project {
                             if position >= project.length() {
                                 position = 0;
@@ -312,7 +345,15 @@ pub(super) fn mix_loop(
                         }
                         // 录的是「已经听到」的位置，不是解码游标：后者提前跑了
                         // 一整圈缓冲，拿它当起点会让片段比播放头长出好几秒。
-                        record_from = seconds_to_frames(shared.position_seconds(), project_rate);
+                        // 区间录音也按这个位置换算样本的绝对坐标。
+                        let origin = seconds_to_frames(shared.position_seconds(), project_rate);
+                        match RecordTap::new(*session, producer, project_rate, punch, origin) {
+                            Ok(tap) => {
+                                record = Some(tap);
+                                record_from = origin;
+                            }
+                            Err(error) => store_error(&shared, &error),
+                        }
                     }
                     Command::StopRecord(reply) => {
                         if let Some(mut tap) = record.take() {
@@ -320,10 +361,13 @@ pub(super) fn mix_loop(
                             tap.pump(None, &mut heard);
                             heard.clear();
                             tap.drain();
+                            let playhead =
+                                seconds_to_frames(shared.position_seconds(), project_rate);
+                            let (start, end) = tap.span(record_from, playhead);
                             let _ = reply.send(StoppedRecord {
                                 session: tap.session,
-                                start: record_from,
-                                end: seconds_to_frames(shared.position_seconds(), project_rate),
+                                start,
+                                end,
                             });
                         }
                     }

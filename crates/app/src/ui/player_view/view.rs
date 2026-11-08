@@ -146,6 +146,12 @@ pub struct PlayerView {
     pub(super) record_armed: Option<u64>,
     /// 循环录音时这一圈的对齐起点（选区开头）。`None` = 用引擎报的真实起点。
     pub(super) record_aligned_start: Option<Frames>,
+    /// 区间录音开关：开着时只保留标尺选区那一段。
+    pub(super) punch_enabled: bool,
+    /// 这一趟录音的区间（工程帧）。`None` = 从按下那一刻一直录。
+    pub(super) record_punch: Option<(Frames, Frames)>,
+    /// 这一趟录音是不是新建了一条轨：一帧都没录到时要把这条空轨收掉。
+    pub(super) record_new_track: bool,
     /// 上一拍读到的播放头位置，用来认「循环绕回去了」。
     pub(super) last_playhead: Option<f64>,
     /// 标尺上拖出来的导出 / 循环区间（工程帧）。`None` 表示整条时间线。
@@ -445,6 +451,9 @@ impl PlayerView {
             record_track: None,
             record_armed: None,
             record_aligned_start: None,
+            punch_enabled: false,
+            record_punch: None,
+            record_new_track: false,
             last_playhead: None,
             export_range: None,
             loop_selection: false,
@@ -580,8 +589,8 @@ impl PlayerView {
             if self.mixer_open {
                 self.tick_mixer_meters(cx);
             }
-            // 循环录音：每绕回选区开头就封一圈，接着录下一圈。
-            self.tick_record_loop(
+            // 录音中的每一拍：区间到点收尾，循环录音则每绕回选区封一圈。
+            self.tick_record(
                 self.daw
                     .as_ref()
                     .map(|engine| engine.position_seconds())

@@ -189,6 +189,7 @@ impl PlayerView {
         self.redo.clear();
         self.scrubbing = false;
         self.seek_pending = None;
+        self.punch_enabled = false;
         self.loop_selection = false;
         self.track_sliders.clear();
         self.mixer_sliders.clear();

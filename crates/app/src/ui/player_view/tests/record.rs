@@ -88,8 +88,8 @@ fn a_loop_wrap_only_closes_the_take_when_looping_is_on(cx: &mut TestAppContext) 
 
             // 没开循环选区：回绕也不该把这一圈封掉。
             this.loop_selection = false;
-            this.tick_record_loop(2.0, window, cx);
-            this.tick_record_loop(0.0, window, cx);
+            this.tick_record(2.0, window, cx);
+            this.tick_record(0.0, window, cx);
             assert_eq!(this.record_track, Some(track), "关着循环就别分圈");
             assert_eq!(this.project.tracks.len(), 1, "不该凭空多出一条轨");
 
@@ -97,11 +97,84 @@ fn a_loop_wrap_only_closes_the_take_when_looping_is_on(cx: &mut TestAppContext) 
             // 新一圈也起不来——关键是它不能崩、也不能改坏工程。
             this.loop_selection = true;
             this.last_playhead = Some(2.0);
-            this.tick_record_loop(0.0, window, cx);
+            this.tick_record(0.0, window, cx);
             assert_eq!(this.record_track, None, "没有设备时这圈收不了尾");
             assert_eq!(this.project.tracks.len(), 1);
             let (text, _) = this.daw_notice.clone().expect("要说明为什么没在录");
             assert!(text.contains("设备"), "提示不对：{text}");
+        })
+    })
+    .expect("窗口没跑起来");
+}
+
+#[gpui_kit::test]
+fn punch_recording_needs_a_selection_and_then_uses_it(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |this, cx| {
+            this.mode = ViewMode::Timeline;
+            let rate = this.project.sample_rate;
+
+            // 没有选区就别开：静默按「整段都录」处理最误导。
+            this.toggle_punch(cx);
+            assert!(!this.punch_enabled, "没有区间就不该打开");
+            let (text, _) = this.daw_notice.clone().expect("要说明缺什么");
+            assert!(text.contains("区间"), "提示不对：{text}");
+
+            this.export_range = Some((rate as u64, 3 * rate as u64));
+            this.toggle_punch(cx);
+            assert!(this.punch_enabled, "有区间就该打开");
+            let (text, _) = this.daw_notice.clone().expect("要报区间");
+            assert!(
+                text.contains("1.000") && text.contains("3.000"),
+                "提示不对：{text}"
+            );
+
+            // 再点一次关掉：之后录音整趟都留。
+            this.toggle_punch(cx);
+            assert!(!this.punch_enabled);
+        })
+    })
+    .expect("窗口没跑起来");
+}
+
+#[gpui_kit::test]
+fn a_punched_take_closes_once_the_playhead_passes_the_range(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.mode = ViewMode::Timeline;
+            let rate = this.project.sample_rate;
+            let track = this.project.add_track("人声");
+            this.record_track = Some(track);
+            this.record_armed = Some(track);
+            this.export_range = Some((0, rate as u64));
+            this.record_punch = Some((0, rate as u64));
+
+            // 还在区间里（末尾那点余量是留给输入缓冲的）：接着录。
+            this.loop_selection = false;
+            this.tick_record(1.0, window, cx);
+            assert_eq!(this.record_track, Some(track), "没到区间末尾别收尾");
+            assert_eq!(this.record_punch, Some((0, rate as u64)));
+
+            // 没开循环：过了区间末尾再等一点余量就收尾。
+            // 测试窗口没有音频设备，会话本身收不了尾，但界面必须退出录音状态。
+            this.tick_record(1.5, window, cx);
+            assert_eq!(this.record_track, None, "过了区间末尾就该收尾");
+            assert_eq!(this.record_punch, None, "下一趟不该沿用上一趟的区间");
+            let (text, _) = this.daw_notice.clone().expect("要说明为什么没在录");
+            assert!(text.contains("设备"), "提示不对：{text}");
+
+            // 再起一趟，这次开着循环：播放头绕回区间开头，等不到末尾之后，
+            // 绕回本身就是这一遍录完的信号。
+            this.record_track = Some(track);
+            this.record_punch = Some((0, rate as u64));
+            this.loop_selection = true;
+            this.last_playhead = Some(1.0);
+            this.tick_record(0.0, window, cx);
+            assert_eq!(this.record_track, None, "绕回就是区间末尾，该封圈");
         })
     })
     .expect("窗口没跑起来");

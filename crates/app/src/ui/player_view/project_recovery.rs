@@ -137,6 +137,7 @@ impl PlayerView {
         self.mixer_sliders.clear();
         self.mixer_drag = None;
         self.export_range = None;
+        self.punch_enabled = false;
         self.loop_selection = false;
         self.loop_sync_pending = false;
         self.seek_pending = None;
@@ -165,6 +166,7 @@ impl PlayerView {
         self.redo.clear();
         self.track_sliders.clear();
         self.export_range = None;
+        self.punch_enabled = false;
         self.loop_selection = false;
         self.loop_sync_pending = false;
         self.seek_pending = None;
