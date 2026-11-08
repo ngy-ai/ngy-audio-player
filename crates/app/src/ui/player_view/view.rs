@@ -144,6 +144,10 @@ pub struct PlayerView {
     pub(super) record_track: Option<u64>,
     /// 录音预备轨：按录音键时直接录进这条，不再新建。`None` = 每次新建。
     pub(super) record_armed: Option<u64>,
+    /// 循环录音时这一圈的对齐起点（选区开头）。`None` = 用引擎报的真实起点。
+    pub(super) record_aligned_start: Option<Frames>,
+    /// 上一拍读到的播放头位置，用来认「循环绕回去了」。
+    pub(super) last_playhead: Option<f64>,
     /// 标尺上拖出来的导出 / 循环区间（工程帧）。`None` 表示整条时间线。
     pub(super) export_range: Option<(Frames, Frames)>,
     /// 是否把当前选区作为 DAW 的循环播放范围。
@@ -440,6 +444,8 @@ impl PlayerView {
             render_job: None,
             record_track: None,
             record_armed: None,
+            record_aligned_start: None,
+            last_playhead: None,
             export_range: None,
             loop_selection: false,
             loop_sync_pending: false,
@@ -574,6 +580,15 @@ impl PlayerView {
             if self.mixer_open {
                 self.tick_mixer_meters(cx);
             }
+            // 循环录音：每绕回选区开头就封一圈，接着录下一圈。
+            self.tick_record_loop(
+                self.daw
+                    .as_ref()
+                    .map(|engine| engine.position_seconds())
+                    .unwrap_or(0.0),
+                window,
+                cx,
+            );
             // 底部进度条也跟当前视图走，别停在播放列表的旧位置上。
             if !self.scrubbing {
                 let rate = self.project.sample_rate;

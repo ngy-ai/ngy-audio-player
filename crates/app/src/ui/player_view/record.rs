@@ -12,9 +12,21 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 
 use ngy_daw::project::{Clip, MAX_RECORD_LATENCY_MS};
+use ngy_daw::time::Frames;
 
 use super::settings::library_path;
 use super::view::PlayerView;
+
+/// 播放头退回多少秒算「循环绕回了一圈」。
+///
+/// 正常播放不会倒退，所以这个阈值只要大于一次读位置的抖动就行；
+/// 设小了会在选区极短时误判，设大了会漏掉一圈只录几百毫秒的情况。
+const WRAP_SLACK: f64 = 0.05;
+
+/// 播放头是不是绕回了一圈。
+fn wrapped(previous: f64, head: f64) -> bool {
+    head + WRAP_SLACK < previous
+}
 
 impl PlayerView {
     /// 录音文件放哪儿：工程旁边优先（跟着工程走），没有工程就放配置目录下。
@@ -36,6 +48,45 @@ impl PlayerView {
         } else {
             self.start_recording(window, cx);
         }
+    }
+
+    /// 循环录音时每一圈的对齐起点：选区开头。没开循环就返回 `None`，
+    /// 让片段落回引擎报的真实起点。
+    fn loop_take_start(&self) -> Option<Frames> {
+        if !self.loop_selection {
+            return None;
+        }
+        self.export_range.map(|(start, _)| start)
+    }
+
+    /// 循环录音：每绕回选区开头就把这一圈封成一个 take，接着录下一圈。
+    ///
+    /// 判定在这一拍（默认 80 ms）做——回绕在播放头上的表现就是「位置一下子退回去」。
+    /// 代价是每圈之间有一个几毫秒到几十毫秒的接缝：比「一圈接一圈录成一条越来越长的
+    /// 片段」强得多，但别指望它和硬件直录一样无缝。
+    pub(super) fn tick_record_loop(
+        &mut self,
+        head: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.last_playhead.replace(head);
+        if self.record_track.is_none() {
+            return;
+        }
+        let Some(previous) = previous else {
+            return;
+        };
+        if !self.loop_selection || !wrapped(previous, head) {
+            return;
+        }
+        let Some(track) = self.record_track else {
+            return;
+        };
+        // 停这一圈、记完片段后接着录同一条轨：不重新预备的话下一圈会新建一条轨。
+        self.record_armed = Some(track);
+        self.stop_recording(cx);
+        self.start_recording(window, cx);
     }
 
     /// 切换录音预备轨。输入只有一路，所以同时只能预备一条。
@@ -119,6 +170,8 @@ impl PlayerView {
         match engine.start_recording(track, &path) {
             Ok(()) => {
                 self.record_track = Some(track);
+                // 循环录音时每一圈都对齐到选区开头，同起点的几遍才会归成 take。
+                self.record_aligned_start = self.loop_take_start();
                 self.sync_track_sliders(window, cx);
                 // 先让混音器认识这条空轨：录音期间不再发结构更新。
                 self.sync_project();
@@ -142,6 +195,8 @@ impl PlayerView {
         let Some(track) = self.record_track.take() else {
             return;
         };
+        // 不管这一趟成没成都要清掉：留着会让下一趟用上一圈的对齐起点。
+        let aligned = self.record_aligned_start.take();
         let Some(engine) = self.daw.as_mut() else {
             self.daw_notice = Some(("音频设备已经关了，录音没法收尾".into(), Instant::now()));
             cx.notify();
@@ -152,7 +207,9 @@ impl PlayerView {
                 let frames = take.file.frames.max(1);
                 // 设备的采集缓冲不进播放头，录进来的素材整体偏晚；按校准值前移起点。
                 let offset = self.project.record_offset_frames();
-                let start = self.project.record_start(take.start);
+                // 循环录音的第 2 圈起用选区开头当起点：引擎报的是「这一圈真正开始的位置」，
+                // 各圈之间差着几十毫秒，不对齐就永远归不到一组。
+                let start = self.project.record_start(aligned.unwrap_or(take.start));
                 let mut clip = Clip::new(take.file.path.clone(), start, frames);
                 clip.take = true;
                 // 同起点的第二遍起自动归组：老的那条被搁下，新的成为当前 take。
@@ -274,4 +331,22 @@ fn file_stamp() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     format!("{}-{:03}", now.as_secs(), now.subsec_millis())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrapped;
+
+    #[test]
+    fn a_falling_playhead_means_the_loop_wrapped() {
+        assert!(wrapped(3.0, 0.0), "整段退回选区开头");
+        assert!(wrapped(0.4, 0.1), "短选区绕回也要认出来");
+    }
+
+    #[test]
+    fn normal_playback_and_jitter_are_not_wraps() {
+        assert!(!wrapped(1.0, 1.08), "正常前进");
+        assert!(!wrapped(1.0, 1.0), "读数没动");
+        assert!(!wrapped(1.0, 0.97), "几十毫秒的抖动不算绕回");
+    }
 }

@@ -75,6 +75,39 @@ fn arming_a_track_routes_the_next_take_into_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_loop_wrap_only_closes_the_take_when_looping_is_on(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.mode = ViewMode::Timeline;
+            let track = this.project.add_track("人声");
+            this.record_track = Some(track);
+            this.record_armed = Some(track);
+            this.export_range = Some((0, 48_000));
+
+            // 没开循环选区：回绕也不该把这一圈封掉。
+            this.loop_selection = false;
+            this.tick_record_loop(2.0, window, cx);
+            this.tick_record_loop(0.0, window, cx);
+            assert_eq!(this.record_track, Some(track), "关着循环就别分圈");
+            assert_eq!(this.project.tracks.len(), 1, "不该凭空多出一条轨");
+
+            // 开了循环：回绕要封圈。测试窗口没有音频设备，所以这一圈封不掉、
+            // 新一圈也起不来——关键是它不能崩、也不能改坏工程。
+            this.loop_selection = true;
+            this.last_playhead = Some(2.0);
+            this.tick_record_loop(0.0, window, cx);
+            assert_eq!(this.record_track, None, "没有设备时这圈收不了尾");
+            assert_eq!(this.project.tracks.len(), 1);
+            let (text, _) = this.daw_notice.clone().expect("要说明为什么没在录");
+            assert!(text.contains("设备"), "提示不对：{text}");
+        })
+    })
+    .expect("窗口没跑起来");
+}
+
+#[gpui_kit::test]
 fn record_latency_calibration_is_stored_and_bounded(cx: &mut TestAppContext) {
     let (handle, view) = window_with_view(cx);
 
