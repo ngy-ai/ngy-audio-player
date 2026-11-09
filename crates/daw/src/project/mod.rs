@@ -9,7 +9,10 @@ mod persist;
 mod relink;
 mod template;
 
-pub use assets::{ASSETS_SUFFIX, CollectReport, assets_dir, collect, relativized, resolve};
+pub use assets::{
+    ASSETS_SUFFIX, CollectCancelled, CollectReport, assets_dir, collect, collect_cancellable,
+    relativized, resolve,
+};
 pub use model::{
     AutomationLane, AutomationMode, AutomationPoint, Clip, ClipOverlap, CompSegment, Curve,
     EffectKind, EffectParams, EffectSlot, EnvelopePoint, FORMAT_VERSION, FadeCurve, MAX_BUS_DEPTH,

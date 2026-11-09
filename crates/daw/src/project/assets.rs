@@ -9,6 +9,7 @@
 //! 不动——用户的原素材在哪儿还在哪儿。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::Project;
 
@@ -70,11 +71,36 @@ pub fn relativized(project: &Project, project_dir: &Path) -> Project {
     copy
 }
 
+/// 用户中途取消收集。单独一个错误类型，界面才能把它和「复制失败」分开提示。
+#[derive(Debug)]
+pub struct CollectCancelled;
+
+impl std::fmt::Display for CollectCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("收集素材已取消")
+    }
+}
+
+impl std::error::Error for CollectCancelled {}
+
 /// 把工程引用到的素材复制进 [`assets_dir`]，并把 `source` 改成相对路径。
 ///
 /// 只复制磁盘上真实存在的文件；同一路径的素材只复制一次，不同目录的同名文件会
 /// 自动改名（`kick.wav` / `kick (2).wav`），绝不互相覆盖。
 pub fn collect(project: &mut Project, project_path: &Path) -> anyhow::Result<CollectReport> {
+    collect_cancellable(project, project_path, &AtomicBool::new(false), |_, _| {})
+}
+
+/// 可取消、带进度的收集。
+///
+/// `cancel` 在每个素材开始前检查；取消或复制失败都会删掉**本轮**新建的副本，
+/// 上一轮收集好的文件一个都不动。工程同样只在全部成功后才改写。
+pub fn collect_cancellable(
+    project: &mut Project,
+    project_path: &Path,
+    cancel: &AtomicBool,
+    progress: impl Fn(usize, usize),
+) -> anyhow::Result<CollectReport> {
     let dir = assets_dir(project_path);
     let project_dir = project_path.parent().unwrap_or_else(|| Path::new("."));
     let mut report = CollectReport {
@@ -90,16 +116,39 @@ pub fn collect(project: &mut Project, project_path: &Path) -> anyhow::Result<Col
             sources.push(clip.source.clone());
         }
     }
+    let total = sources.len();
 
-    if sources.iter().any(|source| source.exists()) {
+    let dir_created = !dir.exists() && sources.iter().any(|source| source.exists());
+    if dir_created {
         std::fs::create_dir_all(&dir)
             .map_err(|error| anyhow::anyhow!("建不了素材目录 {}：{error}", dir.display()))?;
     }
 
+    // 只记本轮真正开始写的文件：`std::fs::copy` 失败时可能已经留下半截。
+    let mut created: Vec<PathBuf> = Vec::new();
+    let cleanup = |created: &[PathBuf]| {
+        for path in created {
+            let _ = std::fs::remove_file(path);
+        }
+        if dir_created {
+            let empty = std::fs::read_dir(&dir)
+                .map(|mut entries| entries.next().is_none())
+                .unwrap_or(false);
+            if empty {
+                let _ = std::fs::remove_dir(&dir);
+            }
+        }
+    };
+
     let mut taken: Vec<PathBuf> = Vec::new();
-    for source in &sources {
+    for (index, source) in sources.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            cleanup(&created);
+            return Err(CollectCancelled.into());
+        }
         if !source.exists() {
             report.missing.push(source.clone());
+            progress(index + 1, total);
             continue;
         }
         // 已经在素材目录里：不用复制，只要把路径写成相对。
@@ -108,6 +157,7 @@ pub fn collect(project: &mut Project, project_path: &Path) -> anyhow::Result<Col
             if let Ok(rest) = source.strip_prefix(project_dir) {
                 plan.push((source.clone(), rest.to_path_buf()));
             }
+            progress(index + 1, total);
             continue;
         }
         let name = source
@@ -115,7 +165,7 @@ pub fn collect(project: &mut Project, project_path: &Path) -> anyhow::Result<Col
             .map(|name| name.to_owned())
             .unwrap_or_else(|| std::ffi::OsString::from("material"));
         let mut target = dir.join(&name);
-        let mut index = 2;
+        let mut suffix = 2;
         while taken.contains(&target) || (target.exists() && !same_file(source, &target)) {
             let stem = Path::new(&name)
                 .file_stem()
@@ -125,9 +175,9 @@ pub fn collect(project: &mut Project, project_path: &Path) -> anyhow::Result<Col
                 .extension()
                 .map(|ext| format!(".{}", ext.to_string_lossy()))
                 .unwrap_or_default();
-            target = dir.join(format!("{stem} ({index}){ext}"));
-            index += 1;
-            if index > 999 {
+            target = dir.join(format!("{stem} ({suffix}){ext}"));
+            suffix += 1;
+            if suffix > 999 {
                 break;
             }
         }
@@ -137,7 +187,9 @@ pub fn collect(project: &mut Project, project_path: &Path) -> anyhow::Result<Col
             // 同名同大小：上一轮收集过了，直接用。
             report.reused += 1;
         } else {
+            created.push(target.clone());
             std::fs::copy(source, &target).map_err(|error| {
+                cleanup(&created);
                 anyhow::anyhow!(
                     "复制素材失败：{} → {}：{error}",
                     source.display(),
@@ -149,6 +201,7 @@ pub fn collect(project: &mut Project, project_path: &Path) -> anyhow::Result<Col
         if let Ok(rest) = target.strip_prefix(project_dir) {
             plan.push((source.clone(), rest.to_path_buf()));
         }
+        progress(index + 1, total);
     }
 
     // 复制全部成功后才改写工程：中途失败时工程仍是绝对路径，原来还能播。

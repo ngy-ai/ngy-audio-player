@@ -1,7 +1,7 @@
 //! 收集素材：复制到 `<工程名>.assets/`，内存里仍然拿绝对路径。
 //!
-//! 复制与改写在 `crates/daw/tests/assets.rs` 里验过；这里验界面这一侧：
-//! 没保存过工程时别乱动、收完之后工程与提示各自是什么样。
+//! 复制与回滚规则在 `crates/daw/tests/assets.rs` 里验过；这里验界面这一侧：
+//! 没保存过工程时别乱动、后台跑完 / 取消之后工程与提示各自是什么样。
 
 use std::path::{Path, PathBuf};
 
@@ -52,25 +52,28 @@ fn collecting_copies_material_and_keeps_absolute_paths_in_memory(cx: &mut TestAp
     let material = root.join("外景/vox.wav");
     touch(&material);
 
-    let copy = cx
-        .update_window(handle.into(), |_, window, cx| {
-            view.update(cx, |this, cx| {
-                this.mode = ViewMode::Timeline;
-                this.project_path = Some(project_path.clone());
-                let track = this.project.add_track("人声");
-                this.project
-                    .add_clip(track, Clip::new(material.clone(), 0, 48_000))
-                    .expect("轨还在");
-
-                this.collect_sources(window, cx);
-
-                let (text, _) = this.daw_notice.clone().expect("要提示");
-                assert!(text.contains("已收集 1 个素材"), "提示不对：{text}");
-                assert_eq!(this.undo.len(), 1, "一次收集压一步撤销");
-                this.project.tracks[0].clips[0].source.clone()
-            })
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.mode = ViewMode::Timeline;
+            this.project_path = Some(project_path.clone());
+            let track = this.project.add_track("人声");
+            this.project
+                .add_clip(track, Clip::new(material.clone(), 0, 48_000))
+                .expect("轨还在");
+            this.collect_sources(window, cx);
         })
-        .expect("窗口没跑起来");
+    })
+    .expect("窗口没跑起来");
+    cx.run_until_parked();
+
+    let copy = cx.update(|app| {
+        let this = view.read(app);
+        let (text, _) = this.daw_notice.clone().expect("要提示");
+        assert!(text.contains("已收集 1 个素材"), "提示不对：{text}");
+        assert_eq!(this.undo.len(), 1, "一次收集压一步撤销");
+        assert!(this.collect_job.is_none(), "跑完要把任务状态清掉");
+        this.project.tracks[0].clips[0].source.clone()
+    });
 
     let expected = root.join("song.assets/vox.wav");
     assert!(expected.is_file(), "副本要落地：{}", expected.display());
@@ -95,15 +98,63 @@ fn collecting_again_says_there_is_nothing_to_do(cx: &mut TestAppContext) {
             this.project
                 .add_clip(track, Clip::new(material.clone(), 0, 48_000))
                 .expect("轨还在");
-
             this.collect_sources(window, cx);
-            let undo_after_first = this.undo.len();
-            this.collect_sources(window, cx);
-
-            let (text, _) = this.daw_notice.clone().expect("要提示");
-            assert!(text.contains("已经都在"), "提示不对：{text}");
-            assert_eq!(this.undo.len(), undo_after_first, "重复点击不该再压撤销");
         })
     })
     .expect("窗口没跑起来");
+    cx.run_until_parked();
+    let undo_after_first = cx.update(|app| view.read(app).undo.len());
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| this.collect_sources(window, cx))
+    })
+    .expect("窗口没跑起来");
+    cx.run_until_parked();
+
+    cx.update(|app| {
+        let this = view.read(app);
+        let (text, _) = this.daw_notice.clone().expect("要提示");
+        assert!(text.contains("已经都在"), "提示不对：{text}");
+        assert_eq!(this.undo.len(), undo_after_first, "重复点击不该再压撤销");
+    });
+}
+
+#[gpui_kit::test]
+fn cancelling_a_collect_leaves_no_half_copied_files(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    let root = temp_dir("cancel");
+    let project_path = root.join("song.ngyproj");
+    let a = root.join("src/a.wav");
+    let b = root.join("src/b.wav");
+    touch(&a);
+    touch(&b);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.mode = ViewMode::Timeline;
+            this.project_path = Some(project_path.clone());
+            let track = this.project.add_track("人声");
+            this.project
+                .add_clip(track, Clip::new(a.clone(), 0, 48_000))
+                .expect("轨还在");
+            this.project
+                .add_clip(track, Clip::new(b.clone(), 100, 48_000))
+                .expect("轨还在");
+            this.collect_sources(window, cx);
+            // 后台任务还没跑起来就取消：内核第一个素材前就该收手。
+            this.cancel_collect(cx);
+        })
+    })
+    .expect("窗口没跑起来");
+    cx.run_until_parked();
+
+    cx.update(|app| {
+        let this = view.read(app);
+        let (text, _) = this.daw_notice.clone().expect("要提示");
+        assert!(text.contains("已取消"), "提示不对：{text}");
+        assert!(this.collect_job.is_none(), "取消后任务要清掉");
+        assert!(this.undo.is_empty(), "取消不该压撤销");
+    });
+    assert!(!root.join("song.assets/a.wav").exists(), "不该留下半份文件");
+    assert!(!root.join("song.assets/b.wav").exists(), "不该留下半份文件");
 }

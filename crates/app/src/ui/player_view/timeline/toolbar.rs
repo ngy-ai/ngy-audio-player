@@ -2,6 +2,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -230,6 +231,27 @@ impl PlayerView {
                         )
                     })
                     .into_any_element(),
+            })
+            .child(match &self.collect_job {
+                // 收集在后台跑：进度条 + 取消，别让大工程看起来像点了一下没反应。
+                Some(job) => h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted_foreground)
+                            .child(format!("收集中 {:.0}%", job.percent() * 100.0)),
+                    )
+                    .child(Progress::new("daw-collect-progress").value(job.percent()))
+                    .child(
+                        Button::new("daw-collect-cancel")
+                            .ghost()
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_collect(cx))),
+                    )
+                    .into_any_element(),
+                None => h_flex().into_any_element(),
             })
             .when(self.pending_recovery.is_some(), |bar| {
                 bar.child(

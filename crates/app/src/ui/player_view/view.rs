@@ -140,6 +140,8 @@ pub struct PlayerView {
     pub(super) daw_notice: Option<(String, Instant)>,
     /// 正在跑的工程导出。`None` 表示没有导出在跑。
     pub(super) render_job: Option<RenderJob>,
+    /// 正在跑的素材收集。`None` 表示没有收集在跑。
+    pub(super) collect_job: Option<super::collect::CollectJob>,
     /// 正在录音的那条轨。`None` 表示没在录。
     pub(super) record_track: Option<u64>,
     /// 录音预备轨：按录音键时直接录进这条，不再新建。`None` = 每次新建。
@@ -448,6 +450,7 @@ impl PlayerView {
             timeline_fade_x: Rc::new(Cell::new(None)),
             daw_notice: None,
             render_job: None,
+            collect_job: None,
             record_track: None,
             record_armed: None,
             record_aligned_start: None,
@@ -558,7 +561,7 @@ impl PlayerView {
         self.autosave_project();
         // 导出进度同样是后台线程写的原子量，只能在这一拍读；导出期间每帧重画一次
         // 工具条上的百分比，代价可以忽略。
-        if self.render_job.is_some() {
+        if self.render_job.is_some() || self.collect_job.is_some() {
             cx.notify();
         }
         // 频谱面板的画布尺寸与分析进度都是异步来的，只能靠这一拍去问。

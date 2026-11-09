@@ -1,10 +1,14 @@
-﻿//! 素材收集：工程目录自包含，拷到别的机器仍能打开。
+//! 素材收集：工程目录自包含，拷到别的机器仍能打开。
 //!
 //! 全部在临时目录里跑：复制、改路径、存盘、把原素材删掉，再看能不能读回来。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use ngy_daw::project::{self, Clip, Project, assets_dir, collect, relativized};
+use ngy_daw::project::{
+    self, Clip, CollectCancelled, Project, assets_dir, collect, collect_cancellable, relativized,
+};
 
 const RATE: u32 = 48_000;
 
@@ -187,4 +191,83 @@ fn loading_resolves_relative_paths_against_the_project_file() {
 
     let loaded = project::load(&project_path).expect("打开");
     assert_eq!(sources(&loaded)[0], root.join("song.assets/a.wav"));
+}
+
+#[test]
+fn cancelling_midway_removes_every_file_copied_in_this_run() {
+    let root = temp_dir("cancel");
+    let project_path = root.join("song.ngyproj");
+    let a = write(&root.join("src/a.wav"));
+    let b = write(&root.join("src/b.wav"));
+    let mut project = project_with(&[&a, &b]);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let error = collect_cancellable(&mut project, &project_path, &cancel, |done, _| {
+        // 第一份刚落盘就取消：下一轮开头必须把本轮副本全部收走。
+        if done == 1 {
+            flag.store(true, Ordering::Relaxed);
+        }
+    })
+    .expect_err("取消应当作为错误返回");
+    assert!(
+        error.downcast_ref::<CollectCancelled>().is_some(),
+        "要和真正的复制失败区分开：{error:#}"
+    );
+    assert!(
+        !root.join("song.assets/a.wav").exists(),
+        "本轮复制的第一份文件不能留下"
+    );
+    assert!(
+        !root.join("song.assets").exists(),
+        "本轮新建的空素材目录也该收掉"
+    );
+    assert_eq!(sources(&project), vec![a, b], "取消不该改写工程");
+}
+
+#[test]
+fn cancelling_keeps_assets_from_an_earlier_run() {
+    let root = temp_dir("cancel-keep");
+    let project_path = root.join("song.ngyproj");
+    let keep = write(&root.join("song.assets/keep.wav"));
+    let a = write(&root.join("src/a.wav"));
+    let b = write(&root.join("src/b.wav"));
+    let mut project = project_with(&[&a, &b]);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let _ = collect_cancellable(&mut project, &project_path, &cancel, |done, _| {
+        if done == 1 {
+            flag.store(true, Ordering::Relaxed);
+        }
+    })
+    .expect_err("应当被取消");
+
+    assert!(keep.is_file(), "上一轮收集好的素材一个都不能删");
+    assert!(
+        !root.join("song.assets/a.wav").exists(),
+        "只删本轮新建的副本"
+    );
+}
+
+#[test]
+fn a_failed_copy_does_not_leave_half_a_set() {
+    let root = temp_dir("fail");
+    let project_path = root.join("song.ngyproj");
+    let good = write(&root.join("src/good.wav"));
+    // 拿目录当素材：`std::fs::copy` 必然失败，模拟跨盘复制到一半出错。
+    let bad = root.join("src/bad.wav");
+    std::fs::create_dir_all(&bad).expect("造一个会复制失败的源");
+    let mut project = project_with(&[&good, &bad]);
+
+    let error = collect(&mut project, &project_path).expect_err("复制应当失败");
+    assert!(
+        error.to_string().contains("复制素材失败"),
+        "报错不对：{error:#}"
+    );
+    assert!(
+        !root.join("song.assets/good.wav").exists(),
+        "失败前复制成功的那一份也要回滚"
+    );
+    assert_eq!(sources(&project), vec![good, bad], "工程仍是原来的绝对路径");
 }
