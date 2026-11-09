@@ -190,15 +190,47 @@ pub(super) fn mix_loop(
         match commands.try_recv() {
             Ok(command) => {
                 match command {
-                    Command::SetProject(next) => {
-                        // 结构没变就只更新增益 / 声像系数：拖滑块会连续发很多次，
-                        // 每次都重建解码器会让声音一顿一顿。
-                        let updated = mixer.as_mut().is_some_and(|mixer| mixer.update_from(&next));
-                        if !updated {
-                            // 工程变短时把播放头夹回范围内，否则会停在时间线之外。
-                            position = position.min(next.length());
+                    Command::SetProject(next, take_switch) => {
+                        if take_switch {
+                            // 换 take 时旧波形还压在 2 秒环形缓冲里：直接重建要等两秒才
+                            // 听得到新 take，切换点还会咔一声。让输出回调先淡出、倒掉
+                            // 旧队列，再按「已经听到」的位置重建，随后淡入。
+                            position = switch_take_position(&shared, &next, project_rate);
+                            let playing = shared.active.load(Ordering::Relaxed)
+                                && !shared.paused.load(Ordering::Relaxed);
+                            if playing {
+                                let epoch = shared.request_short_fade();
+                                if wait_for_short_fade(&shared, epoch) {
+                                    position = seconds_to_frames(
+                                        shared.short_fade_boundary_seconds(),
+                                        project_rate,
+                                    )
+                                    .min(next.length());
+                                } else {
+                                    // 回调没响应（设备刚掉等）：退回硬切，别把混音线程卡住。
+                                    shared.seek_to(frames_to_seconds(position, project_rate));
+                                    flush_and_wait(&shared);
+                                }
+                            }
+                            pending.clear();
                             mixer =
                                 Some(fresh_mixer(&next, position, &params, &write_armed, &meters));
+                        } else {
+                            // 结构没变就只更新增益 / 声像系数：拖滑块会连续发很多次，
+                            // 每次都重建解码器会让声音一顿一顿。
+                            let updated =
+                                mixer.as_mut().is_some_and(|mixer| mixer.update_from(&next));
+                            if !updated {
+                                // 工程变短时把播放头夹回范围内，否则会停在时间线之外。
+                                position = position.min(next.length());
+                                mixer = Some(fresh_mixer(
+                                    &next,
+                                    position,
+                                    &params,
+                                    &write_armed,
+                                    &meters,
+                                ));
+                            }
                         }
                         let valid = valid_loop(loop_range, next.length());
                         if valid != loop_range {
@@ -534,6 +566,21 @@ pub(super) fn mix_loop(
 
 fn valid_loop(range: Option<(Frames, Frames)>, length: Frames) -> Option<(Frames, Frames)> {
     range.filter(|(start, end)| start < end && *end <= length)
+}
+
+/// 切换 take 前先按「已经听到」的位置对齐解码游标：混音线程原本跑在
+/// 输出缓冲前面两秒，直接沿用会把新 take 放到两秒之后。
+fn switch_take_position(shared: &Shared, project: &Project, project_rate: u32) -> Frames {
+    seconds_to_frames(shared.position_seconds(), project_rate).min(project.length())
+}
+
+/// 等输出回调把旧缓冲淡出并倒干净；回调不响应时不能无限等，退回硬切。
+fn wait_for_short_fade(shared: &Shared, epoch: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(50);
+    while shared.short_fade_done() < epoch && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    shared.short_fade_done() >= epoch
 }
 
 /// 建混音器并把「正在写入」的曲线带上。

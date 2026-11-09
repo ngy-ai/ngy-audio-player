@@ -132,6 +132,12 @@ pub struct Shared {
     shuffle: AtomicBool,
     /// 要求音频回调把队列里剩下的旧数据丢掉（seek / 切歌时用）。
     pub flush: AtomicBool,
+    /// 短淡化请求：混音线程写序号，设备回调读到后做一次 5 ms 淡出 + 淡入。
+    /// `short_fade_done` 由回调在淡出、倒掉旧缓冲之后推到同一序号。
+    short_fade_epoch: AtomicU64,
+    short_fade_done: AtomicU64,
+    /// 淡出结束时的播放头（毫秒），混音线程据此把解码游标对齐到切换点。
+    short_fade_boundary_ms: AtomicU64,
 
     /// 设备采样率 / 声道数。开流之后才知道，所以是原子量。
     pub rate: AtomicU32,
@@ -184,6 +190,9 @@ impl Shared {
             repeat: AtomicU8::new(0),
             shuffle: AtomicBool::new(false),
             flush: AtomicBool::new(false),
+            short_fade_epoch: AtomicU64::new(0),
+            short_fade_done: AtomicU64::new(0),
+            short_fade_boundary_ms: AtomicU64::new(0),
             rate: AtomicU32::new(48_000),
             out_channels: AtomicU16::new(2),
             viz: Mutex::new(Vec::new()),
@@ -363,14 +372,47 @@ impl Shared {
     }
 
     pub fn seek_to(&self, seconds: f64) {
+        self.rebase_clock(seconds);
+        self.seek_epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 只把时钟原点挪到 `seconds`，不换 epoch。
+    ///
+    /// 切 take 时输出回调在淡出结束的那一帧调用：旧队列已经倒掉，接下来的样本
+    /// 从切换点继续计数。换 epoch 会连响度表与效果链一起清零，这里不需要。
+    pub fn rebase_clock(&self, seconds: f64) {
         let ns = (seconds.max(0.0) * 1e9).round().max(0.0) as u64;
         let ms = ns / 1_000_000;
         self.seek_remainder_ns
             .store(ns % 1_000_000, Ordering::Relaxed);
         self.baseline_ms.store(ms, Ordering::Relaxed);
         self.position_ms.store(ms, Ordering::Relaxed);
-        self.seek_epoch.fetch_add(1, Ordering::Relaxed);
         self.ended.store(false, Ordering::Relaxed);
+    }
+
+    /// 请求一次「5 ms 淡出 → 清空排队样本 → 5 ms 淡入」，返回本次序号。
+    pub fn request_short_fade(&self) -> u64 {
+        self.short_fade_epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn short_fade_epoch(&self) -> u64 {
+        self.short_fade_epoch.load(Ordering::Acquire)
+    }
+
+    pub fn short_fade_done(&self) -> u64 {
+        self.short_fade_done.load(Ordering::Acquire)
+    }
+
+    pub fn finish_short_fade(&self, epoch: u64) {
+        self.short_fade_done.store(epoch, Ordering::Release);
+    }
+
+    pub fn set_short_fade_boundary_ms(&self, ms: u64) {
+        self.short_fade_boundary_ms.store(ms, Ordering::Relaxed);
+    }
+
+    pub fn short_fade_boundary_seconds(&self) -> f64 {
+        self.short_fade_boundary_ms.load(Ordering::Relaxed) as f64 / 1000.0
     }
 
     pub fn set_error(&self, message: impl Into<String>) {
@@ -637,5 +679,28 @@ mod tests {
 
         shared.set_loop_range(None);
         assert_eq!(shared.loop_position_ms(11_000), 11_000);
+    }
+
+    #[test]
+    fn short_fade_handshake_reports_the_requested_epoch_and_boundary() {
+        let shared = Shared::new("测试设备".into());
+        assert_eq!(shared.short_fade_done(), 0);
+        let epoch = shared.request_short_fade();
+        assert_eq!(shared.short_fade_epoch(), epoch);
+        shared.set_short_fade_boundary_ms(1_234);
+        shared.finish_short_fade(epoch);
+        assert_eq!(shared.short_fade_done(), epoch);
+        assert_eq!(shared.short_fade_boundary_seconds(), 1.234);
+    }
+
+    #[test]
+    fn rebasing_the_clock_does_not_reset_the_seek_epoch() {
+        let shared = Shared::new("测试设备".into());
+        let before = shared.seek_epoch.load(Ordering::Relaxed);
+        shared.rebase_clock(1.25);
+        assert_eq!(shared.seek_epoch.load(Ordering::Relaxed), before);
+        assert_eq!(shared.position_seconds(), 1.25);
+        shared.seek_to(2.5);
+        assert_eq!(shared.seek_epoch.load(Ordering::Relaxed), before + 1);
     }
 }

@@ -1,8 +1,9 @@
 //! 切换 take：同一段内容的第几遍录音。
 //!
 //! 同组 take 在时间线上完全重合，所以只画当前那条；换一条是结构变化，
-//! 走整份 `SetProject`，混音器会重建这一轨的解码器——切换点因此不会有
-//! 残留的旧解码游标，也就不会拖着上一遍的尾音。
+//! 走整份 `SetProject`，混音器会重建这一轨的解码器，不会拖着上一遍的尾音。
+//! 输出缓冲里还压着旧波形，所以引擎会在切换点做 5 ms 淡出 / 淡入再把新
+//! take 接上，避免交界处咔一声。
 
 use gpui_kit::*;
 
@@ -34,7 +35,7 @@ impl PlayerView {
             .position(|other| other.id == clip_id)
             .map(|position| position + 1)
             .unwrap_or(1);
-        self.sync_project();
+        self.sync_active_take();
         self.edit_notice(format!("切到 Take {index}"), cx);
     }
 }

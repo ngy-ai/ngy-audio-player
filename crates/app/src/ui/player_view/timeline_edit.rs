@@ -289,6 +289,14 @@ impl PlayerView {
         }
     }
 
+    /// 只换了当前 take：同样整份同步，但让引擎在切换点做 5 ms 淡出 / 淡入。
+    pub(super) fn sync_active_take(&mut self) {
+        self.schedule_autosave();
+        if let Some(engine) = &self.daw {
+            engine.switch_take(self.project.clone());
+        }
+    }
+
     /// 补齐 / 清理每轨的推子。轨道增删、工程加载后调用一次。
     pub(super) fn sync_track_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let alive: Vec<u64> = self.project.tracks.iter().map(|track| track.id).collect();

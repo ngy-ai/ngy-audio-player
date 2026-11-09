@@ -51,7 +51,8 @@ pub const BLOCK_FRAMES_HINT: usize = BLOCK_FRAMES;
 
 pub(super) enum Command {
     /// 工程发生变化（加轨、改增益、剪片段）。混音线程会重建所有流。
-    SetProject(Project),
+    /// 第二项为 `true` 时表示只换了 take：先做短淡化再切，避免输出缓冲里的旧波形咔一声。
+    SetProject(Project, bool),
     Play,
     Pause,
     /// 定位到工程帧。
@@ -227,7 +228,13 @@ impl DawEngine {
     /// 把整份工程交给混音线程。只用于**结构变化**（加轨、剪片段、换效果），
     /// 混音器可能重建解码器；拖推子、画自动化这类连续量走下面的参数通道。
     pub fn set_project(&self, project: Project) {
-        let _ = self.commands.send(Command::SetProject(project));
+        let _ = self.commands.send(Command::SetProject(project, false));
+    }
+
+    /// 切换当前 take：工程结构与 `set_project` 一样整份下发，但额外请求一次
+    /// 5 ms 淡出 / 淡入，并把解码游标对齐到已经听到的位置。
+    pub fn switch_take(&self, project: Project) {
+        let _ = self.commands.send(Command::SetProject(project, true));
     }
 
     /// 拖推子：只更新快照，不重建混音器、不重开解码器。
