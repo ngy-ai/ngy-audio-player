@@ -8,7 +8,7 @@
 //! 与量化。归一化需要知道峰值，所以要多解一遍——只在勾了归一化时发生。
 
 use std::fs::File;
-use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -392,6 +392,49 @@ impl WavSink {
     }
 }
 
+/// 标准 PCM 头的字节数，与 `convert::write_header` 写出的形状一致。
+const WAV_HEADER_LEN: u64 = 44;
+
+/// 修一个「头里长度还是占位 0」的 WAV：按文件实际字节数回填头，交回真实帧数。
+///
+/// 录音写盘线程只在正常收尾时回填头；进程被杀时头里写的还是 0，文件却已经有了
+/// 大半段音频。解码器相信头里的长度，这段素材就会当成空的。恢复入口拿到帧数后
+/// 直接按它登记片段，所以顺手把头修好，别让用户看到一条播不响的片段。
+///
+/// 只认本模块写出的 16/24 bit 立体声 44 字节头：别的容器（或别的采样格式）交给
+/// 用户自己处理，不去猜结构。
+pub fn repair_wav(path: &Path) -> anyhow::Result<u64> {
+    // 要回填头，所以必须同时拿写权限：只读打开在 Windows 上会直接拒绝。
+    let mut file = File::options()
+        .read(true)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("打开 WAV 失败：{}", path.display()))?;
+    let mut head = [0u8; WAV_HEADER_LEN as usize];
+    file.read_exact(&mut head).context("读取 WAV 头失败")?;
+    if &head[0..4] != b"RIFF" || &head[8..12] != b"WAVE" || &head[12..16] != b"fmt " {
+        bail!("不是标准 PCM WAV：{}", path.display());
+    }
+    let channels = u16::from_le_bytes([head[22], head[23]]);
+    let rate = u32::from_le_bytes([head[24], head[25], head[26], head[27]]);
+    let bits = u16::from_le_bytes([head[34], head[35]]);
+    if channels != CHANNELS || (bits != 16 && bits != 24) {
+        bail!("只支持 16/24 bit 立体声 WAV（实际 {channels} 声道 {bits} bit）");
+    }
+
+    let block_align = u64::from(channels) * u64::from(bits.div_ceil(8));
+    let total = file.metadata().context("读取 WAV 大小失败")?.len();
+    // 写了但没来的及被 OS 刷下去的那一截不算：按整帧截断，头才能和文件对得上。
+    let data_len = total.saturating_sub(WAV_HEADER_LEN) / block_align * block_align;
+    if data_len > u64::from(u32::MAX) {
+        bail!("录音超过 4 GB，超出 WAV 能表示的长度");
+    }
+    file.seek(SeekFrom::Start(0)).context("回填 WAV 头失败")?;
+    write_header(&mut file, rate, data_len as u32, bits).context("回填 WAV 头失败")?;
+    file.flush().context("回填 WAV 头失败")?;
+    Ok(data_len / block_align)
+}
+
 /// 写 16 bit WAV。`progress` 收到 0..1 的比例。
 pub fn export_wav(
     plan: &ExportPlan,
@@ -703,6 +746,37 @@ mod tests {
         let cancel = AtomicBool::new(true);
         assert!(export_wav(&plan, &cancel, |_| {}).is_err());
         assert!(!output.exists(), "取消后不该留下半截文件");
+    }
+
+    #[test]
+    fn repair_wav_rebuilds_the_length_of_a_crashed_take() {
+        let path =
+            std::env::temp_dir().join(format!("ngy-export-repair-{}.wav", std::process::id()));
+        {
+            let mut sink = WavSink::create(&path, 48_000, BitDepth::Bits24).unwrap();
+            // 4 帧：不调 finish 就离开作用域，头里的长度留在占位 0，
+            // 和进程被杀时留下的半截录音一模一样。
+            sink.write(&[0.25; 8]).unwrap();
+        }
+        assert_eq!(repair_wav(&path).unwrap(), 4, "按文件字节数应能算出 4 帧");
+
+        let bytes = std::fs::read(&path).unwrap();
+        let data_len = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]);
+        assert_eq!(data_len, 4 * 6, "24 bit 立体声每帧 6 字节");
+
+        // 修好头以后解码器才认这段素材。
+        let samples = decode_all(&path);
+        assert_eq!(samples.len(), 8, "4 帧立体声 = 8 个交错样本");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn repair_wav_rejects_files_it_did_not_write() {
+        let path =
+            std::env::temp_dir().join(format!("ngy-export-broken-{}.wav", std::process::id()));
+        std::fs::write(&path, b"not a wav at all, just bytes").unwrap();
+        assert!(repair_wav(&path).is_err(), "不是 44 字节 PCM 头就要报错");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

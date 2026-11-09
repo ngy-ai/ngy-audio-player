@@ -160,6 +160,10 @@ pub struct PlayerView {
     pub(super) record_punch: Option<(Frames, Frames)>,
     /// 这一趟录音是不是新建了一条轨：一帧都没录到时要把这条空轨收掉。
     pub(super) record_new_track: bool,
+    /// 上次录音被中断时留下的现场。启动时读一次，恢复或丢弃后清空。
+    pub(super) pending_take: Option<super::record_recovery::PendingTake>,
+    /// 录音标记文件的位置。`None` 表示不落标记（单元测试里避免写进真实配置目录）。
+    pub(super) take_marker: Option<PathBuf>,
     /// 上一拍读到的播放头位置，用来认「循环绕回去了」。
     pub(super) last_playhead: Option<f64>,
     /// 标尺上拖出来的导出 / 循环区间（工程帧）。`None` 表示整条时间线。
@@ -388,6 +392,8 @@ impl PlayerView {
                 }
             }
         }
+        let take_marker = super::record_recovery::marker_path();
+        let pending_take = super::record_recovery::startup_pending_take(take_marker.clone());
         let mut this = Self {
             player,
             device_error,
@@ -454,7 +460,12 @@ impl PlayerView {
             timeline_zoom: DEFAULT_ZOOM,
             timeline_drop_x: Rc::new(Cell::new(0.0)),
             timeline_fade_x: Rc::new(Cell::new(None)),
-            daw_notice: None,
+            daw_notice: pending_take.as_ref().map(|_| {
+                (
+                    "发现上次被打断的录音，已录部分可在多轨视图接回".to_string(),
+                    now,
+                )
+            }),
             render_job: None,
             collect_job: None,
             keymap: super::keymap::load_keymap(),
@@ -466,6 +477,8 @@ impl PlayerView {
             punch_enabled: false,
             record_punch: None,
             record_new_track: false,
+            pending_take,
+            take_marker,
             last_playhead: None,
             export_range: None,
             loop_selection: false,

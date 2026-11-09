@@ -275,6 +275,31 @@ impl PlayerView {
                         ),
                 )
             })
+            .when(self.pending_take.is_some(), |bar| {
+                bar.child(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(div().text_sm().child("中断的录音"))
+                        .child(
+                            Button::new("daw-take-recovery-restore")
+                                .ghost()
+                                .label("接回")
+                                .tooltip("把上次被打断的录音按文件实际长度登记回工程")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.recover_pending_take(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("daw-take-recovery-discard")
+                                .ghost()
+                                .label("丢弃")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.discard_pending_take(cx)),
+                                ),
+                        ),
+                )
+            })
             .child(
                 Button::new("daw-pan-left")
                     .small()

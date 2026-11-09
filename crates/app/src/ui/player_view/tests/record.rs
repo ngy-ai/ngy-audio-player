@@ -6,8 +6,10 @@
 use std::path::PathBuf;
 
 use gpui_kit::{AppContext, TestAppContext};
+use ngy_audio_engine::export::{BitDepth, WavSink};
 use ngy_daw::engine::{RecordedFile, RecordedTake};
 
+use super::super::record_recovery::PendingTake;
 use super::super::timeline::ViewMode;
 use super::harness::window_with_view;
 
@@ -298,4 +300,90 @@ fn three_loop_wraps_produce_three_grouped_takes(cx: &mut TestAppContext) {
         })
     })
     .expect("窗口没跑起来");
+}
+
+/// 造一个「进程被杀」留下的半截录音：头里的长度还是占位 0，文件里已经有数据。
+fn crashed_take(path: &std::path::Path, frames: u64) {
+    let mut sink = WavSink::create(path, 48_000, BitDepth::Bits24).unwrap();
+    sink.write(&vec![0.2f32; frames as usize * 2]).unwrap();
+    // 不调 finish：和被杀的那一趟一样，头里的长度留在 0。
+}
+
+#[gpui_kit::test]
+fn a_crashed_take_is_picked_back_up_from_its_file(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    let dir = std::env::temp_dir();
+    let wav = dir.join(format!("ngy-app-take-active-{}.wav", std::process::id()));
+    let marker = dir.join(format!("ngy-app-take-active-{}.json", std::process::id()));
+    let frames = 480_u64;
+    crashed_take(&wav, frames);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.mode = ViewMode::Timeline;
+            this.take_marker = Some(marker.clone());
+            std::fs::write(&marker, "{}").unwrap();
+            let track = this.project.add_track("人声");
+            this.pending_take = Some(PendingTake {
+                track,
+                track_name: "人声".into(),
+                path: wav.clone(),
+                start: 96_000,
+                aligned: None,
+                punch: None,
+            });
+
+            this.recover_pending_take(window, cx);
+
+            let clips = &this.project.track(track).expect("轨还在").clips;
+            assert_eq!(clips.len(), 1, "要登记成一条片段");
+            assert_eq!(
+                clips[0].length, frames,
+                "长度按文件实际内容补，不能信头里的 0"
+            );
+            assert_eq!(clips[0].start, 96_000, "起点沿用开录时记的位置");
+            assert!(clips[0].take, "恢复出来的也是 take");
+            assert!(this.pending_take.is_none(), "恢复完就不该再提示");
+            assert!(!marker.exists(), "标记用完要删，不然每次启动都问一遍");
+            let (text, _) = this.daw_notice.clone().expect("要提示接回结果");
+            assert!(text.contains("接回"), "提示不对：{text}");
+        })
+    })
+    .expect("窗口没跑起来");
+
+    let _ = std::fs::remove_file(&wav);
+}
+
+#[gpui_kit::test]
+fn a_crashed_take_rebuilds_its_track_when_the_project_is_gone(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    let dir = std::env::temp_dir();
+    let wav = dir.join(format!("ngy-app-take-rebuild-{}.wav", std::process::id()));
+    let marker = dir.join(format!("ngy-app-take-rebuild-{}.json", std::process::id()));
+    crashed_take(&wav, 240);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.mode = ViewMode::Timeline;
+            this.take_marker = Some(marker.clone());
+            // 恢复副本被丢弃：标记里的轨 id 在这个工程里不存在。
+            this.pending_take = Some(PendingTake {
+                track: 9_999,
+                track_name: "贝斯".into(),
+                path: wav.clone(),
+                start: 0,
+                aligned: None,
+                punch: None,
+            });
+
+            this.recover_pending_take(window, cx);
+
+            assert_eq!(this.project.tracks.len(), 1, "找不到原轨就按名字重建一条");
+            assert_eq!(this.project.tracks[0].name, "贝斯");
+            assert_eq!(this.project.tracks[0].clips.len(), 1);
+        })
+    })
+    .expect("窗口没跑起来");
+
+    let _ = std::fs::remove_file(&wav);
 }

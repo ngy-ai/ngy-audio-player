@@ -15,6 +15,7 @@ use ngy_daw::engine::{Punch, RecordedTake};
 use ngy_daw::project::{Clip, MAX_RECORD_LATENCY_MS};
 use ngy_daw::time::{Frames, frames_to_seconds, seconds_to_frames};
 
+use super::record_recovery::PendingTake;
 use super::settings::library_path;
 use super::view::PlayerView;
 
@@ -237,6 +238,20 @@ impl PlayerView {
                 self.daw_seek_to(frames_to_seconds(start, rate), cx);
             }
         }
+        // 标记里要记的起点：区间录音时文件第一帧是区间开头（播放头已在区间内就是
+        // 播放头本身），整段录音就是按下那一刻的播放头。
+        let rate = self.project.sample_rate;
+        let head = seconds_to_frames(self.daw_position(), rate);
+        let start_frame = match punch {
+            Some((punch_start, punch_end)) => {
+                if head >= punch_end {
+                    punch_start
+                } else {
+                    punch_start.max(head)
+                }
+            }
+            None => head,
+        };
         let path = dir.join(format!("take-{}.wav", file_stamp()));
         let Some(engine) = self.daw.as_mut() else {
             return;
@@ -249,6 +264,15 @@ impl PlayerView {
                 self.record_new_track = created;
                 // 循环录音时每一圈都对齐到选区开头，同起点的几遍才会归成 take。
                 self.record_aligned_start = self.loop_take_start();
+                // 片段要到收尾才登记进工程：先留个标记，进程被杀时下次启动靠它接回。
+                self.mark_recording_started(PendingTake {
+                    track,
+                    track_name: name.clone(),
+                    path: path.clone(),
+                    start: start_frame,
+                    aligned: self.record_aligned_start,
+                    punch,
+                });
                 self.sync_track_sliders(window, cx);
                 // 先让混音器认识这条空轨：录音期间不再发结构更新。
                 self.sync_project();
@@ -277,6 +301,8 @@ impl PlayerView {
         let Some(track) = self.record_track.take() else {
             return;
         };
+        // 收尾了就不再是「正在录」：标记留着会让下次启动把停下的录音又捡回来。
+        self.clear_recording_marker();
         // 不管这一趟成没成都要清掉：留着会让下一趟用上一圈的对齐起点。
         let aligned = self.record_aligned_start.take();
         let punch = self.record_punch.take();
