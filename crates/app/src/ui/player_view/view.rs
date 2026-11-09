@@ -111,6 +111,10 @@ pub struct PlayerView {
     pub(super) focus: FocusHandle,
     /// 当前键位表。改键后直接替换这个字段即可生效，键盘事件每拍都来查它。
     pub(super) keymap: super::keymap::KeyMap,
+    /// 零交叉吸附候选：后台扫描写，拖动路径只读。
+    pub(super) snap_crossings: super::timeline_snap::CrossingCache,
+    /// 下次补扫零交叉的时刻，约一秒一次，避免每拍都遍历工程。
+    pub(super) next_crossing_check: Instant,
 
     /// 当前展示的是播放列表还是多轨时间线。
     pub(super) mode: ViewMode,
@@ -454,6 +458,8 @@ impl PlayerView {
             render_job: None,
             collect_job: None,
             keymap: super::keymap::load_keymap(),
+            snap_crossings: Default::default(),
+            next_crossing_check: Instant::now(),
             record_track: None,
             record_armed: None,
             record_aligned_start: None,
@@ -559,6 +565,11 @@ impl PlayerView {
         self.tick_span.set(if metering { METER_TICK } else { TICK });
         // 转换在后台跑，跟播放无关：先看它有没有结束，别被下面的提前返回挡住。
         self.poll_conversion(cx);
+        // 零交叉候选按秒级节奏补扫：解码在后台线程，拖动时只读缓存。
+        if Instant::now() >= self.next_crossing_check {
+            self.next_crossing_check = Instant::now() + Duration::from_secs(1);
+            self.refresh_snap_crossings(cx);
+        }
         // 输出错误与默认设备变化都在这里收口，播放列表和时间线共用恢复入口。
         self.recover_devices(cx);
         self.autosave_project();

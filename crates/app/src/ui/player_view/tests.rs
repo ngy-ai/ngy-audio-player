@@ -26,6 +26,7 @@ mod recovery;
 mod relink;
 mod rows;
 mod seek;
+mod snap;
 mod snapshots;
 mod take;
 mod templates;
