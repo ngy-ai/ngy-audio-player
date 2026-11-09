@@ -13,6 +13,7 @@ use ngy_daw::project::{Clip, MAX_ENVELOPE, Track};
 use ngy_daw::time::frames_to_seconds;
 
 use super::super::menu::{MenuAction, menu_item};
+use super::super::timeline_envelope::{EnvelopeDrag, render_envelope_handles};
 use super::super::timeline_rate::{pitch_text, rate_text};
 use super::super::view::PlayerView;
 use super::metrics::TRACK_HEIGHT;
@@ -132,6 +133,15 @@ impl PlayerView {
                     .ok();
                 }
             })
+            .on_drag_move::<EnvelopeDrag>(move |event, _, cx| {
+                // 行内坐标，片段左上角与抓取偏移在松手时再减。
+                let x: f32 = (event.event.position.x - event.bounds.origin.x).into();
+                let y: f32 = (event.event.position.y - event.bounds.origin.y).into();
+                event.drag(cx).at.set(Some((x, y)));
+            })
+            .on_drop(cx.listener(|this, drag: &EnvelopeDrag, _, cx| {
+                this.apply_envelope_drop(drag, cx);
+            }))
             .on_drop({
                 let drop_x = drop_x.clone();
                 cx.listener(move |this, drag: &ClipDrag, _, cx| {
@@ -190,14 +200,17 @@ impl PlayerView {
             let has_window = clip.has_edit_window();
             let clip_rate = clip.rate;
             let clip_pitch = clip.pitch_semitones;
+            // 片段内坐标系的原点与高度：包络点定位、拖点落点换算共用这一份。
+            let clip_top = 8.0;
+            let clip_height = TRACK_HEIGHT - 20.0;
 
             let mut element = div()
                 .id(format!("daw-clip:{clip_id}"))
                 .absolute()
                 .left(px(start))
-                .top(px(8.0))
+                .top(px(clip_top))
                 .w(px(width))
-                .h(px(TRACK_HEIGHT - 20.0))
+                .h(px(clip_height))
                 .rounded_md()
                 .bg(primary.opacity(0.28))
                 .border_1()
@@ -491,6 +504,15 @@ impl PlayerView {
                     .absolute()
                     .size_full(),
                 );
+                // 折线上的点单独成元素：不铺全尺寸遮罩，片段拖动与右键菜单照旧。
+                element = element.children(render_envelope_handles(
+                    clip,
+                    width,
+                    clip_height,
+                    start,
+                    clip_top,
+                    cx,
+                ));
             }
 
             // 把手落在淡入结束点 / 淡出开始点。12×16 才够点得中：

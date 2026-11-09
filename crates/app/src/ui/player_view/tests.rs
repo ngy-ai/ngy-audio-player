@@ -7,6 +7,7 @@ mod collect;
 mod convert;
 mod diagnostics;
 mod edits;
+mod envelope;
 mod export;
 mod file_assoc;
 mod harness;

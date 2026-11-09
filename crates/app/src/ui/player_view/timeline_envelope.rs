@@ -1,20 +1,140 @@
 //! 片段增益包络：在片段内部随时间改变音量。
 //!
 //! 点存成「相对片段起点的帧 + 系数」，界面按 dB 输入、按系数落库。
-//! 拖点编辑还没做：先给「在播放头处设一点 / 清除整条」两个入口，
-//! 片段里画出来的折线让人看得见改了什么。
+//! 既有「在播放头处设一点 / 清除整条」两个入口，片段里画折线；折线上每个点
+//! 还能直接拖：横向改位置、纵向改增益，拖出片段上下边界则删掉这个点。
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use ngy_daw::project::{EnvelopePoint, MAX_ENVELOPE, db_to_factor};
+use ngy_daw::project::{Clip, EnvelopePoint, MAX_ENVELOPE, db_to_factor};
 use ngy_daw::time::{Frames, frames_to_seconds, seconds_to_frames};
 
 use super::view::PlayerView;
+
+/// 包络点方块的边长 / 半边长。10px 才够点中，又不会盖住整条折线。
+const HANDLE_SIZE: f32 = 10.0;
+const HANDLE_HALF: f32 = HANDLE_SIZE / 2.0;
+/// 纵向拖出片段这么远就算「删掉这个点」。
+const DELETE_MARGIN: f32 = 24.0;
+
+/// 拖一个包络点时带的数据。
+///
+/// `at` 是松手时**轨道行内**的坐标，由行上的 `on_drag_move` 持续更新；拖出片段
+/// 高度也不会丢落点。`applied` 防止行与片段上的多个 `on_drop` 重复改工程。
+#[derive(Clone)]
+pub(crate) struct EnvelopeDrag {
+    pub(crate) clip_id: u64,
+    pub(crate) index: usize,
+    pub(crate) clip_left: f32,
+    pub(crate) clip_top: f32,
+    pub(crate) clip_width: f32,
+    pub(crate) clip_height: f32,
+    /// 抓取点在方块内的坐标，松手时减掉它，点才不会跳到光标中心。
+    pub(crate) grab: Rc<Cell<(f32, f32)>>,
+    pub(crate) at: Rc<Cell<Option<(f32, f32)>>>,
+    pub(crate) applied: Rc<Cell<bool>>,
+}
+
+impl EnvelopeDrag {
+    pub(crate) fn new(
+        clip_id: u64,
+        index: usize,
+        clip_left: f32,
+        clip_top: f32,
+        clip_width: f32,
+        clip_height: f32,
+    ) -> Self {
+        Self {
+            clip_id,
+            index,
+            clip_left,
+            clip_top,
+            clip_width,
+            clip_height,
+            grab: Rc::new(Cell::new((HANDLE_HALF, HANDLE_HALF))),
+            at: Rc::new(Cell::new(None)),
+            applied: Rc::new(Cell::new(false)),
+        }
+    }
+}
+
+impl Render for EnvelopeDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .child("包络点")
+    }
+}
+
+/// 片段内像素 → (相对片段起点的帧, 增益系数)。
+///
+/// 和折线的画法严格对称：x 按片段长度归一化，y 按 `MAX_ENVELOPE` 归一化。
+/// 纯函数，拖点换算不依赖窗口，能直接单测。
+fn envelope_target(x: f32, y: f32, width: f32, height: f32, length: Frames) -> (Frames, f32) {
+    let t = (x / width.max(1.0)).clamp(0.0, 1.0);
+    let position = (t as f64 * length as f64).round() as Frames;
+    let value = (MAX_ENVELOPE * (1.0 - y / height.max(1.0))).clamp(0.0, MAX_ENVELOPE);
+    (position, value)
+}
+
+/// 画折线上的可拖动方块。返回一组绝对定位元素，直接挂到片段 div 上，
+/// 不铺一层全尺寸遮罩，免得把片段自己的拖动 / 右键菜单挡住。
+pub(crate) fn render_envelope_handles(
+    clip: &Clip,
+    width: f32,
+    height: f32,
+    clip_left: f32,
+    clip_top: f32,
+    cx: &mut Context<PlayerView>,
+) -> Vec<AnyElement> {
+    let primary = cx.theme().primary;
+    let background = cx.theme().background;
+    let length = clip.length.max(1) as f32;
+    clip.envelope
+        .iter()
+        .enumerate()
+        .map(|(index, point)| {
+            let x = width * (point.position as f32 / length);
+            let y = height * (1.0 - point.value / MAX_ENVELOPE);
+            let left = (x - HANDLE_HALF).clamp(0.0, (width - HANDLE_SIZE).max(0.0));
+            let top = (y - HANDLE_HALF).clamp(0.0, (height - HANDLE_SIZE).max(0.0));
+            div()
+                .id(format!("daw-envelope-point:{}:{index}", clip.id))
+                .test_support()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(HANDLE_SIZE))
+                .h(px(HANDLE_SIZE))
+                .rounded_md()
+                .border_1()
+                .border_color(primary)
+                .bg(background)
+                .cursor_pointer()
+                .on_drag(
+                    EnvelopeDrag::new(clip.id, index, clip_left, clip_top, width, height),
+                    move |drag, position, _, cx| {
+                        drag.grab
+                            .set((f32::from(position.x), f32::from(position.y)));
+                        cx.new(|_| drag.clone())
+                    },
+                )
+                .into_any_element()
+        })
+        .collect()
+}
 
 impl PlayerView {
     /// 在播放头处设一个包络点。位置与增益都能改，同一个位置会被覆盖。
@@ -176,4 +296,125 @@ fn factor_to_db(factor: f32) -> f32 {
 /// dB → 系数，夹在 0..上限：用户敲 +40 dB 也不该把包络推到爆。
 fn db_to_envelope(db: f32) -> f32 {
     db_to_factor(db).clamp(0.0, MAX_ENVELOPE)
+}
+
+impl PlayerView {
+    /// 松手：把拖拽落点换算成帧 / 系数，或按「拖出边界」删掉这个点。
+    ///
+    /// 行内坐标先减片段左上角与抓取偏移，得到片段内光标位置；再加回半个方块，
+    /// 才是点中心。和 `render_envelope_handles` 的定位严格对称。
+    pub(super) fn apply_envelope_drop(&mut self, drag: &EnvelopeDrag, cx: &mut Context<Self>) {
+        if drag.applied.replace(true) {
+            return;
+        }
+        let Some((row_x, row_y)) = drag.at.get() else {
+            return;
+        };
+        let (gx, gy) = drag.grab.get();
+        let x = row_x - drag.clip_left - gx + HANDLE_HALF;
+        let y = row_y - drag.clip_top - gy + HANDLE_HALF;
+        if y < -DELETE_MARGIN || y > drag.clip_height + DELETE_MARGIN {
+            self.remove_envelope_point(drag.clip_id, drag.index, cx);
+            return;
+        }
+        let Some(clip) = self.project.clip(drag.clip_id) else {
+            return;
+        };
+        let length = clip.length;
+        if length == 0 {
+            return;
+        }
+        let (position, value) = envelope_target(x, y, drag.clip_width, drag.clip_height, length);
+        self.move_envelope_point(drag.clip_id, drag.index, position, value, cx);
+    }
+
+    /// 先删旧点再按新位置插入：拖过相邻点时仍保持有序（求值是二分）。
+    fn move_envelope_point(
+        &mut self,
+        clip_id: u64,
+        index: usize,
+        position: Frames,
+        value: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(old) = self
+            .project
+            .clip(clip_id)
+            .and_then(|clip| clip.envelope.get(index))
+            .copied()
+        else {
+            return;
+        };
+        if old.position == position && (old.value - value).abs() < 1e-3 {
+            return;
+        }
+        self.push_undo();
+        if let Some(clip) = self.project.clip_mut(clip_id) {
+            clip.envelope.remove(index);
+            let point = EnvelopePoint::new(position, value);
+            match clip
+                .envelope
+                .binary_search_by_key(&position, |item| item.position)
+            {
+                Ok(at) => clip.envelope[at] = point,
+                Err(at) => clip.envelope.insert(at, point),
+            }
+        }
+        // 包络是纯系数，混音器就地更新，不重建解码器。
+        self.sync_project();
+        self.edit_notice(
+            format!(
+                "包络点：{:.2} 秒 {:.1} dB",
+                frames_to_seconds(position, self.project.sample_rate),
+                factor_to_db(value)
+            ),
+            cx,
+        );
+    }
+
+    fn remove_envelope_point(&mut self, clip_id: u64, index: usize, cx: &mut Context<Self>) {
+        if self
+            .project
+            .clip(clip_id)
+            .is_none_or(|clip| index >= clip.envelope.len())
+        {
+            return;
+        }
+        self.push_undo();
+        if let Some(clip) = self.project.clip_mut(clip_id) {
+            clip.envelope.remove(index);
+        }
+        self.sync_project();
+        self.edit_notice("已删除包络点", cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn pixel_to_frame_and_gain_is_the_inverse_of_the_polyline() {
+        let length = 48_000;
+        let (width, height) = (200.0, 64.0);
+
+        // 中间：帧是长度一半，增益是上限一半（= 1.0，不增不减）。
+        let (position, value) = envelope_target(width / 2.0, height / 2.0, width, height, length);
+        assert_eq!(position, length / 2);
+        assert!((value - 1.0).abs() < 1e-6, "中点该是 0 dB：{value}");
+
+        // 顶 = 上限，底 = 静音；横向越界夹到片段两端。
+        assert_eq!(
+            envelope_target(0.0, 0.0, width, height, length).1,
+            MAX_ENVELOPE
+        );
+        assert_eq!(envelope_target(0.0, height, width, height, length).1, 0.0);
+        assert_eq!(envelope_target(-50.0, 0.0, width, height, length).0, 0);
+        assert_eq!(
+            envelope_target(width * 2.0, 0.0, width, height, length).0,
+            length
+        );
+    }
 }
