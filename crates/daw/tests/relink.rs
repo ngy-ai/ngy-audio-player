@@ -2,9 +2,12 @@
 //!
 //! 这些都是真实文件系统上的场景，靠临时目录跑，不依赖 `testdata/`。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ngy_daw::project::{Clip, Project, missing_sources, relink};
+use ngy_daw::project::{
+    Clip, Project, ambiguous_candidates, apply_relink_choices, missing_sources, relink,
+};
 
 const RATE: u32 = 48_000;
 
@@ -154,4 +157,55 @@ fn a_project_with_nothing_missing_reports_nothing() {
     let report = relink(&mut project, &root);
     assert_eq!(report.relinked, 0);
     assert!(report.is_complete());
+}
+
+#[test]
+fn ambiguous_candidates_lists_every_real_path_without_touching_the_project() {
+    let root = temp_dir("choices");
+    let first = root.join("take-a/kick.wav");
+    let second = root.join("take-b/kick.wav");
+    touch(&first);
+    touch(&second);
+    // 大小写不同也算同名候选：展示用工程里的原始写法。
+    let missing = root.join("old/Kick.WAV");
+    let project = project_with(&[&missing]);
+
+    let choices = ambiguous_candidates(&project, &root);
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].file_name, "Kick.WAV");
+    assert_eq!(choices[0].candidates, vec![first.clone(), second.clone()]);
+    assert_eq!(clip_sources(&project), vec![missing], "查询不该改工程");
+}
+
+#[test]
+fn applying_a_choice_rewrites_every_clip_with_that_name_and_keeps_existing_ones() {
+    let root = temp_dir("apply-choice");
+    let picked = root.join("take-b/kick.wav");
+    touch(&picked);
+    touch(&root.join("take-a/kick.wav"));
+    let kept = root.join("already-here.wav");
+    touch(&kept);
+    let missing = root.join("old/kick.wav");
+
+    let mut project = project_with(&[&missing, &missing, &kept]);
+    let mut choices = BTreeMap::new();
+    choices.insert("kick.wav".to_string(), picked.clone());
+
+    assert_eq!(apply_relink_choices(&mut project, &choices), 2);
+    assert_eq!(
+        clip_sources(&project),
+        vec![picked.clone(), picked, kept],
+        "同名缺失片段全改，已经能打开的素材不动"
+    );
+    assert!(
+        missing_sources(&project).is_empty(),
+        "逐项指定之后不该还有找不到的素材"
+    );
+
+    // 选了一个不存在的文件时宁可不改，也别把工程指向另一份空气。
+    let mut bad = BTreeMap::new();
+    bad.insert("kick.wav".to_string(), root.join(" nowhere /kick.wav"));
+    let before = clip_sources(&project);
+    assert_eq!(apply_relink_choices(&mut project, &bad), 0);
+    assert_eq!(clip_sources(&project), before);
 }

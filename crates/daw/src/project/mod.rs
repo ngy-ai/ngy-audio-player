@@ -19,5 +19,7 @@ pub use model::{
     material_frames, segment_ranges, send_factor, timeline_frames,
 };
 pub use persist::{load, save};
-pub use relink::{RelinkReport, missing_sources, relink};
+pub use relink::{
+    RelinkChoice, RelinkReport, ambiguous_candidates, apply_relink_choices, missing_sources, relink,
+};
 pub use template::template_of;

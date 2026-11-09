@@ -3,14 +3,20 @@
 //! 匹配规则在内核里（`ngy_daw::project::relink`）：按文件名、大小写不敏感、
 //! 同名多个一律不猜。这里只管提示、选目录、压撤销和同步引擎。
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 
 use ngy_daw::project;
 
 use super::view::PlayerView;
+
+mod picker;
+
+use picker::RelinkPicker;
 
 impl PlayerView {
     /// 打开工程 / 恢复副本之后调一次：有多少素材是缺的。
@@ -62,6 +68,9 @@ impl PlayerView {
                     return;
                 };
                 this.apply_relink(&dir, window, cx);
+                // 有同名冲突才接着弹逐项挑选；直接调 apply_relink 的测试窗口
+                // 不带 Root，不该被对话框拖住。
+                this.open_relink_picker(&dir, window, cx);
             });
         })
         .detach();
@@ -103,5 +112,90 @@ impl PlayerView {
             text.push_str("（记得保存工程）");
         }
         self.edit_notice(text, cx);
+    }
+
+    /// 同名冲突时弹面板，按文件名逐项列出候选。
+    ///
+    /// 不用原生文件框挨个问：候选已经在扫描目录里了，直接摊开比让用户再去
+    /// 翻一遍目录清楚。没选全时 `on_ok` 返回 false，对话框不会关。
+    pub(super) fn open_relink_picker(
+        &mut self,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dialog_open.is_some() {
+            return;
+        }
+        let groups = project::ambiguous_candidates(&self.project, root);
+        if groups.is_empty() {
+            return;
+        }
+        self.dialog_open = Some("逐项指定同名素材");
+        let view = cx.entity().downgrade();
+        let panel = cx.new(|_| RelinkPicker::new(groups));
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .confirm()
+                .close_button(false)
+                .title("同名素材逐项指定")
+                .description("目录里有多个同名文件：请为每个名字挑一个，没挑完不会应用。")
+                .ok_text("应用")
+                .cancel_text("取消")
+                .child(panel.clone())
+                .on_ok({
+                    let panel = panel.clone();
+                    let view = view.clone();
+                    move |_, window, cx| {
+                        // 单独一个块结束 `read` 的不可变借用，后面才能再可变借用 cx。
+                        let picked = {
+                            let state = panel.read(cx);
+                            match state.choices() {
+                                Some(picked) => picked,
+                                None => return false,
+                            }
+                        };
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |this, cx| {
+                                this.dialog_open = None;
+                                this.apply_relink_choices(&picked, window, cx);
+                            });
+                        }
+                        true
+                    }
+                })
+                .on_cancel({
+                    let view = view.clone();
+                    move |_, _, cx| {
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |this, _| this.dialog_open = None);
+                        }
+                        true
+                    }
+                })
+        });
+    }
+
+    /// 按面板里挑好的结果改写工程。
+    pub(crate) fn apply_relink_choices(
+        &mut self,
+        choices: &BTreeMap<String, PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut candidate = self.project.clone();
+        let changed = project::apply_relink_choices(&mut candidate, choices);
+        if changed > 0 {
+            self.push_undo();
+            self.project = candidate;
+            self.sync_project();
+            self.sync_track_sliders(window, cx);
+            self.edit_notice(
+                format!("已按逐项指定重新定位 {changed} 个片段（记得保存工程）"),
+                cx,
+            );
+        } else {
+            self.edit_notice("选中的文件都不可用了，没有片段被改动", cx);
+        }
     }
 }

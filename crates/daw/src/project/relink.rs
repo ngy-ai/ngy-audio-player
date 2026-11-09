@@ -94,6 +94,83 @@ pub fn relink(project: &mut Project, root: &Path) -> RelinkReport {
     report
 }
 
+/// 一个「有多个同名候选」的缺失素材，界面照这个逐项让用户挑。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelinkChoice {
+    /// 保留工程里写的原始大小写，提示用。
+    pub file_name: String,
+    /// 磁盘上的真实路径，顺序按扫描结果，界面不做二次排序。
+    pub candidates: Vec<PathBuf>,
+}
+
+/// 只读：列出每个歧义文件名的全部候选，不修改工程。
+///
+/// 和 `relink` 共用同一套索引与大小写规则；界面拿它画「逐项挑选」面板，
+/// 用户没挑完之前工程一个字节都不动。
+pub fn ambiguous_candidates(project: &Project, root: &Path) -> Vec<RelinkChoice> {
+    let missing = missing_sources(project);
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    let mut scanned = 0;
+    let index = index_by_file_name(root, &mut scanned);
+    let mut choices: Vec<RelinkChoice> = Vec::new();
+    for path in missing {
+        let Some(name) = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        else {
+            continue;
+        };
+        let key = name.to_lowercase();
+        if choices
+            .iter()
+            .any(|choice| choice.file_name.to_lowercase() == key)
+        {
+            continue;
+        }
+        if let Some(candidates) = index.get(&key)
+            && candidates.len() > 1
+        {
+            // 目录遍历顺序不稳：排序后面板上的选项不会每次打开都换位置。
+            let mut candidates = candidates.clone();
+            candidates.sort();
+            choices.push(RelinkChoice {
+                file_name: name,
+                candidates,
+            });
+        }
+    }
+    choices
+}
+
+/// 按用户逐项挑选的结果改写工程，返回改写的片段数。
+///
+/// `choices` 的键是**小写文件名**，与索引一致；只改还缺着的片段，已经能打开的
+/// 素材绝不换掉。不写盘、不压撤销，调用方决定什么时候同步引擎。
+pub fn apply_relink_choices(project: &mut Project, choices: &BTreeMap<String, PathBuf>) -> usize {
+    let mut changed = 0;
+    for clip in project.tracks.iter_mut().flat_map(|track| &mut track.clips) {
+        if clip.source.exists() {
+            continue;
+        }
+        let Some(name) = clip
+            .source
+            .file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
+        else {
+            continue;
+        };
+        if let Some(path) = choices.get(&name)
+            && path.exists()
+        {
+            clip.source = path.clone();
+            changed += 1;
+        }
+    }
+    changed
+}
+
 /// 递归扫一遍目录，按「小写文件名 → 路径」建索引。
 ///
 /// 大小写不敏感是为了 Windows / macOS：同一个 `Kick.WAV` 在工程里写成小写也能找回。
