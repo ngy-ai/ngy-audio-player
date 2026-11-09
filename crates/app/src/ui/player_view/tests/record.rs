@@ -3,10 +3,25 @@
 //! 真机录音链路由 `ngy-daw` 的 `tests/record.rs` 验；这里只验界面这一侧
 //! 的失败路径与校准值——测试窗口不开音频设备，正好是「没有设备」那种情况。
 
+use std::path::PathBuf;
+
 use gpui_kit::{AppContext, TestAppContext};
+use ngy_daw::engine::{RecordedFile, RecordedTake};
 
 use super::super::timeline::ViewMode;
 use super::harness::window_with_view;
+
+/// 伪造引擎交回来的一趟录音：`start` 故意带点抖动，验的是选区对齐压过它。
+fn fake_take(path: &str, start: u64, frames: u64) -> RecordedTake {
+    RecordedTake {
+        file: RecordedFile {
+            path: PathBuf::from(path),
+            frames,
+        },
+        start,
+        played: frames,
+    }
+}
 
 #[gpui_kit::test]
 fn recording_without_a_device_explains_itself(cx: &mut TestAppContext) {
@@ -208,6 +223,78 @@ fn record_latency_calibration_is_stored_and_bounded(cx: &mut TestAppContext) {
                     .is_some_and(|(text, _)| text.contains("范围")),
                 "越界要报范围"
             );
+        })
+    })
+    .expect("窗口没跑起来");
+}
+
+#[gpui_kit::test]
+fn three_loop_wraps_produce_three_grouped_takes(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.mode = ViewMode::Timeline;
+            let track = this.project.add_track("人声");
+            let rate = this.project.sample_rate;
+            this.export_range = Some((0, rate as u64));
+            this.loop_selection = true;
+            this.record_armed = Some(track);
+
+            for lap in 0..3 {
+                // 模拟 `start_recording` 成功后的状态：这一圈对齐到选区开头。
+                this.record_track = Some(track);
+                this.record_aligned_start = Some(0);
+                this.last_playhead = Some(2.0);
+                // 回绕由 tick 判定并封圈。测试窗口没有设备，收尾会退化成提示，
+                // 但状态必须清干净；接下来伪造引擎交回的这一趟录音。
+                this.tick_record(0.0, window, cx);
+                assert_eq!(this.record_track, None, "第 {} 圈要封掉", lap + 1);
+
+                this.register_recorded_take(
+                    track,
+                    false,
+                    Some(0),
+                    None,
+                    fake_take(&format!("take-{lap}.wav"), lap as u64 * 137, rate as u64),
+                    cx,
+                );
+                if lap > 0 {
+                    let text = &this.daw_notice.as_ref().expect("要说明第几遍").0;
+                    assert!(
+                        text.contains(&format!("第 {} 遍 take", lap + 1)),
+                        "提示不对：{text}"
+                    );
+                }
+            }
+
+            let (count, starts, groups, active, last_active, first_id) = {
+                let clips = &this.project.track(track).expect("轨还在").clips;
+                (
+                    clips.len(),
+                    clips.iter().map(|clip| clip.start).collect::<Vec<_>>(),
+                    clips.iter().map(|clip| clip.take_group).collect::<Vec<_>>(),
+                    clips.iter().filter(|clip| clip.take_active).count(),
+                    clips.last().is_some_and(|clip| clip.take_active),
+                    clips.first().map(|clip| clip.id).unwrap_or(0),
+                )
+            };
+            assert_eq!(count, 3, "三圈该落下三条 take");
+            assert!(
+                starts.iter().all(|start| *start == 0),
+                "起点要对齐到选区开头，不能跟着引擎抖动：{starts:?}"
+            );
+            assert!(
+                groups
+                    .iter()
+                    .all(|group| group.is_some() && *group == groups[0]),
+                "三遍要归成一组：{groups:?}"
+            );
+            assert_eq!(active, 1, "同组只能有一条在播");
+            assert!(last_active, "最后一遍该是当前 take");
+            assert_eq!(this.project.takes_of(first_id).len(), 3);
+            assert!(this.record_aligned_start.is_none(), "每圈都要清掉对齐起点");
+            assert!(this.record_punch.is_none(), "不该把区间带到下一趟");
         })
     })
     .expect("窗口没跑起来");

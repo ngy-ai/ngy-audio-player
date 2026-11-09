@@ -11,7 +11,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use ngy_daw::engine::Punch;
+use ngy_daw::engine::{Punch, RecordedTake};
 use ngy_daw::project::{Clip, MAX_RECORD_LATENCY_MS};
 use ngy_daw::time::{Frames, frames_to_seconds, seconds_to_frames};
 
@@ -282,65 +282,83 @@ impl PlayerView {
         let punch = self.record_punch.take();
         let created = self.record_new_track;
         self.record_new_track = false;
-        let Some(engine) = self.daw.as_mut() else {
-            self.daw_notice = Some(("音频设备已经关了，录音没法收尾".into(), Instant::now()));
-            cx.notify();
-            return;
+        // 先借出引擎、拿到结果就放手：登记片段要再改整个 View，不能让
+        // `self.daw` 的可变借用一直压到 match 结束。
+        let result = {
+            let Some(engine) = self.daw.as_mut() else {
+                self.daw_notice = Some(("音频设备已经关了，录音没法收尾".into(), Instant::now()));
+                cx.notify();
+                return;
+            };
+            engine.stop_recording()
         };
-        match engine.stop_recording() {
-            Ok(take) => {
-                // 一帧都没录到：区间之外按的录音，或者刚起手就停了。空文件留在工程里
-                // 只会变成一条点不动的片段，删掉并说清原因。
-                if take.file.frames == 0 {
-                    self.discard_empty_take(track, created, &take.file.path);
-                    cx.notify();
-                    return;
-                }
-                let frames = take.file.frames;
-                // 设备的采集缓冲不进播放头，录进来的素材整体偏晚；按校准值前移起点。
-                let offset = self.project.record_offset_frames();
-                // 循环录音的第 2 圈起用选区开头当起点：引擎报的是「这一圈真正开始的位置」，
-                // 各圈之间差着几十毫秒，不对齐就永远归不到一组。
-                let start = self.project.record_start(aligned.unwrap_or(take.start));
-                let mut clip = Clip::new(take.file.path.clone(), start, frames);
-                clip.take = true;
-                // 同起点的第二遍起自动归组：老的那条被搁下，新的成为当前 take。
-                let clip_id = self.project.add_take(track, clip);
-                self.sync_project();
-                let rate = self.project.sample_rate;
-                let seconds = frames as f64 / f64::from(rate);
-                // 差得多说明磁盘或设备掉队了，如实说一句，别让用户以为录全了。
-                let slip = take.played.saturating_sub(frames) as f64 / f64::from(rate);
-                let mut hint = if slip > 0.02 {
-                    // 区间录音的对照物是区间本身，不是播放头。
-                    let what = if punch.is_some() {
-                        "区间"
-                    } else {
-                        "播放头"
-                    };
-                    format!("（比{what}短 {:.0} ms）", slip * 1000.0)
-                } else {
-                    String::new()
-                };
-                if offset > 0 {
-                    let ms = offset as f64 * 1000.0 / f64::from(rate);
-                    hint.push_str(&format!("（已按校准前移 {ms:.0} ms）"));
-                }
-                // 归了组的才提一遍「第几遍」，单条录音不必提醒怎么挑。
-                let takes = clip_id
-                    .map(|id| self.project.takes_of(id).len())
-                    .unwrap_or(0);
-                if takes > 1 {
-                    hint.push_str(&format!("（第 {takes} 遍 take，右键片段可切回其它遍）"));
-                }
-                self.daw_notice =
-                    Some((format!("录音结束：{seconds:.2} 秒{hint}"), Instant::now()));
-            }
+        match result {
+            Ok(take) => self.register_recorded_take(track, created, aligned, punch, take, cx),
             Err(error) => {
                 self.daw_notice = Some((format!("录音收尾失败：{error:#}"), Instant::now()));
             }
         }
         cx.notify();
+    }
+
+    /// 把引擎交回来的一趟录音登记成工程里的片段。
+    ///
+    /// 真机只负责产出 `RecordedTake`；归组、起点对齐与提示都是纯工程改动，
+    /// 拆出来才能在没有音频设备的测试窗口里验循环录音的 N 遍归组。
+    pub(super) fn register_recorded_take(
+        &mut self,
+        track: u64,
+        created: bool,
+        aligned: Option<Frames>,
+        punch: Option<(Frames, Frames)>,
+        take: RecordedTake,
+        cx: &mut Context<Self>,
+    ) {
+        // 一帧都没录到：区间之外按的录音，或者刚起手就停了。空文件留在工程里
+        // 只会变成一条点不动的片段，删掉并说清原因。
+        if take.file.frames == 0 {
+            self.discard_empty_take(track, created, &take.file.path);
+            cx.notify();
+            return;
+        }
+        let frames = take.file.frames;
+        // 设备的采集缓冲不进播放头，录进来的素材整体偏晚；按校准值前移起点。
+        let offset = self.project.record_offset_frames();
+        // 循环录音的第 2 圈起用选区开头当起点：引擎报的是「这一圈真正开始的位置」，
+        // 各圈之间差着几十毫秒，不对齐就永远归不到一组。
+        let start = self.project.record_start(aligned.unwrap_or(take.start));
+        let mut clip = Clip::new(take.file.path.clone(), start, frames);
+        clip.take = true;
+        // 同起点的第二遍起自动归组：老的那条被搁下，新的成为当前 take。
+        let clip_id = self.project.add_take(track, clip);
+        self.sync_project();
+        let rate = self.project.sample_rate;
+        let seconds = frames as f64 / f64::from(rate);
+        // 差得多说明磁盘或设备掉队了，如实说一句，别让用户以为录全了。
+        let slip = take.played.saturating_sub(frames) as f64 / f64::from(rate);
+        let mut hint = if slip > 0.02 {
+            // 区间录音的对照物是区间本身，不是播放头。
+            let what = if punch.is_some() {
+                "区间"
+            } else {
+                "播放头"
+            };
+            format!("（比{what}短 {:.0} ms）", slip * 1000.0)
+        } else {
+            String::new()
+        };
+        if offset > 0 {
+            let ms = offset as f64 * 1000.0 / f64::from(rate);
+            hint.push_str(&format!("（已按校准前移 {ms:.0} ms）"));
+        }
+        // 归了组的才提一遍「第几遍」，单条录音不必提醒怎么挑。
+        let takes = clip_id
+            .map(|id| self.project.takes_of(id).len())
+            .unwrap_or(0);
+        if takes > 1 {
+            hint.push_str(&format!("（第 {takes} 遍 take，右键片段可切回其它遍）"));
+        }
+        self.daw_notice = Some((format!("录音结束：{seconds:.2} 秒{hint}"), Instant::now()));
     }
 
     /// 一趟录音一帧都没录到：删掉空文件、说清原因，顺手收掉这趟新建的空轨。
