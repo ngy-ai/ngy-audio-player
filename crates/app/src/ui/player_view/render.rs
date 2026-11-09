@@ -33,83 +33,17 @@ impl Render for PlayerView {
             .text_color(foreground)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    // 撤销只在时间线里有意义：播放列表的增删是另一套状态。
-                    "z" if this.mode == ViewMode::Timeline
-                        && (event.keystroke.modifiers.control
-                            || event.keystroke.modifiers.platform) =>
-                    {
-                        if event.keystroke.modifiers.shift {
-                            this.redo(window, cx);
-                        } else {
-                            this.undo(window, cx);
-                        }
-                    }
-                    "y" if this.mode == ViewMode::Timeline
-                        && (event.keystroke.modifiers.control
-                            || event.keystroke.modifiers.platform) =>
-                    {
-                        this.redo(window, cx);
-                    }
-                    // 频谱视图的撤销栈在面板里：涂鸦和应用修复共用一个栈。
-                    "z" if this.mode == ViewMode::Spectral
-                        && (event.keystroke.modifiers.control
-                            || event.keystroke.modifiers.platform) =>
-                    {
-                        this.spectral_undo(event.keystroke.modifiers.shift, cx);
-                    }
-                    "y" if this.mode == ViewMode::Spectral
-                        && (event.keystroke.modifiers.control
-                            || event.keystroke.modifiers.platform) =>
-                    {
-                        this.spectral_undo(true, cx);
-                    }
-                    // 两套视图各有自己的传输控制，空格键跟着当前视图走。
-                    "space" => {
-                        if this.mode == ViewMode::Timeline {
-                            this.daw_toggle(cx);
-                        } else {
-                            this.toggle(window, cx);
-                        }
-                    }
-                    "l" if this.mode == ViewMode::Timeline => this.toggle_selection_loop(cx),
-                    // M 在播放头打点；Shift+M 顺手开命名框，不用再点一次右键。
-                    "m" if this.mode == ViewMode::Timeline => {
-                        let id = this.add_marker_at_playhead(cx);
-                        if event.keystroke.modifiers.shift {
-                            this.open_marker_name_dialog(id, window, cx);
-                        }
-                    }
-                    // Alt 留着给选区：普通方向键仍然是播放位置前后 5 秒。
-                    "left" | "right"
-                        if this.mode == ViewMode::Timeline && event.keystroke.modifiers.alt =>
-                    {
-                        let steps = if event.keystroke.key == "left" { -1 } else { 1 };
-                        this.nudge_export_range(event.keystroke.modifiers.shift, steps, cx);
-                    }
-                    "left" => this.seek_by(-5.0, cx),
-                    "right" => this.seek_by(5.0, cx),
-                    "up" => {
-                        if let Some(player) = &this.player {
-                            let volume = (player.snapshot().volume + 0.05).min(1.0);
-                            player.set_volume(volume);
-                            this.volume
-                                .update(cx, |state, cx| state.set_value(volume, window, cx));
-                        }
-                    }
-                    "down" => {
-                        if let Some(player) = &this.player {
-                            let volume = (player.snapshot().volume - 0.05).max(0.0);
-                            player.set_volume(volume);
-                            this.volume
-                                .update(cx, |state, cx| state.set_value(volume, window, cx));
-                        }
-                    }
-                    "n" => this.step(1, window, cx),
-                    "p" => this.step(-1, window, cx),
-                    "delete" | "backspace" => this.remove_current(cx),
-                    _ => {}
-                }
+                // 全仓库只有这一个键盘入口：把 gpui 的修饰键归一化成四个 bool，
+                // 剩下的交给键位表。改键、恢复默认、导入都在 `keymap` 模块里。
+                let modifiers = &event.keystroke.modifiers;
+                let ctrl = modifiers.control || modifiers.platform;
+                let Some(action) =
+                    this.keymap
+                        .lookup(&event.keystroke.key, ctrl, modifiers.shift, modifiers.alt)
+                else {
+                    return;
+                };
+                this.run_key_action(action, window, cx);
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.add_paths(paths.paths().to_vec(), true, window, cx);

@@ -124,6 +124,14 @@ pub(in crate::ui::player_view) enum MenuAction {
     Undo,
     /// 时间线：重做刚撤销的一步。
     Redo,
+    /// 打开快捷键映射对话框。
+    OpenKeymap,
+    /// 把所有键位恢复成默认表。
+    ResetKeymap,
+    /// 从 JSON 导入键位表。
+    ImportKeymap,
+    /// 把当前键位表导出成 JSON。
+    ExportKeymap,
     /// 给当前曲目挑一份 `.lrc`。
     LoadLyrics,
     /// 打开格式转换对话框。

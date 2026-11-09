@@ -313,6 +313,10 @@ impl PlayerView {
             }
             MenuAction::Undo => self.undo(window, cx),
             MenuAction::Redo => self.redo(window, cx),
+            MenuAction::OpenKeymap => self.open_keymap_dialog(window, cx),
+            MenuAction::ResetKeymap => self.reset_keymap(cx),
+            MenuAction::ImportKeymap => self.import_keymap_json(cx),
+            MenuAction::ExportKeymap => self.export_keymap_json(cx),
             MenuAction::LoadLyrics => self.pick_lyrics(window, cx),
             MenuAction::ConvertFormats => self.open_convert_dialog(window, cx),
             MenuAction::DefaultPlayer => self.open_default_dialog(window, cx),

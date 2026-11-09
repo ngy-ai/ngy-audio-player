@@ -109,6 +109,8 @@ pub struct PlayerView {
     /// 正在跑的格式转换。对话框关掉后任务还在，完成后由 `tick` 报一声。
     pub(super) convert_job: Option<Arc<super::convert::Job>>,
     pub(super) focus: FocusHandle,
+    /// 当前键位表。改键后直接替换这个字段即可生效，键盘事件每拍都来查它。
+    pub(super) keymap: super::keymap::KeyMap,
 
     /// 当前展示的是播放列表还是多轨时间线。
     pub(super) mode: ViewMode,
@@ -451,6 +453,7 @@ impl PlayerView {
             daw_notice: None,
             render_job: None,
             collect_job: None,
+            keymap: super::keymap::load_keymap(),
             record_track: None,
             record_armed: None,
             record_aligned_start: None,

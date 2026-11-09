@@ -269,6 +269,35 @@ impl PlayerView {
                 None,
                 snap_on,
             ))
+            .separator()
+            .item(menu_item(
+                &edit_view,
+                MenuAction::OpenKeymap,
+                "快捷键映射…",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &edit_view,
+                MenuAction::ResetKeymap,
+                "恢复默认键位",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &edit_view,
+                MenuAction::ImportKeymap,
+                "导入键位表…",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &edit_view,
+                MenuAction::ExportKeymap,
+                "导出键位表…",
+                None,
+                false,
+            ))
         });
 
         let play_view = view.clone();

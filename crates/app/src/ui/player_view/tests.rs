@@ -11,6 +11,7 @@ mod envelope;
 mod export;
 mod file_assoc;
 mod harness;
+mod keymap;
 mod library;
 mod lyrics;
 mod markers;

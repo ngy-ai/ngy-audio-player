@@ -18,6 +18,11 @@ path = "src/main.rs"
 gpui-kit = "0.8"
 anyhow = "1"
 
+# 键位表的 JSON 导入导出。daw crate 已经在用同一对 crate，不增加编译成本。
+# 内部持久化仍是 settings.txt 的纯文本（ADR 0006），JSON 只用于换机器。
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
 # 播放引擎（独立 crate，见 ../audio）。
 ngy-audio-engine = { path = "../audio" }
 

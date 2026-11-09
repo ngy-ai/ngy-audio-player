@@ -22,6 +22,7 @@ mod effects;
 mod file_assoc;
 mod file_picker;
 mod import;
+mod keymap;
 mod library;
 mod lyrics;
 mod menu;
