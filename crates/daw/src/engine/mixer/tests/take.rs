@@ -81,3 +81,64 @@ fn takes_in_one_group_do_not_cross_fade_into_each_other() {
         "同组 take 在时间线上重合，但不是「需要交叉淡化」的重叠"
     );
 }
+
+#[test]
+fn comped_takes_are_heard_in_their_own_ranges() {
+    let low = write_sine("comp-low", RATE, 220.0, 1.0, 0.5);
+    let high = write_sine("comp-high", RATE, 880.0, 1.0, 0.5);
+    let length = Frames::from(RATE);
+
+    let mut project = Project::new("comp", RATE);
+    let track = project.add_track("人声");
+    let first = project
+        .add_take(track, take_clip(low, length))
+        .expect("轨还在");
+    let _second = project
+        .add_take(track, take_clip(high, length))
+        .expect("轨还在");
+    let group = project.clip(first).expect("第一遍还在").take_group.unwrap();
+    // 前半用第一遍（220 Hz），后半仍是当前 take（880 Hz）。
+    project
+        .set_comp_segment(group, 0, RATE as u64 / 2, first)
+        .unwrap();
+
+    let heard = mix_all(&project);
+    let half = RATE as usize;
+    assert!(heard.len() >= half * 2, "混音结果该覆盖整段工程");
+    let (first_half, second_half) = heard.split_at(half);
+    assert!(
+        tone_energy(first_half, RATE, 220.0) > tone_energy(first_half, RATE, 880.0) * 10.0,
+        "前半该是第一遍"
+    );
+    assert!(
+        tone_energy(second_half, RATE, 880.0) > tone_energy(second_half, RATE, 220.0) * 10.0,
+        "后半该是当前 take"
+    );
+}
+
+#[test]
+fn changing_the_comp_rebuilds_the_decoder() {
+    let low = write_sine("comp-rebuild-low", RATE, 220.0, 0.5, 0.5);
+    let high = write_sine("comp-rebuild-high", RATE, 880.0, 0.5, 0.5);
+    let length = Frames::from(RATE) / 2;
+
+    let mut project = Project::new("comp", RATE);
+    let track = project.add_track("人声");
+    let first = project
+        .add_take(track, take_clip(low, length))
+        .expect("轨还在");
+    let _second = project
+        .add_take(track, take_clip(high, length))
+        .expect("轨还在");
+    let group = project.clip(first).expect("第一遍还在").take_group.unwrap();
+
+    let mut running = mixer(&project, 0);
+    assert!(running.update_from(&project), "工程没变应当只更新系数");
+    project
+        .set_comp_segment(group, 0, length / 2, first)
+        .unwrap();
+    assert!(
+        !running.update_from(&project),
+        "拼版换了素材文件，必须重开解码器而不是沿用旧 WAV"
+    );
+}

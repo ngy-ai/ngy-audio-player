@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::engine::BLOCK_FRAMES;
-use crate::project::{Track, TrackKind, balance_gains, fader_factor};
+use crate::project::{Clip, Track, TrackKind, balance_gains, fader_factor};
 use crate::time::Frames;
 
 use super::clip::ClipStream;
@@ -58,7 +58,13 @@ pub(super) struct TrackStream {
 }
 
 impl TrackStream {
-    pub(super) fn new(track: &Track, audible: bool, project_rate: u32, from: Frames) -> Self {
+    pub(super) fn new(
+        track: &Track,
+        clips: &[Clip],
+        audible: bool,
+        project_rate: u32,
+        from: Frames,
+    ) -> Self {
         // 同轨相邻片段重叠的地方做自动交叉淡化，不写进工程数据：
         // 拖动片段时重叠随位置变化，存下来反而会和用户手设的淡化打架。
         let overlaps = track.overlaps();
@@ -68,8 +74,8 @@ impl TrackStream {
             output: track.output,
             // 发送的目标要换成下标，由 `Mixer` 建好轨道之后再填。
             sends: Vec::new(),
-            clips: track
-                .audible_clips()
+            clips: clips
+                .iter()
                 .map(|clip| {
                     let cross_in = overlaps
                         .iter()

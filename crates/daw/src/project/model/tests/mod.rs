@@ -2,6 +2,7 @@
 //!
 //! 哪一类测试多就单独成文件：切分 / 重叠在 [`split`]，变速 / 变调在 [`rate`]。
 
+mod comp;
 mod rate;
 mod record;
 mod split;

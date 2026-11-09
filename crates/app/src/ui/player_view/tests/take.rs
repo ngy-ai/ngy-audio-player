@@ -82,3 +82,69 @@ fn a_clip_outside_any_group_explains_there_is_nothing_to_switch_to(cx: &mut Test
         );
     });
 }
+
+#[gpui_kit::test]
+fn assigning_a_selection_to_a_take_builds_a_comp(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    let (group, first) = cx
+        .update_window(handle.into(), |_, _, cx| {
+            view.update(cx, |this, cx| {
+                this.mode = ViewMode::Timeline;
+                let track = this.project.add_track("人声");
+                let first = this.project.add_take(track, take("a.wav")).expect("轨还在");
+                let _second = this.project.add_take(track, take("b.wav")).expect("轨还在");
+                let group = this
+                    .project
+                    .clip(first)
+                    .expect("片段还在")
+                    .take_group
+                    .unwrap();
+                this.export_range = Some((0, 24_000));
+                this.assign_comp_take(first, cx);
+                (group, first)
+            })
+        })
+        .expect("窗口没跑起来");
+
+    cx.update(|app| {
+        let this = view.read(app);
+        assert!(this.project.has_comp(group), "选区应当落进拼版");
+        assert_eq!(this.project.comp_take_at(group, 12_000), Some(first));
+        let (text, _) = this.daw_notice.clone().expect("要说明拼到哪一遍");
+        assert!(text.contains("Take 1"), "提示不对：{text}");
+    });
+}
+
+#[gpui_kit::test]
+fn clearing_comp_returns_to_the_active_take(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    let group = cx
+        .update_window(handle.into(), |_, _, cx| {
+            view.update(cx, |this, cx| {
+                this.mode = ViewMode::Timeline;
+                let track = this.project.add_track("人声");
+                let first = this.project.add_take(track, take("a.wav")).expect("轨还在");
+                let _second = this.project.add_take(track, take("b.wav")).expect("轨还在");
+                let group = this
+                    .project
+                    .clip(first)
+                    .expect("片段还在")
+                    .take_group
+                    .unwrap();
+                this.export_range = Some((0, 24_000));
+                this.assign_comp_take(first, cx);
+                this.clear_comp(group, cx);
+                group
+            })
+        })
+        .expect("窗口没跑起来");
+
+    cx.update(|app| {
+        let this = view.read(app);
+        assert!(!this.project.has_comp(group));
+        let (text, _) = this.daw_notice.clone().expect("要说明清掉了拼版");
+        assert!(text.contains("清除拼版"), "提示不对：{text}");
+    });
+}

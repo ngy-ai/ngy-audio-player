@@ -77,6 +77,10 @@ pub(in crate::ui::player_view) enum MenuAction {
     RemoveClip(u64),
     /// 时间线：切到同组里的另一条 take。
     SetActiveTake(u64),
+    /// 时间线：把标尺选区指定给这条 take（分段选遍）。
+    AssignCompTake(u64),
+    /// 时间线：清掉这个 take 组的拼版。
+    ClearComp(u64),
     /// 时间线：把片段的淡入淡出清零。
     ClearClipFades(u64),
     /// 时间线：精确输入淡入长度（秒）。

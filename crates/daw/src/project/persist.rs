@@ -16,10 +16,13 @@ use super::model::{FORMAT_VERSION, Project};
 /// 落盘前把工程目录里的素材路径改成相对路径：整个目录搬走后仍能打开。
 /// 内存里那份不动，保持绝对路径。
 pub fn save(project: &Project, path: &Path) -> anyhow::Result<()> {
-    let to_write = match path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+    let mut to_write = match path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         Some(dir) => assets::relativized(project, dir),
         None => project.clone(),
     };
+    // 片段被删 / 挪走之后，内存里可能还留着指向旧位置的拼版区间；
+    // 存盘副本先丢掉悬空引用，免得下次加载被校验直接拦下。
+    to_write.prune_comps();
     let json = serde_json::to_vec_pretty(&to_write).context("序列化工程失败")?;
 
     let mut temp: OsString = path.as_os_str().to_owned();
@@ -106,6 +109,17 @@ mod tests {
         project.master_mut().soft_limit = false;
         project.add_marker(4_800, "第一段");
         project.add_automation(ParamTarget::track_param(voice, "gain"));
+        // 拼版区间也要走同一条往返路径：容器换成 HashMap 就会在这里露馅。
+        let first_take = project
+            .add_take(voice, Clip::new("take-a.wav".into(), 0, 48_000))
+            .unwrap();
+        let _second_take = project
+            .add_take(voice, Clip::new("take-b.wav".into(), 0, 48_000))
+            .unwrap();
+        let group = project.clip(first_take).unwrap().take_group.unwrap();
+        project
+            .set_comp_segment(group, 12_000, 24_000, first_take)
+            .unwrap();
 
         save(&project, &path).unwrap();
         let first = std::fs::read(&path).unwrap();
@@ -113,6 +127,34 @@ mod tests {
         save(&loaded, &path).unwrap();
         let second = std::fs::read(&path).unwrap();
         assert_eq!(first, second, "存 → 读 → 存 之后字节应当不变");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn comp_segments_survive_a_round_trip() {
+        let path = temp_path("comp");
+        let mut project = sample_project();
+        let voice = project.tracks[0].id;
+        let first = project
+            .add_take(voice, Clip::new("comp-a.wav".into(), 0, 48_000))
+            .unwrap();
+        let _second = project
+            .add_take(voice, Clip::new("comp-b.wav".into(), 0, 48_000))
+            .unwrap();
+        let group = project.clip(first).unwrap().take_group.unwrap();
+        project
+            .set_comp_segment(group, 12_000, 36_000, first)
+            .unwrap();
+
+        save(&project, &path).unwrap();
+        let loaded = load(&path).unwrap();
+        assert!(loaded.has_comp(group), "拼版区间要跟着工程一起存下来");
+        assert_eq!(loaded.comp_take_at(group, 18_000), Some(first));
+        assert_eq!(
+            loaded.comp_take_at(group, 40_000),
+            None,
+            "空档退回当前 take"
+        );
         let _ = std::fs::remove_file(&path);
     }
 

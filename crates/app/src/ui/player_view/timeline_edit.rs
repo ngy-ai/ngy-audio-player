@@ -564,6 +564,7 @@ impl PlayerView {
         }
         self.push_undo();
         self.project.tracks.retain(|track| track.id != track_id);
+        self.project.prune_comps();
         // 被删的轨可能正是别人的输出 / 发送 / 侧链目标：一并清掉。留着的话
         // 下次加载会被 `validate` 拦下，工程就成了一份打不开的文件。
         for track in &mut self.project.tracks {

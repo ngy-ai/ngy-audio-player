@@ -4,6 +4,8 @@
 //! 不做静默修补：工程有问题就该明确告诉用户，否则下次保存会把错误固化进文件。
 //! 运行时的防御性断言由混音器自己负责。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::automation::{AutomationLane, ParamTarget};
@@ -16,7 +18,10 @@ use super::track::{Track, TrackKind};
 use crate::edit;
 use crate::time::{Frames, seconds_to_frames};
 
+mod comp;
 mod validate;
+
+pub use comp::CompSegment;
 
 /// 工程文件格式版本。
 ///
@@ -57,6 +62,12 @@ pub struct Project {
     /// 时间线标记（E3 起生效）。
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// take 组的分段选遍：组号 → 按起点排序、互不重叠的覆盖区间。
+    ///
+    /// 没覆盖到的地方退回当前 take；只在存盘 / 加载时校验，运行期不静默修补。
+    /// 用 `BTreeMap` 而不是 `HashMap`：工程文件要能稳定 diff、存→读→存字节一致。
+    #[serde(default)]
+    comps: BTreeMap<u64, Vec<CompSegment>>,
     /// 录音延迟校准（毫秒）：录进来的素材比播放头晚这么多。
     ///
     /// 这是「设备输入延迟 + 缓冲」的合成值，宿主测不出来（cpal 不报采集缓冲），
@@ -78,6 +89,7 @@ impl Project {
             master: MasterBus::default(),
             automation: Vec::new(),
             markers: Vec::new(),
+            comps: BTreeMap::new(),
             record_latency_ms: 0.0,
             next_id: 1,
         }
@@ -321,7 +333,17 @@ impl Project {
         id
     }
 
+    /// 片段结构一变，它所在 take 组的拼版区间就失效：绝对帧已经对不上了。
+    /// 宁可退回当前 take 整段播放，也不要留一份听上去莫名其妙的旧拼版。
+    fn drop_comp_for(&mut self, clip_id: u64) {
+        if let Some(group) = self.clip(clip_id).and_then(|clip| clip.take_group) {
+            self.comps.remove(&group);
+        }
+        self.prune_comps();
+    }
+
     pub fn remove_clip(&mut self, clip_id: u64) -> Option<Clip> {
+        self.drop_comp_for(clip_id);
         for track in &mut self.tracks {
             if let Some(index) = track.clips.iter().position(|clip| clip.id == clip_id) {
                 let removed = track.clips.remove(index);
@@ -346,6 +368,7 @@ impl Project {
     ///
     /// 允许和同轨别的片段重叠：这里不做磁吸也不做裁剪，冲突留给界面去提示。
     pub fn move_clip(&mut self, clip_id: u64, start: Frames) -> bool {
+        self.drop_comp_for(clip_id);
         for track in &mut self.tracks {
             if let Some(clip) = track.clips.iter_mut().find(|clip| clip.id == clip_id) {
                 clip.start = start;
@@ -358,6 +381,7 @@ impl Project {
     /// 把片段挪到 `track_id` 轨的 `start` 帧。目标轨不存在时返回 `false`，
     /// 片段留在原地——不能因为拖到一个已经被删掉的轨上就把片段弄丢。
     pub fn move_clip_to_track(&mut self, clip_id: u64, track_id: u64, start: Frames) -> bool {
+        self.drop_comp_for(clip_id);
         match self.tracks.iter().find(|track| track.id == track_id) {
             Some(track) if !track.is_bus() => {}
             // 目标轨不存在，或者是个不持有片段的总线轨：片段留在原地。
@@ -390,6 +414,7 @@ impl Project {
     /// 切点两侧各留一小段斜坡（[`SPLIT_FADE`]），避免硬切的咔嗒声；
     /// 外侧原有的淡入淡出保留，但不能超过分到的那半段本身。
     pub fn split_clip(&mut self, clip_id: u64, at: Frames) -> Option<u64> {
+        self.drop_comp_for(clip_id);
         let (track_index, clip_index) =
             self.tracks
                 .iter()

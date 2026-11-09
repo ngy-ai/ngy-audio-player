@@ -169,6 +169,15 @@ impl PlayerView {
                 .into_iter()
                 .map(|other| (other.id, other.take_active))
                 .collect();
+            let comp_group = clip.take_group;
+            let comp_ok = comp_group.is_some_and(|group| self.project.can_comp(group));
+            let has_comp = comp_group.is_some_and(|group| self.project.has_comp(group));
+            let comp_owner = match (comp_group, self.export_range) {
+                (Some(group), Some((start, end))) if start < end => {
+                    self.project.comp_take_at(group, start + (end - start) / 2)
+                }
+                _ => None,
+            };
             let title = clip_label(clip);
             let has_fades = clip.fade_in > 0 || clip.fade_out > 0;
             let fade_curve = clip.fade_curve;
@@ -221,6 +230,33 @@ impl PlayerView {
                                     *active,
                                 ));
                             }
+                            menu = menu.separator();
+                        }
+                        if let Some(group) = comp_group
+                            && takes.len() > 1
+                        {
+                            for (index, (take_id, _)) in takes.iter().enumerate() {
+                                menu = menu.item(
+                                    menu_item(
+                                        &view,
+                                        MenuAction::AssignCompTake(*take_id),
+                                        format!("把选区给 Take {}", index + 1),
+                                        None,
+                                        comp_owner == Some(*take_id),
+                                    )
+                                    .disabled(!has_selection || !comp_ok),
+                                );
+                            }
+                            menu = menu.item(
+                                menu_item(
+                                    &view,
+                                    MenuAction::ClearComp(group),
+                                    "清除拼版",
+                                    None,
+                                    false,
+                                )
+                                .disabled(!has_comp),
+                            );
                             menu = menu.separator();
                         }
                         let menu = menu

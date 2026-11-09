@@ -23,6 +23,7 @@ impl Project {
         self.check_bus_clips()?;
         self.check_automation()?;
         self.check_takes()?;
+        self.check_comps()?;
         self.check_time_fit()?;
         self.check_edits()?;
         Ok(())
@@ -86,6 +87,46 @@ impl Project {
                     ));
                 }
                 playing.push(group);
+            }
+        }
+        Ok(())
+    }
+
+    /// 拼版区间：组号 / take id / 区间范围都得对得上，且同组不能重叠。
+    ///
+    /// 手改 JSON 写个不存在的 take，或者让两段覆盖叠在一起，混音时就会
+    /// 静默地少播一段；加载时直接拒绝比事后听不出来好。
+    fn check_comps(&self) -> Result<(), String> {
+        for (&group, segments) in &self.comps {
+            let takes: Vec<_> = self
+                .tracks
+                .iter()
+                .flat_map(|track| track.clips.iter())
+                .filter(|clip| clip.take_group == Some(group))
+                .collect();
+            if takes.len() < 2 {
+                return Err(format!("拼版区间 {group} 指向不存在或只有一遍的 take 组"));
+            }
+            let start = takes.iter().map(|clip| clip.start).min().unwrap_or(0);
+            let end = takes.iter().map(|clip| clip.end()).max().unwrap_or(0);
+            let mut last_end = start;
+            for seg in segments {
+                if seg.start >= seg.end {
+                    return Err(format!("take 组 {group} 有空区间或倒序区间"));
+                }
+                if seg.start < start || seg.end > end {
+                    return Err(format!("take 组 {group} 的拼版区间越过了片段范围"));
+                }
+                if seg.start < last_end {
+                    return Err(format!("take 组 {group} 的拼版区间互相重叠"));
+                }
+                if !takes.iter().any(|clip| clip.id == seg.take_id) {
+                    return Err(format!(
+                        "take 组 {group} 的拼版指向不存在的片段 {}",
+                        seg.take_id
+                    ));
+                }
+                last_end = seg.end;
             }
         }
         Ok(())

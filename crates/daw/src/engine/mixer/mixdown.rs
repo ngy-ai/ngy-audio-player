@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use crate::automation::{self, PARAM_GAIN, PARAM_PAN};
 use crate::engine::params::{MASTER_OWNER, ParamKind, ParamSnapshot};
-use crate::project::{AutomationLane, AutomationMode, Clip, Project, send_factor};
+use crate::project::{AutomationLane, AutomationMode, Project, send_factor};
 use crate::time::Frames;
 
 use super::master::MasterStream;
@@ -63,7 +63,8 @@ impl Mixer {
             .iter()
             .enumerate()
             .map(|(index, track)| {
-                TrackStream::new(track, audible[index], project.sample_rate, from)
+                let clips = project.audible_clips(track);
+                TrackStream::new(track, &clips, audible[index], project.sample_rate, from)
             })
             .collect();
         // 延迟线在这里一次分配好，`mix` 里只做搬运。
@@ -211,15 +212,18 @@ impl Mixer {
             if stream.id != track.id || stream.kind != track.kind || stream.output != track.output {
                 return false;
             }
-            // 与 `TrackStream::new` 用同一套筛选：换 take 会改变条数 → 整份重建。
-            let clips: Vec<&Clip> = track.audible_clips().collect();
+            // 与 `TrackStream::new` 用同一套筛选：换 take / 改拼版会改变片段 → 整份重建。
+            let clips = project.audible_clips(track);
             if stream.clips.len() != clips.len() {
                 return false;
             }
 
-            for (current, next) in stream.clips.iter_mut().zip(clips) {
+            for (current, next) in stream.clips.iter_mut().zip(&clips) {
                 // 位置、素材偏移、长度决定了解码游标在哪，变一个就得重建。
                 if current.clip.id != next.id
+                    // 拼版换的是素材文件，位置可能分毫不差；不比 source 就会
+                    // 被当成「只改系数」，解码器还抱着上一遍的 WAV。
+                    || current.clip.source != next.source
                     || current.clip.start != next.start
                     || current.clip.offset != next.offset
                     || current.clip.length != next.length
