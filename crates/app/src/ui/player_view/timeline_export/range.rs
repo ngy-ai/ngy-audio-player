@@ -11,6 +11,7 @@ use gpui_kit::*;
 
 use ngy_daw::time::{Frames, frames_to_seconds, seconds_to_frames};
 
+use super::super::timeline::frames_at_pixels;
 use super::super::view::PlayerView;
 
 impl PlayerView {
@@ -26,41 +27,32 @@ impl PlayerView {
         let Some(anchor) = self.range_anchor else {
             return;
         };
-        self.set_export_range(anchor - canvas_left, current - canvas_left, !fine, cx);
+        self.set_export_range(anchor - canvas_left, current - canvas_left, fine, cx);
     }
 
     /// 标尺上的两个横坐标（画布内像素）→ 工程帧区间。拖动中每一帧都会调用。
+    ///
+    /// 两端各自走片段拖动那套吸附上下文（标记 > 片段首尾 > 播放头 > 整秒 > 零交叉）；
+    /// `fine`（按住 `Shift`）时保留落点本身。
     pub(in crate::ui::player_view) fn set_export_range(
         &mut self,
         from: f32,
         to: f32,
-        snap: bool,
+        fine: bool,
         cx: &mut Context<Self>,
     ) {
-        // 吸附点：标记在前，片段首尾在后；整秒网格由换算函数补上，不必逐秒存一份。
-        // 距离相同时 `snap_frame` 会留先出现的那个，所以标记能压过整秒与片段边界。
-        let boundaries: Vec<Frames> = self
-            .project
-            .markers
-            .iter()
-            .map(|marker| marker.position)
-            .chain(
-                self.project
-                    .tracks
-                    .iter()
-                    .flat_map(|track| track.clips.iter())
-                    .flat_map(|clip| [clip.start, clip.end()]),
+        let rate = self.project.sample_rate;
+        let length = self.project.length();
+        let (start, end) = frames_from_pixels(from, to, self.timeline_zoom, rate);
+        let (start, end) = if fine {
+            (start, end)
+        } else {
+            (
+                self.snap_frame(start, None, fine).position,
+                self.snap_frame(end, None, fine).position,
             )
-            .collect();
-        let next = range_from_pixels(
-            from,
-            to,
-            self.timeline_zoom,
-            self.project.sample_rate,
-            self.project.length(),
-            &boundaries,
-            snap,
-        );
+        };
+        let next = range_from_frames(start, end, rate, length);
         if next != self.export_range {
             if next.is_some() {
                 self.mark_selection_loop_dirty();
@@ -189,45 +181,29 @@ impl PlayerView {
     }
 }
 
-/// 指针离吸附点在这个像素距离内才吸过去；换算成时间后随缩放变化。
-const RANGE_SNAP_PIXELS: f32 = 8.0;
+/// 标尺上的两个横坐标 → 未夹取的工程帧。
+///
+/// 只做像素 → 帧：吸附要看整份工程的候选，留给视图层的 `snap_frame`。
+pub(super) fn frames_from_pixels(from: f32, to: f32, zoom: f32, rate: u32) -> (Frames, Frames) {
+    (
+        frames_at_pixels(from.min(to), zoom, rate),
+        frames_at_pixels(from.max(to), zoom, rate),
+    )
+}
 
-/// 标尺上的两个横坐标 → 工程帧区间。
+/// 夹到工程长度并丢掉太短的区间。
 ///
 /// 先换算成帧再夹住工程长度：夹在像素上会让放大后的选区对不上刻度。
 /// 拖一下就几十像素，短于 50 ms 的区间没有意义，直接当作没选。
-pub(super) fn range_from_pixels(
-    from: f32,
-    to: f32,
-    zoom: f32,
+pub(super) fn range_from_frames(
+    start: Frames,
+    end: Frames,
     rate: u32,
     length: Frames,
-    boundaries: &[Frames],
-    snap: bool,
 ) -> Option<(Frames, Frames)> {
-    let zoom = zoom.max(1.0);
-    let mut start = seconds_to_frames((from.min(to).max(0.0) / zoom) as f64, rate);
-    let mut end = seconds_to_frames((from.max(to).max(0.0) / zoom) as f64, rate);
-    if snap {
-        start = snap_frame(start, zoom, rate, boundaries);
-        end = snap_frame(end, zoom, rate, boundaries);
-    }
     let end = end.min(length);
     let start = start.min(end);
     (end.saturating_sub(start) >= rate as u64 / 20).then_some((start, end))
-}
-
-/// 在最近整秒与片段边界里找吸附点，距离相同则保持迭代顺序也没关系。
-fn snap_frame(frames: Frames, zoom: f32, rate: u32, boundaries: &[Frames]) -> Frames {
-    let tolerance = seconds_to_frames((RANGE_SNAP_PIXELS / zoom.max(1.0)) as f64, rate);
-    let whole_second = seconds_to_frames(frames_to_seconds(frames, rate).round(), rate);
-    boundaries
-        .iter()
-        .copied()
-        .chain(std::iter::once(whole_second))
-        .filter(|point| point.abs_diff(frames) <= tolerance)
-        .min_by_key(|point| point.abs_diff(frames))
-        .unwrap_or(frames)
 }
 
 /// 键盘一次移动 10 ms；最终仍按工程帧取整，并至少保留一帧选区。

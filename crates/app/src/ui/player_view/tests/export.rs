@@ -15,6 +15,7 @@ use core::prelude::v1::test;
 use ngy_audio_engine::export::BitDepth;
 use ngy_audio_engine::meta::TrackMeta;
 use ngy_daw::engine::Normalize;
+use ngy_daw::project::Clip;
 
 use super::super::menu::MenuAction;
 use super::super::timeline::ViewMode;
@@ -213,6 +214,39 @@ fn dragging_the_ruler_sets_an_export_range(cx: &mut TestAppContext) {
         );
         assert_eq!(view.daw_position(), 0.0, "框选不应同时移动播放头");
     });
+}
+
+#[gpui_kit::test]
+fn selection_edges_use_the_same_snap_context_as_clips(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (handle, view) = open_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            let mut meta = TrackMeta::placeholder(Path::new("mix.wav"));
+            meta.duration = Some(Duration::from_secs(30));
+            view.add_track_from_meta(&meta, window, cx);
+            view.set_view_mode(ViewMode::Timeline, window, cx);
+            // 1.25 秒处放一条片段：选区端点走的正是片段拖动那套候选。
+            let extra = view.project.add_track("额外");
+            view.project
+                .add_clip(extra, Clip::new("extra.wav".into(), 60_000, 48_000))
+                .expect("轨还在");
+
+            // 1.375 秒的落点离 1.25 秒只有 3 像素，应当吸过去。
+            view.set_export_range(33.0, 249.0, false, cx);
+            let (start, end) = view.export_range.expect("应当有选区");
+            assert_eq!(start, 60_000, "端点要吸到片段起点");
+            assert_eq!(end, 498_000, "10.375 秒附近没有目标，保留落点");
+
+            // 按住 Shift：既不吸附也不套网格。
+            view.set_export_range(33.0, 249.0, true, cx);
+            let (start, _) = view.export_range.expect("应当有选区");
+            assert_eq!(start, 66_000, "细调应保留落点本身");
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

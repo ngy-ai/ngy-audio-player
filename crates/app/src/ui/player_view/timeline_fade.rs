@@ -11,17 +11,34 @@ use gpui_kit::*;
 
 use ngy_daw::time::{Frames, frames_to_seconds, seconds_to_frames};
 
-use super::timeline::{FadeEdge, fade_frames_at};
+use super::timeline::{FadeEdge, fade_frames_from, frames_at_pixels};
 use super::view::PlayerView;
 
 /// 滚轮一格、方向微调一步的长度。
 const NUDGE_SECONDS: f64 = 0.01;
 
 impl PlayerView {
+    /// 轨道行像素 → 淡化长度。
+    ///
+    /// 把手落点先换成绝对帧，再走与片段拖动同一套吸附上下文（标记 / 片段首尾 /
+    /// 播放头 / 整秒 / 零交叉）；没吸到任何目标时才退回 10 ms 网格，免得长度带一串
+    /// 没意义的零头。吸到的位置不能被网格再挪走，否则「吸到标记」会变成「吸到标记附近」。
+    fn fade_frames_at(&self, clip_id: u64, edge: FadeEdge, x: f32, fine: bool) -> Frames {
+        let Some(clip) = self.project.clip(clip_id) else {
+            return 0;
+        };
+        let rate = self.project.sample_rate;
+        let raw = frames_at_pixels(x, self.timeline_zoom, rate).clamp(clip.start, clip.end());
+        let snapped = self.snap_frame(raw, None, fine);
+        // 关掉吸附开关时与片段拖动一致：既不对齐目标，也不套网格。
+        let grid = self.timeline_snap && !fine && snapped.target.is_none();
+        fade_frames_from(edge, snapped.position, clip.start, clip.end(), rate, grid)
+    }
+
     /// 拖动淡入 / 淡出把手时的实时长度。
     ///
     /// 只更新提示，不写工程：拖动中每动一下就压一次撤销栈，历史会被撑爆。
-    /// `fine` 为真（按住 `Shift`）时不做网格吸附，才拖得动小数点后的差别。
+    /// `fine` 为真（按住 `Shift`）时不做吸附，才拖得动小数点后的差别。
     pub(super) fn preview_fade(
         &mut self,
         clip_id: u64,
@@ -31,11 +48,10 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         let rate = self.project.sample_rate;
-        let zoom = self.timeline_zoom;
-        let Some(clip) = self.project.clip(clip_id) else {
+        if self.project.clip(clip_id).is_none() {
             return;
-        };
-        let frames = fade_frames_at(edge, x, clip.start, clip.end(), zoom, rate, !fine);
+        }
+        let frames = self.fade_frames_at(clip_id, edge, x, fine);
         self.daw_notice = Some((
             format!(
                 "{}：{:.2} 秒{}",
@@ -63,12 +79,10 @@ impl PlayerView {
         fine: bool,
         cx: &mut Context<Self>,
     ) {
-        let rate = self.project.sample_rate;
-        let zoom = self.timeline_zoom;
         let Some(clip) = self.project.clip(clip_id) else {
             return;
         };
-        let frames = fade_frames_at(edge, x, clip.start, clip.end(), zoom, rate, !fine);
+        let frames = self.fade_frames_at(clip_id, edge, x, fine);
 
         // 拖回原位不该产生一步空撤销，也不该白刷一遍混音参数。
         let current = match edge {

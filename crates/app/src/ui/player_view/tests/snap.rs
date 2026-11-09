@@ -8,7 +8,7 @@ use gpui_kit::{AppContext, TestAppContext};
 use ngy_daw::project::Clip;
 use ngy_daw::snap::SnapTarget;
 
-use super::super::timeline::ViewMode;
+use super::super::timeline::{FadeEdge, ViewMode};
 use super::harness::window_with_view;
 
 const RATE: u64 = 48_000;
@@ -74,6 +74,57 @@ fn a_marker_still_wins_over_a_zero_crossing(cx: &mut TestAppContext) {
                 "标记的优先级高于零交叉，哪怕零交叉也够得着"
             );
             assert_eq!(result.position, marker);
+        })
+    })
+    .expect("窗口没跑起来");
+}
+
+#[gpui_kit::test]
+fn a_fade_handle_snaps_with_the_same_context_as_a_clip(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |this, cx| {
+            this.mode = ViewMode::Timeline;
+            this.timeline_snap = true;
+            let track = this.project.add_track("人声");
+            let clip = this
+                .project
+                .add_clip(track, Clip::new("fade.wav".into(), 0, RATE * 2))
+                .expect("轨还在");
+
+            // 标记落点比 10 ms 网格细：吸到的值要是原样保留，才能证明网格没再挪它。
+            let marker = 50_000;
+            assert_ne!(marker % 480, 0);
+            this.project.add_marker(marker, "副歌");
+            let zoom = this.timeline_zoom;
+            let x = marker as f32 / RATE as f32 * zoom - 0.5;
+
+            this.drop_fade(clip, FadeEdge::In, x, false, cx);
+            assert_eq!(
+                this.project.clip(clip).map(|clip| clip.fade_in),
+                Some(marker),
+                "淡化把手要吸到标记，且长度不能被 10 ms 网格改掉"
+            );
+
+            // 按住 Shift 细调：落点原样，不吸附也不网格化。
+            this.drop_fade(clip, FadeEdge::In, x, true, cx);
+            assert_eq!(
+                this.project.clip(clip).map(|clip| clip.fade_in),
+                Some(49_000),
+                "细调应保留落点本身"
+            );
+
+            // 没有目标可吸时退回 10 ms 网格，长度不带没意义的零头。
+            // 34 像素 = 1.4167 秒，离最近的整秒（1 秒 / 2 秒）都超过 8 像素阈值。
+            this.project.markers.clear();
+            this.drop_fade(clip, FadeEdge::In, 34.0, false, cx);
+            let loose = this.project.clip(clip).map(|clip| clip.fade_in).unwrap();
+            assert_eq!(loose % 480, 0, "没吸到的长度要对齐 10 ms 网格：{loose}");
+            assert!(
+                loose.abs_diff(68_000) < 480,
+                "网格化不能把长度挪太远：{loose}"
+            );
         })
     })
     .expect("窗口没跑起来");

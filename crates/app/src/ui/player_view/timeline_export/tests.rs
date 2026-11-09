@@ -8,7 +8,7 @@ use ngy_audio_engine::export::{BITRATES, DEFAULT_BITRATE, ExportFormat};
 use ngy_daw::engine::{CustomPreset, Dither, RenderPreset};
 
 use super::paths::normalize_target;
-use super::range::{range_from_pixels, range_from_seconds};
+use super::range::{frames_from_pixels, range_from_frames, range_from_seconds};
 use super::settings::{
     bitrate_setting, dither_setting, next_bitrate, next_dither, next_preset, preset_setting,
     segment_head_setting,
@@ -42,80 +42,52 @@ fn missing_extension_gets_one() {
 #[test]
 fn dragged_pixels_become_a_frame_range() {
     // 24 px/秒、48 kHz：240 像素 = 10 秒，480 像素 = 20 秒。
+    let (start, end) = frames_from_pixels(240.0, 480.0, 24.0, 48_000);
     assert_eq!(
-        range_from_pixels(240.0, 480.0, 24.0, 48_000, 48_000 * 30, &[], false),
+        range_from_frames(start, end, 48_000, 48_000 * 30),
         Some((480_000, 960_000))
     );
 }
 
 #[test]
 fn backwards_drag_is_normalized() {
+    let (start, end) = frames_from_pixels(480.0, 240.0, 24.0, 48_000);
     assert_eq!(
-        range_from_pixels(480.0, 240.0, 24.0, 48_000, 48_000 * 30, &[], false),
+        range_from_frames(start, end, 48_000, 48_000 * 30),
         Some((480_000, 960_000))
     );
 }
 
 #[test]
 fn tiny_drags_select_nothing() {
+    let (start, end) = frames_from_pixels(10.0, 10.5, 24.0, 48_000);
+    assert_eq!(range_from_frames(start, end, 48_000, 48_000), None);
+    let (start, end) = frames_from_pixels(240.0, 480.0, 24.0, 48_000);
     assert_eq!(
-        range_from_pixels(10.0, 10.5, 24.0, 48_000, 48_000, &[], false),
-        None
-    );
-    assert_eq!(
-        range_from_pixels(240.0, 480.0, 24.0, 48_000, 0, &[], false),
-        None
+        range_from_frames(start, end, 48_000, 0),
+        None,
+        "空工程里没有可选的区间"
     );
 }
 
 #[test]
 fn range_is_clamped_to_the_project() {
     let length = 48_000;
+    let (start, end) = frames_from_pixels(0.0, 2400.0, 24.0, 48_000);
     assert_eq!(
-        range_from_pixels(0.0, 2400.0, 24.0, 48_000, length, &[], false),
+        range_from_frames(start, end, 48_000, length),
         Some((0, length)),
         "拖到工程末尾之外要截住"
     );
 }
 
 #[test]
-fn drag_endpoints_snap_to_whole_seconds() {
-    assert_eq!(
-        range_from_pixels(50.0, 242.0, 24.0, 48_000, 48_000 * 30, &[], true),
-        Some((96_000, 480_000)),
-        "两个落点距整秒都只有 2 像素"
-    );
-}
-
-#[test]
-fn drag_endpoints_snap_to_clip_boundaries() {
-    let boundaries = [60_000, 504_000]; // 1.25 秒与 10.5 秒。
-    assert_eq!(
-        range_from_pixels(33.0, 249.0, 24.0, 48_000, 48_000 * 30, &boundaries, true,),
-        Some((60_000, 504_000)),
-        "片段边界比整秒更近时应当吸附到片段"
-    );
-}
-
-#[test]
-fn drag_endpoints_snap_to_marker_positions() {
-    // 标记 62_000 帧（≈1.2917s），落点在 1.25s：标记在阈值内且比整秒近。
-    // `set_export_range` 会把工程里的 marker 位置放进这组候选。
-    let boundaries = [62_000, 504_000];
-    assert_eq!(
-        range_from_pixels(30.0, 249.0, 24.0, 48_000, 48_000 * 30, &boundaries, true),
-        Some((62_000, 504_000)),
-        "标记应当参与选区端点的吸附"
-    );
-}
-
-#[test]
-fn fine_drag_keeps_subsecond_positions() {
-    let boundaries = [60_000, 504_000];
-    assert_eq!(
-        range_from_pixels(33.0, 249.0, 24.0, 48_000, 48_000 * 30, &boundaries, false,),
-        Some((66_000, 498_000))
-    );
+fn zero_zoom_falls_back_to_one_pixel_per_second() {
+    // 缩放坏掉时不能除出无限大：按 1 px/秒 算，与吸附阈值的约定一致。
+    for zoom in [0.0, -24.0, f32::NAN, f32::INFINITY] {
+        let (start, end) = frames_from_pixels(0.0, 1.0, zoom, 48_000);
+        assert_eq!((start, end), (0, 48_000), "zoom {zoom} 的换算不对");
+    }
 }
 
 #[test]
