@@ -14,7 +14,7 @@ use ngy_daw::project::Curve;
 use super::super::menu::{MenuAction, menu_item};
 use super::super::view::PlayerView;
 use super::geometry::{
-    HIT_RADIUS, LANE_HEIGHT, curve_label, curve_polyline, frames_to_x, param_label, value_to_y,
+    HIT_RADIUS, LANE_HEIGHT, curve_label, curve_polyline, frames_to_x, value_to_y,
 };
 use super::types::AutoPointDrag;
 
@@ -83,7 +83,7 @@ impl PlayerView {
         // 采样密度约每 2px 一个点，上限 1024：长工程缩放拉满时不画上万段。
         let steps = ((width / 2.0) as usize).clamp(2, 1024);
         let polyline = curve_polyline(lane, width, rate, zoom, steps);
-        let lane_label = param_label(&lane.target.param_id);
+        let lane_label = self.automation_lane_title(lane);
         let point_data: Vec<(f32, f32, Curve, bool)> = lane
             .points
             .iter()
@@ -290,7 +290,7 @@ impl PlayerView {
 
         let title = format!(
             "{} · {}",
-            param_label(&lane.target.param_id),
+            self.automation_lane_title(lane),
             lane.mode.label()
         );
         let selected_curve = self

@@ -7,7 +7,11 @@ use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 use gpui_kit::{AppContext, Entity, MouseButton, TestAppContext, point, px};
 
 use ngy_daw::automation::PARAM_GAIN;
-use ngy_daw::project::{AutomationMode, AutomationPoint, Curve, ParamTarget};
+use ngy_daw::project::{
+    AutomationMode, AutomationPoint, Curve, EffectKind, EffectParams, ParamTarget,
+};
+
+use super::super::mixer::SlotOwner;
 use ngy_daw::time::seconds_to_frames;
 
 use super::super::automation::PointDrop;
@@ -322,4 +326,59 @@ fn an_expanded_lane_does_not_swallow_ruler_clicks(cx: &mut TestAppContext) {
 
     let points = cx.update(|app| view.read(app).project.automation[0].points.len());
     assert_eq!(points, 2, "标尺点击只该移动播放头");
+}
+
+#[gpui_kit::test]
+fn a_slot_param_gets_its_own_lane_and_title(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |this, cx| {
+            let track = this.project.add_track("人声");
+            let slot = this
+                .project
+                .add_effect(track, EffectKind::Compressor)
+                .expect("轨还在");
+            let owner = SlotOwner::Track(track);
+
+            this.add_slot_automation_lane(owner, slot, "threshold", cx);
+            assert_eq!(this.project.automation.len(), 1, "曲线要建出来");
+            let lane = &this.project.automation[0];
+            assert_eq!(lane.target.slot_id, slot, "曲线指到槽上，不是轨道");
+            assert_eq!(lane.target.param_id, "threshold");
+            assert_eq!(lane.points.len(), 1, "空曲线看不见，先落一个点");
+            assert_eq!(
+                lane.points[0].value,
+                EffectParams::default().threshold_db,
+                "新点取参数的中立值"
+            );
+            assert!(this.automation_open.contains(&track), "建完要展开子轨道");
+            assert_eq!(this.automation_row_lanes(track), vec![Some(lane.id)]);
+            assert_eq!(
+                this.automation_lane_title(&this.project.automation[0]),
+                "压缩 · 阈值",
+                "槽级曲线要标出效果类型"
+            );
+
+            // 再点一次只展开，不重复建。
+            this.add_slot_automation_lane(owner, slot, "threshold", cx);
+            assert_eq!(this.project.automation.len(), 1);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_master_bus_has_no_automation_lane_yet(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |this, cx| {
+            this.add_slot_automation_lane(SlotOwner::Master, 3, "threshold", cx);
+            assert!(this.project.automation.is_empty(), "主总线还没有子轨道");
+            let (text, _) = this.daw_notice.clone().expect("要说明为什么不建");
+            assert!(text.contains("主总线"), "提示不对：{text}");
+        });
+    })
+    .unwrap();
 }

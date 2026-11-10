@@ -108,13 +108,31 @@ fn an_armed_lane_without_a_track_reports_nothing() {
 }
 
 #[test]
-fn an_unsupported_param_name_is_not_recorded() {
-    // 效果槽参数名还没统一：录下来没处放，就当没录，和求值那边一致。
+fn write_values_reads_a_slot_param() {
+    // 槽级曲线录的是槽里的手动值，不是别的槽 / 别的参数的值。
     let (mut project, track, _) = project(0.0);
     let slot = project
         .add_effect(track, crate::project::EffectKind::Eq)
         .unwrap();
+    project.track_mut(track).unwrap().effects[0].params.eq[0] = 3.0;
     let lane = project.add_automation(ParamTarget::slot_param(track, slot, "eq.0"));
+
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mixer.set_write_armed(&[lane]);
+
+    let mut values = Vec::new();
+    mixer.write_values(&mut values);
+    assert_eq!(values, vec![(lane, 3.0)]);
+}
+
+#[test]
+fn an_unknown_param_name_is_not_recorded() {
+    // 手改工程写错一个名字：录下来没处放，就当没录，和求值那边一致。
+    let (mut project, track, _) = project(0.0);
+    let slot = project
+        .add_effect(track, crate::project::EffectKind::Eq)
+        .unwrap();
+    let lane = project.add_automation(ParamTarget::slot_param(track, slot, "nonsense"));
 
     let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
     mixer.set_write_armed(&[lane]);

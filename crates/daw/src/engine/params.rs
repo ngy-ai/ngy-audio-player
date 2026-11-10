@@ -48,6 +48,50 @@ pub mod effect_param {
     pub const GAIN: u32 = 11;
     /// EQ 段号的基址：第 `n` 段是 `EQ_BAND_BASE + n`。
     pub const EQ_BAND_BASE: u32 = 16;
+
+    /// 自动化里的参数名 → 编号。名字见 [`crate::automation::effect`]。
+    ///
+    /// 认不出来返回 `None`：手改工程写错一个字母时，宁可那条曲线不生效，
+    /// 也不要猜成别的参数。
+    pub fn index_of(name: &str) -> Option<u32> {
+        use crate::automation::effect as names;
+        Some(match name {
+            names::ENABLED => ENABLED,
+            names::THRESHOLD => THRESHOLD,
+            names::RATIO => RATIO,
+            names::ATTACK => ATTACK,
+            names::RELEASE => RELEASE,
+            names::MAKEUP => MAKEUP,
+            names::LIMITER => LIMITER,
+            names::GATE_THRESHOLD => GATE_THRESHOLD,
+            names::GATE_RANGE => GATE_RANGE,
+            names::GATE_ATTACK => GATE_ATTACK,
+            names::GATE_RELEASE => GATE_RELEASE,
+            names::GAIN => GAIN,
+            other => EQ_BAND_BASE.checked_add(u32::try_from(names::band_of(other)?).ok()?)?,
+        })
+    }
+
+    /// 编号 → 自动化里的参数名。未知编号返回 `None`。
+    pub fn name_of(index: u32) -> Option<String> {
+        use crate::automation::effect as names;
+        Some(match index {
+            ENABLED => names::ENABLED.to_string(),
+            THRESHOLD => names::THRESHOLD.to_string(),
+            RATIO => names::RATIO.to_string(),
+            ATTACK => names::ATTACK.to_string(),
+            RELEASE => names::RELEASE.to_string(),
+            MAKEUP => names::MAKEUP.to_string(),
+            LIMITER => names::LIMITER.to_string(),
+            GATE_THRESHOLD => names::GATE_THRESHOLD.to_string(),
+            GATE_RANGE => names::GATE_RANGE.to_string(),
+            GATE_ATTACK => names::GATE_ATTACK.to_string(),
+            GATE_RELEASE => names::GATE_RELEASE.to_string(),
+            GAIN => names::GAIN.to_string(),
+            index if index >= EQ_BAND_BASE => names::eq_band((index - EQ_BAND_BASE) as usize),
+            _ => return None,
+        })
+    }
 }
 
 impl ParamKind {
@@ -292,6 +336,43 @@ mod tests {
         }
         assert_eq!(params.claimed(), 1, "同一个参数不该每次占新槽");
         assert_eq!(params.value(key), Some(99.0));
+    }
+
+    #[test]
+    fn effect_param_names_round_trip() {
+        use crate::automation::effect as names;
+        let cases = [
+            (effect_param::ENABLED, names::ENABLED),
+            (effect_param::THRESHOLD, names::THRESHOLD),
+            (effect_param::RATIO, names::RATIO),
+            (effect_param::ATTACK, names::ATTACK),
+            (effect_param::RELEASE, names::RELEASE),
+            (effect_param::MAKEUP, names::MAKEUP),
+            (effect_param::LIMITER, names::LIMITER),
+            (effect_param::GATE_THRESHOLD, names::GATE_THRESHOLD),
+            (effect_param::GATE_RANGE, names::GATE_RANGE),
+            (effect_param::GATE_ATTACK, names::GATE_ATTACK),
+            (effect_param::GATE_RELEASE, names::GATE_RELEASE),
+            (effect_param::GAIN, names::GAIN),
+        ];
+        for (index, name) in cases {
+            assert_eq!(effect_param::index_of(name), Some(index), "{name}");
+            assert_eq!(effect_param::name_of(index).as_deref(), Some(name));
+        }
+
+        // EQ 段是动态名字：第 n 段固定写成 `eq.<n>`。
+        let index = effect_param::EQ_BAND_BASE + 5;
+        assert_eq!(effect_param::name_of(index).as_deref(), Some("eq.5"));
+        assert_eq!(effect_param::index_of("eq.5"), Some(index));
+    }
+
+    #[test]
+    fn unknown_effect_param_names_are_rejected() {
+        for name in ["", "eq", "eq.x", "eq.", "gain_", "Gain"] {
+            assert_eq!(effect_param::index_of(name), None, "{name} 不该被认出来");
+        }
+        // 12..16 是没定义的空号；EQ 基址之后一律当作段号。
+        assert_eq!(effect_param::name_of(effect_param::GAIN + 1), None);
     }
 
     #[test]

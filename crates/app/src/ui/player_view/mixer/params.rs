@@ -73,6 +73,26 @@ impl ParamField {
         }
     }
 
+    /// 自动化里的参数名，与 `ngy_daw::automation::effect` 是同一套字符串。
+    ///
+    /// 工程文件里存名字，混音线程求值时换成编号；两边的映射只在 daw 里维护一份。
+    fn automation_id(self) -> String {
+        use ngy_daw::automation::effect;
+        match self {
+            Self::EqBand(band) => effect::eq_band(band),
+            Self::Threshold => effect::THRESHOLD.into(),
+            Self::Ratio => effect::RATIO.into(),
+            Self::Attack => effect::ATTACK.into(),
+            Self::Release => effect::RELEASE.into(),
+            Self::Makeup => effect::MAKEUP.into(),
+            Self::GateThreshold => effect::GATE_THRESHOLD.into(),
+            Self::GateRange => effect::GATE_RANGE.into(),
+            Self::GateAttack => effect::GATE_ATTACK.into(),
+            Self::GateRelease => effect::GATE_RELEASE.into(),
+            Self::Gain => effect::GAIN.into(),
+        }
+    }
+
     /// `(最小, 最大, 步进)`，与 `dsp` 里的参数范围保持一致。
     fn range(self) -> (f32, f32, f32) {
         match self {
@@ -218,8 +238,36 @@ impl SlotParamsPanel {
         }
     }
 
-    fn field_row(&self, entry: &FieldSlider, cx: &App) -> AnyElement {
+    fn field_row(&self, entry: &FieldSlider, cx: &mut Context<Self>) -> AnyElement {
         let value = slider_number(&entry.state.read(cx).value()).unwrap_or_default();
+        let field = entry.field;
+        let owner = self.owner;
+        let slot_id = self.slot_id;
+        let mut trailing = h_flex().gap_1().items_center().child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(field.format(value)),
+        );
+        // 主总线还没有自己的子轨道（曲线无处可画），先不给入口。
+        if matches!(owner, SlotOwner::Track(_)) {
+            let param = field.automation_id();
+            trailing = trailing.child(
+                Button::new(format!("daw-slot-auto:{slot_id}:{param}"))
+                    .small()
+                    .compact()
+                    .ghost()
+                    .label("曲线")
+                    .tooltip("给这个参数建一条自动化曲线")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let view = this.view.clone();
+                        let _ = view.update(cx, |view, cx| {
+                            view.add_slot_automation_lane(owner, slot_id, &param, cx)
+                        });
+                        cx.notify();
+                    })),
+            );
+        }
         v_flex()
             .w_full()
             .gap_1()
@@ -227,13 +275,8 @@ impl SlotParamsPanel {
                 h_flex()
                     .w_full()
                     .justify_between()
-                    .child(div().text_xs().child(entry.field.label()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(entry.field.format(value)),
-                    ),
+                    .child(div().text_xs().child(field.label()))
+                    .child(trailing),
             )
             .child(Slider::new(&entry.state))
             .into_any_element()

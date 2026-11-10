@@ -173,7 +173,9 @@ impl TrackStream {
     /// 全部旁通时连逐帧循环都不进：既省 CPU，也保证「全旁通」的输出与
     /// 压根没挂效果时逐位一致（不因为多绕一圈浮点而变形）。
     pub(super) fn run_slots(&mut self, detector: Option<&[f32]>) {
-        if !self.slots.iter().any(|slot| slot.enabled) {
+        // 看「这一块是否真的启用」而不是槽自己的开关：自动化曲线可以临时打开
+        // 一个手动旁通的槽，那种情况也得进来跑。
+        if !self.slots.iter().any(|slot| slot.active_enabled()) {
             return;
         }
         let (buffer, slots) = (&mut self.buffer, &mut self.slots);

@@ -3,15 +3,18 @@
 //! 所有改工程的动作都走「压撤销 → 改曲线 → 同步引擎」三步，和片段编辑一致；
 //! 曲线点改完后整份 `SetProject` 下发，混音线程下一块就用上新形状。
 
+use std::time::Instant;
+
 use gpui_kit::*;
 
 use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN, value_at};
-use ngy_daw::project::{AutomationPoint, Curve, ParamTarget};
+use ngy_daw::project::{AutomationLane, AutomationPoint, Curve, ParamTarget};
 
+use super::super::mixer::SlotOwner;
 use super::super::view::PlayerView;
 use super::geometry::{
-    HIT_RADIUS, curve_from_alt_y, default_value, frames_to_x, nearest_point_x, x_to_frames,
-    y_to_value,
+    HIT_RADIUS, curve_from_alt_y, default_value, frames_to_x, nearest_point_x, param_label,
+    x_to_frames, y_to_value,
 };
 use super::types::{AutoPointDrag, PointDrop};
 
@@ -20,11 +23,12 @@ impl PlayerView {
     ///
     /// 轨道头与画布都调它，两列才会逐行同高。
     pub(crate) fn automation_row_lanes(&self, track_id: u64) -> Vec<Option<u64>> {
+        // 轨道级与槽级曲线一起列：同一条轨上的效果参数曲线也该有自己的行。
         let ids: Vec<u64> = self
             .project
             .automation
             .iter()
-            .filter(|lane| lane.target.owner_id == track_id && lane.target.slot_id == 0)
+            .filter(|lane| lane.target.owner_id == track_id)
             .map(|lane| lane.id)
             .collect();
         if ids.is_empty() {
@@ -62,6 +66,77 @@ impl PlayerView {
             .add_automation(ParamTarget::track_param(track_id, param));
         self.sync_project();
         cx.notify();
+    }
+
+    /// 给效果槽的一个参数建曲线，并展开这条轨的子轨道。
+    ///
+    /// 新曲线先落一个中立值的点：空曲线既听不出差别也看不见，用户无从下手。
+    /// 主总线还没有自己的子轨道，先只提示、不建。
+    pub(in crate::ui::player_view) fn add_slot_automation_lane(
+        &mut self,
+        owner: SlotOwner,
+        slot_id: u64,
+        param: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let SlotOwner::Track(track_id) = owner else {
+            self.daw_notice = Some(("主总线的效果参数暂不支持自动化曲线".into(), Instant::now()));
+            cx.notify();
+            return;
+        };
+        let existing = self.project.automation.iter().position(|lane| {
+            lane.target.owner_id == track_id
+                && lane.target.slot_id == slot_id
+                && lane.target.param_id == param
+        });
+        let lane_index = match existing {
+            Some(index) => index,
+            None => {
+                self.push_undo();
+                self.project
+                    .add_automation(ParamTarget::slot_param(track_id, slot_id, param));
+                let index = self.project.automation.len() - 1;
+                let value = default_value(param);
+                let lane = &mut self.project.automation[index];
+                lane.points.push(AutomationPoint::new(0, value));
+                self.sync_project();
+                index
+            }
+        };
+        self.automation_open.insert(track_id);
+        self.automation_selected = Some((self.project.automation[lane_index].id, 0));
+        if existing.is_none() {
+            self.daw_notice = Some((
+                format!("已给「{}」建好曲线", param_label(param)),
+                Instant::now(),
+            ));
+        }
+        cx.notify();
+    }
+
+    /// 子轨道标题。槽级曲线带上效果类型：同一条轨上两个槽的曲线光看参数名分不清。
+    pub(crate) fn automation_lane_title(&self, lane: &AutomationLane) -> String {
+        let name = param_label(&lane.target.param_id);
+        if lane.target.slot_id == 0 {
+            return name;
+        }
+        let kind = self
+            .project
+            .tracks
+            .iter()
+            .find(|track| track.id == lane.target.owner_id)
+            .and_then(|track| {
+                track
+                    .effects
+                    .iter()
+                    .find(|slot| slot.id == lane.target.slot_id)
+            })
+            .map(|slot| slot.kind.label());
+        match kind {
+            Some(kind) => format!("{kind} · {name}"),
+            // 槽被删了：曲线还在（工程里存着），照旧按参数名显示。
+            None => name,
+        }
     }
 
     /// 窗口 x → 画布内 x。和标尺点击用同一套滚动换算，长工程里不会点偏。

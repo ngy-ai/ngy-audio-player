@@ -27,6 +27,13 @@ pub(super) struct SlotStream {
     latency_frames: u32,
     /// 参数改过、还没套进 `chain`。
     dirty: bool,
+    /// 自动化这一块给的覆盖值（参数编号, 值）。混音器每块开头清空重填。
+    ///
+    /// 覆盖值不写进 `params`：曲线被关掉 / 删掉之后参数要立刻回到手动值，
+    /// 和推子 / 声像的 `auto_gain_db` 是同一套语义。
+    auto: Vec<(u32, f32)>,
+    /// 自动化覆盖的旁通开关。`None` 表示用槽自己的值。
+    auto_enabled: Option<bool>,
 }
 
 impl SlotStream {
@@ -41,6 +48,9 @@ impl SlotStream {
             sidechain: None,
             latency_frames: slot.latency_frames,
             dirty: true,
+            // 常见的自动化曲线不会超过几条，先留够容量，混音线程里不再扩容。
+            auto: Vec::with_capacity(4),
+            auto_enabled: None,
         };
         stream.apply();
         stream
@@ -89,7 +99,7 @@ impl SlotStream {
         right: f32,
         detector: Option<(f32, f32)>,
     ) -> (f32, f32) {
-        if !self.enabled {
+        if !self.active_enabled() {
             return (left, right);
         }
         let sidechain = if self.sidechain.is_some() {
@@ -105,53 +115,98 @@ impl SlotStream {
         }
     }
 
-    /// 参数快照里的值。`index` 见 [`effect_param`]。
+    /// 参数快照里的值（手动值）。`index` 见 [`effect_param`]。
+    ///
+    /// 值没变就直接返回：自动化写入路径会每块都调一次，不能让系数每块重算。
     pub(super) fn set_param(&mut self, index: u32, value: f32) {
-        match index {
-            effect_param::ENABLED => self.enabled = value >= 0.5,
-            effect_param::THRESHOLD => self.params.threshold_db = value,
-            effect_param::RATIO => self.params.ratio = value,
-            effect_param::ATTACK => self.params.attack_ms = value,
-            effect_param::RELEASE => self.params.release_ms = value,
-            effect_param::MAKEUP => self.params.makeup_db = value,
-            effect_param::LIMITER => self.params.limiter = value >= 0.5,
-            effect_param::GATE_THRESHOLD => self.params.gate_threshold_db = value,
-            effect_param::GATE_RANGE => self.params.gate_range_db = value,
-            effect_param::GATE_ATTACK => self.params.gate_attack_ms = value,
-            effect_param::GATE_RELEASE => self.params.gate_release_ms = value,
-            effect_param::GAIN => self.params.gain_db = value,
-            index if index >= effect_param::EQ_BAND_BASE => {
-                let band = (index - effect_param::EQ_BAND_BASE) as usize;
-                if let Some(gain) = self.params.eq.get_mut(band) {
-                    *gain = value;
-                } else {
-                    return;
-                }
-            }
-            _ => return,
+        let value = normalize_param(index, value);
+        if self.param(index) == Some(value) {
+            return;
+        }
+        if index == effect_param::ENABLED {
+            self.enabled = value >= 0.5;
+        } else if !write_param(&mut self.params, index, value) {
+            return;
         }
         self.dirty = true;
     }
 
+    /// 手动值（工程值或拖动中的快照值），不含自动化覆盖。录制时读它。
+    pub(super) fn param(&self, index: u32) -> Option<f32> {
+        match index {
+            effect_param::ENABLED => Some(f32::from(u8::from(self.enabled))),
+            _ => read_param(&self.params, index),
+        }
+    }
+
+    /// 自动化这一块的值。不写进 `params`，清掉就回到手动值。
+    pub(super) fn set_auto(&mut self, index: u32, value: f32) {
+        if index == effect_param::ENABLED {
+            let enabled = value >= 0.5;
+            if self.auto_enabled != Some(enabled) {
+                self.auto_enabled = Some(enabled);
+                self.dirty = true;
+            }
+            return;
+        }
+        // 未知编号 / 旁通在这里没处放：认不出来就别每块都记一笔。
+        let value = normalize_param(index, value);
+        if read_param(&self.params, index).is_none() {
+            return;
+        }
+        match self.auto.iter_mut().find(|(known, _)| *known == index) {
+            Some(entry) => {
+                if entry.1 != value {
+                    entry.1 = value;
+                    self.dirty = true;
+                }
+            }
+            None => {
+                self.auto.push((index, value));
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// 清掉上一块的自动化覆盖值。混音器每块开头调一次。
+    pub(super) fn clear_auto(&mut self) {
+        if self.auto.is_empty() && self.auto_enabled.is_none() {
+            return;
+        }
+        self.auto.clear();
+        self.auto_enabled = None;
+        self.dirty = true;
+    }
+
+    /// 这一块到底要不要跑效果：自动化覆盖优先于槽自己的旁通开关。
+    pub(super) fn active_enabled(&self) -> bool {
+        self.auto_enabled.unwrap_or(self.enabled)
+    }
+
     fn apply(&mut self) {
         self.dirty = false;
-        self.gain = db_to_factor(self.params.gain_db);
+        // 自动化值叠在手动值上；没有覆盖时就是 `params` 本身。
+        let mut params = self.params;
+        for (index, value) in &self.auto {
+            write_param(&mut params, *index, *value);
+        }
+        self.gain = db_to_factor(params.gain_db);
         let settings = match self.kind {
             EffectKind::Eq => FxSettings {
                 enabled: true,
-                eq: self.params.eq,
+                eq: params.eq,
                 ..Default::default()
             },
             EffectKind::Compressor => FxSettings {
                 enabled: true,
                 compressor: CompressorSettings {
                     enabled: true,
-                    threshold_db: self.params.threshold_db,
-                    ratio: self.params.ratio,
-                    attack_ms: self.params.attack_ms,
-                    release_ms: self.params.release_ms,
-                    makeup_db: self.params.makeup_db,
-                    limiter: self.params.limiter,
+                    threshold_db: params.threshold_db,
+                    ratio: params.ratio,
+                    attack_ms: params.attack_ms,
+                    release_ms: params.release_ms,
+                    makeup_db: params.makeup_db,
+                    limiter: params.limiter,
                 },
                 ..Default::default()
             },
@@ -159,10 +214,10 @@ impl SlotStream {
                 enabled: true,
                 gate: GateSettings {
                     enabled: true,
-                    threshold_db: self.params.gate_threshold_db,
-                    range_db: self.params.gate_range_db,
-                    attack_ms: self.params.gate_attack_ms,
-                    release_ms: self.params.gate_release_ms,
+                    threshold_db: params.gate_threshold_db,
+                    range_db: params.gate_range_db,
+                    attack_ms: params.gate_attack_ms,
+                    release_ms: params.gate_release_ms,
                 },
                 ..Default::default()
             },
@@ -171,6 +226,64 @@ impl SlotStream {
         };
         self.chain.apply(&settings);
     }
+}
+
+/// 布尔量在快照里也是 f32：曲线给 0.7 和 1.0 都算「开」，先归一化再比较，
+/// 否则同一个「开」会每块都让系数重算一次。
+fn normalize_param(index: u32, value: f32) -> f32 {
+    match index {
+        effect_param::ENABLED | effect_param::LIMITER => f32::from(u8::from(value >= 0.5)),
+        _ => value,
+    }
+}
+
+/// 从 `EffectParams` 读一个参数。旁通开关不在里面（见 `SlotStream::enabled`）。
+fn read_param(params: &EffectParams, index: u32) -> Option<f32> {
+    Some(match index {
+        effect_param::LIMITER => f32::from(u8::from(params.limiter)),
+        effect_param::THRESHOLD => params.threshold_db,
+        effect_param::RATIO => params.ratio,
+        effect_param::ATTACK => params.attack_ms,
+        effect_param::RELEASE => params.release_ms,
+        effect_param::MAKEUP => params.makeup_db,
+        effect_param::GATE_THRESHOLD => params.gate_threshold_db,
+        effect_param::GATE_RANGE => params.gate_range_db,
+        effect_param::GATE_ATTACK => params.gate_attack_ms,
+        effect_param::GATE_RELEASE => params.gate_release_ms,
+        effect_param::GAIN => params.gain_db,
+        index if index >= effect_param::EQ_BAND_BASE => *params
+            .eq
+            .get((index - effect_param::EQ_BAND_BASE) as usize)?,
+        _ => return None,
+    })
+}
+
+/// 写一个参数。旁通开关不在 `EffectParams` 上，交给调用方。
+fn write_param(params: &mut EffectParams, index: u32, value: f32) -> bool {
+    match index {
+        effect_param::LIMITER => params.limiter = value >= 0.5,
+        effect_param::THRESHOLD => params.threshold_db = value,
+        effect_param::RATIO => params.ratio = value,
+        effect_param::ATTACK => params.attack_ms = value,
+        effect_param::RELEASE => params.release_ms = value,
+        effect_param::MAKEUP => params.makeup_db = value,
+        effect_param::GATE_THRESHOLD => params.gate_threshold_db = value,
+        effect_param::GATE_RANGE => params.gate_range_db = value,
+        effect_param::GATE_ATTACK => params.gate_attack_ms = value,
+        effect_param::GATE_RELEASE => params.gate_release_ms = value,
+        effect_param::GAIN => params.gain_db = value,
+        index if index >= effect_param::EQ_BAND_BASE => {
+            let Some(gain) = params
+                .eq
+                .get_mut((index - effect_param::EQ_BAND_BASE) as usize)
+            else {
+                return false;
+            };
+            *gain = value;
+        }
+        _ => return false,
+    }
+    true
 }
 
 #[cfg(test)]

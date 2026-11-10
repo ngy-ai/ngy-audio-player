@@ -13,6 +13,42 @@ pub const PARAM_GAIN: &str = "gain";
 /// 轨道声像的参数名。
 pub const PARAM_PAN: &str = "pan";
 
+/// 效果槽参数的稳定名字。
+///
+/// 工程文件里存字符串（删槽、换效果类型都不会让曲线指到别的参数），混音线程
+/// 每块求值时用 [`crate::engine::params::effect_param`] 的编号。两边靠
+/// `effect_param::index_of` / `name_of` 对应，认不出来的名字按「没写自动化」处理。
+///
+/// 注意 `GAIN` 与轨道级 [`PARAM_GAIN`] 同名：槽参数靠 `ParamTarget::slot_id`
+/// 区分，名字本身不必带前缀。
+pub mod effect {
+    pub const ENABLED: &str = "enabled";
+    pub const THRESHOLD: &str = "threshold";
+    pub const RATIO: &str = "ratio";
+    pub const ATTACK: &str = "attack";
+    pub const RELEASE: &str = "release";
+    pub const MAKEUP: &str = "makeup";
+    pub const LIMITER: &str = "limiter";
+    pub const GATE_THRESHOLD: &str = "gate.threshold";
+    pub const GATE_RANGE: &str = "gate.range";
+    pub const GATE_ATTACK: &str = "gate.attack";
+    pub const GATE_RELEASE: &str = "gate.release";
+    /// 纯增益效果的增益（dB）。
+    pub const GAIN: &str = "gain";
+    /// EQ 段名的前缀：第 `n` 段是 `eq.<n>`。
+    const EQ_PREFIX: &str = "eq.";
+
+    /// EQ 第 `band` 段的参数名。
+    pub fn eq_band(band: usize) -> String {
+        format!("{EQ_PREFIX}{band}")
+    }
+
+    /// `eq.<n>` → `n`。别的名字返回 `None`。
+    pub fn band_of(name: &str) -> Option<usize> {
+        name.strip_prefix(EQ_PREFIX)?.parse().ok()
+    }
+}
+
 /// 求 `lane` 在 `position` 处的参数值。
 ///
 /// 空曲线返回 `None`：没有点就是没有自动化，调用方要回落到参数的手动值，

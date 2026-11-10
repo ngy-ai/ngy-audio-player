@@ -61,7 +61,7 @@ impl MasterStream {
     /// 处理一整块（`out` 是 2 声道交错样本），末尾按软限幅开关收尾。
     pub(super) fn process(&mut self, out: &mut [f32]) {
         // 全旁通时连逐帧循环都不进，输出与「没接主链」逐位一致。
-        if self.slots.iter().any(|slot| slot.enabled) {
+        if self.slots.iter().any(|slot| slot.active_enabled()) {
             for slot in &mut self.slots {
                 slot.prepare();
             }

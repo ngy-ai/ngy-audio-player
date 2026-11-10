@@ -3,9 +3,12 @@
 //! 这里不碰 GPUI 元素，全部是可单测的纯函数。曲线采样调的是
 //! [`ngy_daw::automation::value_at`]，界面不另写插值。
 
-use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN, value_at};
-use ngy_daw::project::{AutomationLane, Curve, MAX_GAIN_DB, MIN_GAIN_DB};
-use ngy_daw::time::{Frames, frames_to_seconds, seconds_to_frames};
+use ngy_audio_engine::dsp::EQ_RANGE_DB;
+use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN, effect, value_at};
+use ngy_daw::project::{AutomationLane, Curve, EffectParams, MAX_GAIN_DB, MIN_GAIN_DB};
+use ngy_daw::time::{Frames, frames_to_seconds};
+
+use super::super::timeline::frames_at_pixels;
 
 /// 一条子轨道的高度。轨道头与画布必须用同一个值，否则两列从第二条轨起错行。
 pub(crate) const LANE_HEIGHT: f32 = 60.0;
@@ -24,29 +27,61 @@ pub(super) fn frames_to_x(frames: Frames, rate: u32, zoom: f32) -> f32 {
 }
 
 pub(super) fn x_to_frames(x: f32, rate: u32, zoom: f32) -> Frames {
-    seconds_to_frames((x.max(0.0) / zoom.max(1.0)) as f64, rate)
+    // 与时间线共用同一份换算：坏缩放的处理不能两处各写一套。
+    frames_at_pixels(x, zoom, rate)
 }
 
-/// 这个参数在子轨道里画成多高的一段。增益用推子同一套 dB 范围，声像固定 ±1，
-/// 其它参数按现有点自适应：没见过的参数不该被硬塞进增益的刻度里。
+/// 这个参数在子轨道里画成多高的一段。
+///
+/// 轨道级增益用推子同一套 dB 范围，声像固定 ±1；效果槽参数各有固定量程
+/// （见 [`effect_range`]），认不出来的名字按现有点自适应——手改工程写了未知
+/// 参数时也不该把曲线硬塞进增益的刻度里。
 pub(super) fn value_range(lane: &AutomationLane) -> (f32, f32) {
-    match lane.target.param_id.as_str() {
-        PARAM_GAIN => (MIN_GAIN_DB, MAX_GAIN_DB),
-        PARAM_PAN => (-1.0, 1.0),
-        _ => {
-            let mut min = f32::INFINITY;
-            let mut max = f32::NEG_INFINITY;
-            for point in &lane.points {
-                min = min.min(point.value);
-                max = max.max(point.value);
-            }
-            if !min.is_finite() || !max.is_finite() {
-                return (-1.0, 1.0);
-            }
-            let pad = ((max - min) * 0.1).max(0.5);
-            (min - pad, max + pad)
-        }
+    let param = lane.target.param_id.as_str();
+    // `gain` 在轨道级是推子、在槽级是效果增益，量程不同：先按槽区分。
+    if lane.target.slot_id == 0 && param == PARAM_GAIN {
+        return (MIN_GAIN_DB, MAX_GAIN_DB);
     }
+    if param == PARAM_PAN {
+        return (-1.0, 1.0);
+    }
+    if let Some(range) = effect_range(param) {
+        return range;
+    }
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    for point in &lane.points {
+        min = min.min(point.value);
+        max = max.max(point.value);
+    }
+    if !min.is_finite() || !max.is_finite() {
+        return (-1.0, 1.0);
+    }
+    let pad = ((max - min) * 0.1).max(0.5);
+    (min - pad, max + pad)
+}
+
+/// 效果槽参数的固定量程。
+///
+/// 与 [`crate::ui::player_view::mixer::params`] 里滑块用的是同一份区间：
+/// 曲线画到顶 / 到底就该是滑块的两端，不然「拖到底」在界面上看起来没到头。
+fn effect_range(param: &str) -> Option<(f32, f32)> {
+    Some(match param {
+        effect::ENABLED | effect::LIMITER => (0.0, 1.0),
+        effect::THRESHOLD => (-60.0, 0.0),
+        effect::RATIO => (1.0, 20.0),
+        effect::ATTACK => (0.1, 200.0),
+        effect::RELEASE => (5.0, 2_000.0),
+        effect::MAKEUP => (0.0, 24.0),
+        effect::GATE_THRESHOLD => (-80.0, 0.0),
+        effect::GATE_RANGE => (0.0, 60.0),
+        effect::GATE_ATTACK => (0.1, 100.0),
+        effect::GATE_RELEASE => (5.0, 2_000.0),
+        // 槽里的 `gain` 是插件的增益（±24 dB），不是推子的 ±60 dB。
+        effect::GAIN => (-24.0, 24.0),
+        _ if effect::band_of(param).is_some() => (-EQ_RANGE_DB, EQ_RANGE_DB),
+        _ => return None,
+    })
 }
 
 /// 值 → 子轨道内的像素 y（0 在顶）。
@@ -115,11 +150,26 @@ pub(super) fn curve_from_alt_y(y: f32) -> Curve {
     }
 }
 
-pub(super) fn param_label(param: &str) -> &'static str {
+/// 子轨道头上显示的名字。效果槽参数与混音器里的滑块沿用同一套叫法。
+pub(super) fn param_label(param: &str) -> String {
     match param {
-        PARAM_GAIN => "增益",
-        PARAM_PAN => "声像",
-        _ => "参数",
+        PARAM_GAIN => "增益".into(),
+        PARAM_PAN => "声像".into(),
+        effect::ENABLED => "效果开关".into(),
+        effect::THRESHOLD => "阈值".into(),
+        effect::RATIO => "比率".into(),
+        effect::ATTACK => "启动".into(),
+        effect::RELEASE => "释放".into(),
+        effect::MAKEUP => "补偿".into(),
+        effect::LIMITER => "限幅".into(),
+        effect::GATE_THRESHOLD => "门限".into(),
+        effect::GATE_RANGE => "门范围".into(),
+        effect::GATE_ATTACK => "门启动".into(),
+        effect::GATE_RELEASE => "门释放".into(),
+        _ => match effect::band_of(param) {
+            Some(band) => format!("EQ {}", band + 1),
+            None => "参数".into(),
+        },
     }
 }
 
@@ -133,8 +183,29 @@ pub(super) fn curve_label(curve: Curve) -> &'static str {
 
 /// 曲线上还没有值时，新点落在这个参数的中立值上。
 ///
-/// 目前支持的增益（0 dB）与声像（居中）中立值都是 0；参数留着是为了以后接
-/// 效果槽参数时不用改所有调用点。
-pub(super) fn default_value(_param: &str) -> f32 {
-    0.0
+/// 增益（0 dB）与声像（居中）都是 0；效果参数取工程默认值，例如 EQ 段是 0 dB、
+/// 压缩器阈值是 `EffectParams::default()` 里的那个数——不能一律给 0（比率 0 是
+/// 非法值，压限器会算出 NaN）。
+pub(super) fn default_value(param: &str) -> f32 {
+    if param == PARAM_GAIN || param == PARAM_PAN {
+        return 0.0;
+    }
+    let params = EffectParams::default();
+    match param {
+        effect::ENABLED => 1.0,
+        effect::THRESHOLD => params.threshold_db,
+        effect::RATIO => params.ratio,
+        effect::ATTACK => params.attack_ms,
+        effect::RELEASE => params.release_ms,
+        effect::MAKEUP => params.makeup_db,
+        effect::LIMITER => f32::from(u8::from(params.limiter)),
+        effect::GATE_THRESHOLD => params.gate_threshold_db,
+        effect::GATE_RANGE => params.gate_range_db,
+        effect::GATE_ATTACK => params.gate_attack_ms,
+        effect::GATE_RELEASE => params.gate_release_ms,
+        _ => match effect::band_of(param) {
+            Some(band) => params.eq.get(band).copied().unwrap_or(0.0),
+            None => 0.0,
+        },
+    }
 }

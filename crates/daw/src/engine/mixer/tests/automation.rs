@@ -145,12 +145,12 @@ fn automation_does_not_grow_the_block_buffer() {
 
 #[test]
 fn an_unknown_parameter_name_is_ignored() {
-    // 效果槽参数名还没统一：认不出来就按「没写自动化」处理，不要瞎猜。
+    // 手改工程写错一个名字：认不出来就按「没写自动化」处理，不要瞎猜。
     let (mut project, track) = project(-6.0);
     let slot = project
         .add_effect(track, crate::project::EffectKind::Eq)
         .unwrap();
-    project.add_automation(ParamTarget::slot_param(track, slot, "eq.0"));
+    project.add_automation(ParamTarget::slot_param(track, slot, "nonsense"));
     project.automation[0].points = vec![AutomationPoint::new(0, -30.0)];
 
     let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
@@ -158,4 +158,37 @@ fn an_unknown_parameter_name_is_ignored() {
 
     let expected = fader_factor(-6.0);
     assert!((left_gain(&mixer) - expected).abs() < 1e-6);
+}
+
+#[test]
+fn a_slot_curve_overrides_the_stored_param_and_restores_it() {
+    use crate::project::{EffectKind, db_to_factor};
+
+    let (mut project, track) = project(0.0);
+    let slot = project.add_effect(track, EffectKind::Gain).unwrap();
+    project.track_mut(track).unwrap().effects[0].params.gain_db = 6.0;
+    // 槽级曲线参数名与轨道级同名（`gain`），靠 `slot_id` 区分。
+    project.add_automation(ParamTarget::slot_param(track, slot, "gain"));
+    project.automation[0].points = vec![AutomationPoint::new(0, -6.0)];
+
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mix_once(&mut mixer);
+    // 空轨没有信号，直接问槽要处理结果：-6 dB 的曲线要盖过槽里的 +6 dB。
+    let (left, _) = mixer.tracks[0].slots[0].process(1.0, 1.0, None);
+    let expected = db_to_factor(-6.0);
+    assert!(
+        (left - expected).abs() < 1e-5,
+        "槽参数应当跟着曲线走：期望 {expected}，实际 {left}"
+    );
+
+    // 关掉自动化：槽参数回到工程里的手动值，不能停在曲线最后的位置。
+    project.automation[0].mode = AutomationMode::Off;
+    assert!(mixer.update_from(&project));
+    mix_once(&mut mixer);
+    let (left, _) = mixer.tracks[0].slots[0].process(1.0, 1.0, None);
+    let expected = db_to_factor(6.0);
+    assert!(
+        (left - expected).abs() < 1e-5,
+        "关掉曲线之后要回到手动值 {expected}，实际 {left}"
+    );
 }

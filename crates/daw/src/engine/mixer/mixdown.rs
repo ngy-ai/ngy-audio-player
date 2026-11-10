@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use crate::automation::{self, PARAM_GAIN, PARAM_PAN};
-use crate::engine::params::{MASTER_OWNER, ParamKind, ParamSnapshot};
+use crate::engine::params::{MASTER_OWNER, ParamKind, ParamSnapshot, effect_param};
 use crate::project::{AutomationLane, AutomationMode, Project, send_factor};
 use crate::time::Frames;
 
@@ -164,6 +164,9 @@ impl Mixer {
         for track in &mut self.tracks {
             track.auto_gain_db = None;
             track.auto_pan = None;
+            for slot in &mut track.slots {
+                slot.clear_auto();
+            }
         }
         for (index, track) in self.tracks.iter_mut().enumerate() {
             track.refresh_gains(self.audible[index]);
@@ -172,8 +175,8 @@ impl Mixer {
 
     /// 取这一块要写进曲线的参数值，清空后填进 `out`。
     ///
-    /// 只认轨道级推子 / 声像：效果槽参数名还没统一，录下来也没处放，
-    /// 认不出来就跳过，和求值那边保持一致。
+    /// 轨道级认推子 / 声像，槽级按 `effect_param::index_of` 找编号：
+    /// 认不出来的名字跳过（手改工程写错了，宁可这条曲线不录）。
     pub(crate) fn write_values(&self, out: &mut Vec<(u64, f32)>) {
         out.clear();
         for &lane_id in &self.write_armed {
@@ -187,10 +190,27 @@ impl Mixer {
             else {
                 continue;
             };
-            let value = match lane.target.param_id.as_str() {
-                PARAM_GAIN => track.gain_db,
-                PARAM_PAN => track.pan,
-                _ => continue,
+            let value = if lane.target.slot_id == 0 {
+                match lane.target.param_id.as_str() {
+                    PARAM_GAIN => track.gain_db,
+                    PARAM_PAN => track.pan,
+                    _ => continue,
+                }
+            } else {
+                let Some(index) = effect_param::index_of(&lane.target.param_id) else {
+                    continue;
+                };
+                let Some(slot) = track
+                    .slots
+                    .iter()
+                    .find(|slot| slot.id == lane.target.slot_id)
+                else {
+                    continue;
+                };
+                let Some(value) = slot.param(index) else {
+                    continue;
+                };
+                value
             };
             out.push((lane_id, value));
         }
@@ -295,10 +315,13 @@ impl Mixer {
         self.lanes = project.automation.clone();
         self.automation_active = self.lanes.iter().any(active_lane);
         // 曲线换过之后先清掉上一块的覆盖值：自动化被关掉或被删掉时，
-        // 残留的覆盖值会让推子永远停在上一次的自动化值上。
+        // 残留的覆盖值会让推子 / 效果参数永远停在上一次的自动化值上。
         for track in &mut self.tracks {
             track.auto_gain_db = None;
             track.auto_pan = None;
+            for slot in &mut track.slots {
+                slot.clear_auto();
+            }
         }
         // 清了覆盖值就得重算系数：否则推子还停在上一块自动化算出来的位置上。
         for (index, track) in self.tracks.iter_mut().enumerate() {
@@ -487,9 +510,12 @@ impl Mixer {
         for track in &mut self.tracks {
             track.auto_gain_db = None;
             track.auto_pan = None;
+            for slot in &mut track.slots {
+                slot.clear_auto();
+            }
         }
         for lane in &self.lanes {
-            // 正在写入的曲线这一块由推子接管，不回放旧点。
+            // 正在写入的曲线这一块由推子 / 滑块接管，不回放旧点。
             if !active_lane(lane) || self.write_armed.contains(&lane.id) {
                 continue;
             }
@@ -504,15 +530,31 @@ impl Mixer {
             else {
                 continue;
             };
-            match lane.target.param_id.as_str() {
-                PARAM_GAIN => track.auto_gain_db = Some(value),
-                PARAM_PAN => track.auto_pan = Some(value),
-                // 效果槽参数的名字还没统一（接界面的那一步再定），认不出来就不猜。
-                _ => {}
+            if lane.target.slot_id == 0 {
+                match lane.target.param_id.as_str() {
+                    PARAM_GAIN => track.auto_gain_db = Some(value),
+                    PARAM_PAN => track.auto_pan = Some(value),
+                    _ => {}
+                }
+                continue;
             }
+            // 槽级参数：名字换成编号，只对真正存在的槽生效。认不出来就跳过，
+            // 不让一条写错名字的曲线把整份自动化拖停。
+            let Some(index) = effect_param::index_of(&lane.target.param_id) else {
+                continue;
+            };
+            let Some(slot) = track
+                .slots
+                .iter_mut()
+                .find(|slot| slot.id == lane.target.slot_id)
+            else {
+                continue;
+            };
+            slot.set_auto(index, value);
         }
         // dB → 线性只在 `refresh_gains` 里算，自动化值走的是同一条路，
-        // 不会出现「界面按一种换算、自动化为另一种」。
+        // 不会出现「界面按一种换算、自动化为另一种」。槽参数的系数在
+        // `run_slots` 的 `prepare()` 里重算，同一块内生效。
         for (index, track) in self.tracks.iter_mut().enumerate() {
             track.refresh_gains(self.audible[index]);
         }
@@ -521,10 +563,10 @@ impl Mixer {
 
 /// 这条曲线这一块要不要参与求值。
 ///
-/// 效果槽参数（`slot_id != 0`）先跳过：参数名还没统一，此时硬猜会把曲线画在
-/// 一个不存在的参数上，用户看到的和听到的就对不上了。
+/// 只按模式判断：参数名认不出来的情况在 `apply_automation` 里逐条跳过——
+/// 手改工程写错一个名字，不该让其它轨道 / 参数的自动化一起停摆。
 fn active_lane(lane: &AutomationLane) -> bool {
-    lane.mode != AutomationMode::Off && lane.target.slot_id == 0
+    lane.mode != AutomationMode::Off
 }
 
 /// 算拓扑序与下游表。

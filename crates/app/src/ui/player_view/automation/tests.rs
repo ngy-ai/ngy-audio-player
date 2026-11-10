@@ -1,7 +1,8 @@
 //! 子轨道的几何单测：界面折线必须和求值函数逐点一致。
 
+use ngy_audio_engine::dsp::EQ_RANGE_DB;
 use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN, value_at};
-use ngy_daw::project::{AutomationLane, AutomationPoint, Curve, ParamTarget};
+use ngy_daw::project::{AutomationLane, AutomationPoint, Curve, EffectParams, ParamTarget};
 use ngy_daw::time::seconds_to_frames;
 
 use super::geometry::*;
@@ -107,6 +108,36 @@ fn alt_drag_maps_vertical_position_to_three_curves() {
     assert_eq!(curve_from_alt_y(top), Curve::Hold);
     assert_eq!(curve_from_alt_y(middle), Curve::Linear);
     assert_eq!(curve_from_alt_y(bottom), Curve::Exponential);
+}
+
+#[test]
+fn slot_params_use_the_mixer_scale_and_the_neutral_value() {
+    // 量程与混音器滑块一致：曲线画到顶就是滑块满格。
+    let threshold = lane("threshold", &[(0, -18.0, Curve::Linear)]);
+    assert_eq!(value_range(&threshold), (-60.0, 0.0));
+    assert_eq!(
+        default_value("threshold"),
+        EffectParams::default().threshold_db,
+        "新点要落在工程默认值上"
+    );
+
+    // EQ 段按 ±EQ_RANGE_DB，不能退化成「按现有点自适应」。
+    let eq = lane("eq.3", &[(0, 0.0, Curve::Linear)]);
+    assert_eq!(value_range(&eq), (-EQ_RANGE_DB, EQ_RANGE_DB));
+    assert_eq!(param_label("eq.3"), "EQ 4", "段号从 1 数起");
+
+    // 比率给 0 会让压限器算出 NaN，中立值必须在合法区间里。
+    assert!(default_value("ratio") >= 1.0);
+    assert_eq!(param_label("nonsense"), "参数", "认不出来的名字要有兜底");
+
+    // 同名 `gain`：轨道级是推子（±60 dB），槽级是插件增益（±24 dB）。
+    let mut slot_gain = lane("gain", &[(0, 0.0, Curve::Linear)]);
+    slot_gain.target = ParamTarget::slot_param(7, 2, "gain");
+    assert_eq!(value_range(&slot_gain), (-24.0, 24.0));
+    assert_eq!(
+        value_range(&lane("gain", &[])),
+        (ngy_daw::project::MIN_GAIN_DB, ngy_daw::project::MAX_GAIN_DB)
+    );
 }
 
 #[test]
