@@ -226,6 +226,9 @@ pub struct PlayerView {
     pub(super) mixer_master_gain: Option<Entity<SliderState>>,
     /// 正在拖的混音器控件。一次拖动只压一步撤销，松手才清。
     pub(super) mixer_drag: Option<(u64, MixerParam)>,
+    /// 正在拖的效果槽参数（槽 id, 参数编号, 是否开了自动化录制）。
+    /// 第三项决定松手时的撤销快照从哪儿来：录制压过就不再重复压。
+    pub(super) slot_param_drag: Option<(u64, u32, bool)>,
     /// 混音器的横向滚动位置。
     pub(super) mixer_scroll: ScrollHandle,
     /// 混音器每轨 / 主总线的电平表显示状态（峰值、保持、削波）。
@@ -510,6 +513,7 @@ impl PlayerView {
             mixer_sliders: HashMap::new(),
             mixer_master_gain: None,
             mixer_drag: None,
+            slot_param_drag: None,
             mixer_scroll: ScrollHandle::new(),
             mixer_meter: MeterDisplay::default(),
             tick_span: Rc::new(Cell::new(TICK)),

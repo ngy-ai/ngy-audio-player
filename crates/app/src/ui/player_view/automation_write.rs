@@ -84,6 +84,52 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// 子轨道行头上的模式按钮：关 → 只读 → 触摸 → 写入 → 关。
+    ///
+    /// 槽级曲线没有轨道头右键菜单可用（那套菜单按 `gain` / `pan` 找曲线），
+    /// 模式切换只能放在曲线自己的行头上。
+    pub(super) fn cycle_automation_lane_mode(&mut self, lane_id: u64, cx: &mut Context<Self>) {
+        let Some(current) = self
+            .project
+            .automation
+            .iter()
+            .find(|lane| lane.id == lane_id)
+            .map(|lane| lane.mode)
+        else {
+            return;
+        };
+        let next = match current {
+            AutomationMode::Off => AutomationMode::Read,
+            AutomationMode::Read => AutomationMode::Touch,
+            AutomationMode::Touch => AutomationMode::Write,
+            AutomationMode::Write => AutomationMode::Off,
+            // `Latch` 只存不录：切回只读，别停在一个假状态上。
+            AutomationMode::Latch => AutomationMode::Read,
+        };
+        self.push_undo();
+        if let Some(lane) = self
+            .project
+            .automation
+            .iter_mut()
+            .find(|lane| lane.id == lane_id)
+        {
+            lane.mode = next;
+        }
+        // 正在录这条曲线、又切出了写入模式：立刻收笔。
+        let stopped = matches!(next, AutomationMode::Touch | AutomationMode::Write);
+        if !stopped
+            && self
+                .automation_write
+                .as_ref()
+                .is_some_and(|session| session.lane == lane_id)
+        {
+            self.finish_automation_write(cx);
+        }
+        self.sync_project();
+        self.daw_notice = Some((format!("自动化：{}", next.label()), Instant::now()));
+        cx.notify();
+    }
+
     /// 这次拖动要不要录：曲线存在、模式是触摸 / 写入，而且确实在播。
     ///
     /// 不播时混音线程不在混音、也就不会采样：这时候开录只会白占一个会话，
@@ -100,6 +146,34 @@ impl PlayerView {
             .automation
             .iter()
             .find(|lane| is_target(lane, track_id, param))?;
+        matches!(lane.mode, AutomationMode::Touch | AutomationMode::Write).then_some(lane.id)
+    }
+
+    /// 槽参数的写入目标：曲线存在、模式是触摸 / 写入，而且还在播。
+    ///
+    /// 和轨道级的 [`Self::automation_record_lane`] 是同一条规则，只是多带了槽 id。
+    pub(super) fn automation_record_lane_slot(
+        &self,
+        track_id: u64,
+        slot_id: u64,
+        param: &str,
+    ) -> Option<u64> {
+        self.daw.as_ref().filter(|engine| engine.is_playing())?;
+        self.automation_record_target_slot(track_id, slot_id, param)
+    }
+
+    /// 槽参数曲线存在，且模式是触摸 / 写入。不管有没有在播。
+    pub(super) fn automation_record_target_slot(
+        &self,
+        track_id: u64,
+        slot_id: u64,
+        param: &str,
+    ) -> Option<u64> {
+        let lane = self
+            .project
+            .automation
+            .iter()
+            .find(|lane| is_slot_target(lane, track_id, slot_id, param))?;
         matches!(lane.mode, AutomationMode::Touch | AutomationMode::Write).then_some(lane.id)
     }
 
@@ -195,12 +269,16 @@ impl PlayerView {
         }
 
         // 写模式：播放中一直录，不用拖推子。
+        //
+        // 一次只录一条（`WriteSession` 只带一个 lane）：多条写模式曲线同时存在时，
+        // 先录第一条，收笔后再轮到下一条。真要同时录多条，得把会话扩成一组，
+        // 那是另一件事。
         if playing && self.automation_write.is_none() {
             let lane = self
                 .project
                 .automation
                 .iter()
-                .find(|lane| lane.mode == AutomationMode::Write && lane.target.slot_id == 0)
+                .find(|lane| lane.mode == AutomationMode::Write)
                 .map(|lane| lane.id);
             if let Some(lane) = lane {
                 self.begin_automation_write(lane, true);
@@ -263,4 +341,15 @@ impl PlayerView {
 
 fn is_target(lane: &ngy_daw::project::AutomationLane, track_id: u64, param: &str) -> bool {
     lane.target.owner_id == track_id && lane.target.slot_id == 0 && lane.target.param_id == param
+}
+
+fn is_slot_target(
+    lane: &ngy_daw::project::AutomationLane,
+    track_id: u64,
+    slot_id: u64,
+    param: &str,
+) -> bool {
+    lane.target.owner_id == track_id
+        && lane.target.slot_id == slot_id
+        && lane.target.param_id == param
 }

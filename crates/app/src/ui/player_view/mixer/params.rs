@@ -499,17 +499,43 @@ impl PlayerView {
                 SlotOwner::Master => engine.set_master_effect_param(slot_id, param, value),
             }
         }
+
+        // 拖动开始：这次要不要录自动化，决定撤销快照由谁来压。
+        // 要录时由录制压一份（覆盖整段动作），否则这里压（拖动前的值）。
+        if !released
+            && self
+                .slot_param_drag
+                .is_none_or(|drag| drag.0 != slot_id || drag.1 != field.param_id())
+        {
+            let lane = match owner {
+                SlotOwner::Track(id) => {
+                    self.automation_record_lane_slot(id, slot_id, &field.automation_id())
+                }
+                // 主总线没有自己的子轨道，连曲线都建不出来。
+                SlotOwner::Master => None,
+            };
+            self.slot_param_drag = Some((slot_id, field.param_id(), lane.is_some()));
+            if let Some(lane) = lane {
+                self.begin_automation_write(lane, false);
+            }
+        }
+
         if !released {
             return;
         }
-        // 松手才落进工程：整段拖动只压一步撤销，工程也只在这一次之后才变脏。
+        let recorded = self.slot_param_drag.take().is_some_and(|drag| drag.2);
+        self.end_manual_write(cx);
+
+        // 松手才落进工程：工程只在这一次之后才变脏。
         let unchanged = self
             .mixer_slot(owner, slot_id)
             .is_none_or(|slot| (field.value(&slot.params) - value).abs() < f32::EPSILON);
         if unchanged {
             return;
         }
-        self.push_undo();
+        if !recorded {
+            self.push_undo();
+        }
         let slot = match owner {
             SlotOwner::Track(id) => self
                 .project

@@ -194,6 +194,7 @@ impl PlayerView {
         self.track_sliders.clear();
         self.mixer_sliders.clear();
         self.mixer_drag = None;
+        self.slot_param_drag = None;
         if let Some(engine) = &self.daw {
             engine.set_project(self.project.clone());
         }
@@ -581,6 +582,7 @@ impl PlayerView {
         self.track_sliders.remove(&track_id);
         self.mixer_sliders.remove(&track_id);
         self.mixer_drag = None;
+        self.slot_param_drag = None;
         self.sync_project();
         cx.notify();
     }
@@ -754,6 +756,7 @@ impl PlayerView {
                         this.track_sliders.clear();
                         this.mixer_sliders.clear();
                         this.mixer_drag = None;
+                        this.slot_param_drag = None;
                         if this.mode == ViewMode::Timeline {
                             if rate_changed {
                                 this.daw = None;

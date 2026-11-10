@@ -369,6 +369,55 @@ fn a_slot_param_gets_its_own_lane_and_title(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_slot_lane_mode_cycles_and_only_touch_or_write_records(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |this, cx| {
+            let track = this.project.add_track("人声");
+            let slot = this
+                .project
+                .add_effect(track, EffectKind::Compressor)
+                .expect("轨还在");
+            this.add_slot_automation_lane(SlotOwner::Track(track), slot, "threshold", cx);
+            let lane = this.project.automation[0].id;
+            assert_eq!(this.project.automation[0].mode, AutomationMode::Read);
+            assert_eq!(
+                this.automation_record_target_slot(track, slot, "threshold"),
+                None,
+                "只读模式不该录"
+            );
+            // 同一条轨上的别的槽、或者同名参数挂在别的槽上，都不该被当成这条曲线。
+            assert_eq!(
+                this.automation_record_target_slot(track, slot + 1, "threshold"),
+                None
+            );
+
+            this.cycle_automation_lane_mode(lane, cx);
+            assert_eq!(this.project.automation[0].mode, AutomationMode::Touch);
+            assert_eq!(
+                this.automation_record_target_slot(track, slot, "threshold"),
+                Some(lane),
+                "触摸模式要录"
+            );
+
+            this.cycle_automation_lane_mode(lane, cx);
+            assert_eq!(this.project.automation[0].mode, AutomationMode::Write);
+            this.cycle_automation_lane_mode(lane, cx);
+            assert_eq!(this.project.automation[0].mode, AutomationMode::Off);
+            assert_eq!(
+                this.automation_record_target_slot(track, slot, "threshold"),
+                None
+            );
+
+            // 每次切换都能撤销。
+            assert!(this.undo.pop().is_some(), "切模式也要压一步撤销");
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn the_master_bus_has_no_automation_lane_yet(cx: &mut TestAppContext) {
     let (handle, view) = window_with_view(cx);
 

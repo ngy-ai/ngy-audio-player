@@ -9,7 +9,7 @@ use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use ngy_daw::project::Curve;
+use ngy_daw::project::{AutomationMode, Curve};
 
 use super::super::menu::{MenuAction, menu_item};
 use super::super::view::PlayerView;
@@ -330,6 +330,21 @@ impl PlayerView {
                     })),
             );
         }
+        // 槽级曲线没有轨道头右键菜单可走（那套菜单按 `gain` / `pan` 找曲线），
+        // 模式切换放在自己的行头上。
+        if lane.target.slot_id != 0 {
+            let mode = lane.mode;
+            first_row = first_row.child(
+                Button::new(format!("daw-auto-mode:{lane_id}"))
+                    .small()
+                    .compact()
+                    .label(mode_short(mode))
+                    .tooltip("点一下切模式：关 → 只读 → 触摸 → 写入")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.cycle_automation_lane_mode(lane_id, cx)
+                    })),
+            );
+        }
         first_row = first_row.child(fold);
 
         v_flex()
@@ -345,5 +360,16 @@ impl PlayerView {
             .child(first_row)
             .child(div().text_xs().text_color(muted_foreground).child(detail))
             .into_any_element()
+    }
+}
+
+/// 模式按钮上的单字：行头本来就窄，`只读` / `触摸` 放不下。
+fn mode_short(mode: AutomationMode) -> &'static str {
+    match mode {
+        AutomationMode::Off => "关",
+        AutomationMode::Read => "读",
+        AutomationMode::Touch => "触",
+        AutomationMode::Write => "写",
+        AutomationMode::Latch => "保",
     }
 }

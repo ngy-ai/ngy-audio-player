@@ -188,6 +188,7 @@ impl PlayerView {
     pub(super) fn toggle_mixer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mixer_open = !self.mixer_open;
         self.mixer_drag = None;
+        self.slot_param_drag = None;
         if self.mixer_open {
             self.sync_mixer_sliders(window, cx);
         }
@@ -263,6 +264,7 @@ impl PlayerView {
         };
         if self.project.track(track_id).is_none() {
             self.mixer_drag = None;
+            self.slot_param_drag = None;
             return;
         }
 
@@ -290,6 +292,7 @@ impl PlayerView {
 
         if released {
             self.mixer_drag = None;
+            self.slot_param_drag = None;
             self.end_manual_write(cx);
             // 松手才落进工程：自动保存、撤销栈、重开工程都以这里为准。
             if let Some(track) = self.project.track_mut(track_id) {
@@ -318,6 +321,7 @@ impl PlayerView {
         }
         if released {
             self.mixer_drag = None;
+            self.slot_param_drag = None;
             self.project.master_mut().gain_db = value;
             self.sync_project();
         }

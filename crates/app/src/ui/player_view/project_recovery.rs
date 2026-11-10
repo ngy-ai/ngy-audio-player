@@ -136,6 +136,7 @@ impl PlayerView {
         self.track_sliders.clear();
         self.mixer_sliders.clear();
         self.mixer_drag = None;
+        self.slot_param_drag = None;
         self.export_range = None;
         self.punch_enabled = false;
         self.loop_selection = false;
