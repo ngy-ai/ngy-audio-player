@@ -179,24 +179,26 @@ impl TrackStream {
             return;
         }
         let (buffer, slots) = (&mut self.buffer, &mut self.slots);
+        // 槽在外层、帧在内层：内置效果逐样本，插件按整块，但链上顺序仍然是工程里的顺序。
+        // 之前是帧在外层，那样插件槽每次只能拿到两个样本，没法交给 CLAP。
         for slot in slots.iter_mut() {
             slot.prepare();
-        }
-        for index in 0..buffer.len() / 2 {
-            let base = index * 2;
-            let mut left = buffer[base];
-            let mut right = buffer[base + 1];
-            for slot in slots.iter_mut() {
+            if slot.is_plugin() {
+                if slot.active_enabled() {
+                    slot.process_block(buffer);
+                }
+                continue;
+            }
+            for (index, frame) in buffer.chunks_exact_mut(2).enumerate() {
+                let base = index * 2;
                 // 侧链检测源与输入等长；长度对不上就当没接侧链。
                 let tap = detector.and_then(|source| {
                     (source.len() > base + 1).then(|| (source[base], source[base + 1]))
                 });
-                let (next_left, next_right) = slot.process(left, right, tap);
-                left = next_left;
-                right = next_right;
+                let (left, right) = slot.process(frame[0], frame[1], tap);
+                frame[0] = left;
+                frame[1] = right;
             }
-            buffer[base] = left;
-            buffer[base + 1] = right;
         }
     }
 

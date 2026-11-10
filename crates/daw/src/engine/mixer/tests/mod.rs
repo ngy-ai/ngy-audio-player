@@ -71,7 +71,11 @@ fn write_sine(tag: &str, rate: u32, freq: f32, seconds: f32, amplitude: f32) -> 
 }
 
 fn mix_all(project: &Project) -> Vec<f32> {
-    let mut mixer = mixer(project, 0);
+    mix_all_with(mixer(project, 0), project)
+}
+
+/// 与 `mix_all` 同一套混法，只是允许先把混音器准备好（例如塞进一个测试插件实例）。
+fn mix_all_with(mut mixer: Mixer, project: &Project) -> Vec<f32> {
     let mut out = Vec::new();
     let mut all = Vec::new();
     for _ in 0..project.length().div_ceil(BLOCK_FRAMES as u64) {

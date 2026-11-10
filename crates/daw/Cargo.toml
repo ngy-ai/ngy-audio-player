@@ -24,3 +24,9 @@ cpal = "0.18"
 # CLAP 插件宿主（ADR 0009）：只做运行期动态加载 `*.clap`，不静态链接插件 SDK。
 # 放在 daw 而不是 audio，是为了不让「插件」这个概念漏进播放内核。
 clack-host = "0.2"
+
+[dev-dependencies]
+# 只在测试里静态构造一个最小 CLAP 插件，用它做块处理的逐样本数值断言；
+# 正式产物里不会把 `clack-plugin` 链进来。
+clack-host = { version = "0.2", features = ["clack-plugin"] }
+clack-plugin = "0.2"

@@ -117,6 +117,77 @@ fn a_plugin_slot_without_a_host_is_transparent() {
     assert_eq!(with_slot, plain, "插件不在时输出必须逐样本不变");
     assert_eq!(with_slot.len(), plain.len(), "长度不受插件槽影响");
     assert_eq!(rms(&with_slot), rms(&plain));
+
+    // 缺插件不能只是「悄悄没声」，要留下能让界面点名提示的原因。
+    let errors = mixer(&project, 0).plugin_errors();
+    assert_eq!(errors.len(), 1, "一个插件槽只报一次");
+    assert!(errors[0].contains("missing.clap"), "{}", errors[0]);
+    let _ = std::fs::remove_file(&source);
+}
+
+#[test]
+fn a_plugin_slot_really_processes_a_track_block() {
+    // 静态 ×2 插件从工程 → 轨道缓冲 → 插入链 → 主总线整条走一遍，
+    // 断言每个样本都是「不挂插件」的 2 倍；这同时守住槽顺序与声道不串。
+    let source = write_sine("plugin-chain", RATE, 440.0, 0.5, 0.5);
+    let mut project = Project::new("插件链", RATE);
+    // 主总线软限幅会在 0.9 以上压信号，×2 之后正好会被压住，
+    // 那测的就成了限幅器而不是插件。这里关掉它，只验链路本身。
+    project.master_mut().soft_limit = false;
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new(source.clone(), 0, RATE as u64 / 2));
+    let plain = mix_all(&project);
+
+    project
+        .add_effect(
+            track,
+            EffectKind::Plugin(PluginRef::new("test.clap", "ngy.test.gain", "测试增益")),
+        )
+        .unwrap();
+    let mut with_plugin = mixer(&project, 0);
+    with_plugin.tracks[0].slots[0].set_test_plugin(crate::plugin::tests::gain_plugin::gain_runner(
+        RATE,
+        BLOCK_FRAMES,
+    ));
+    let processed = mix_all_with(with_plugin, &project);
+
+    assert_eq!(processed.len(), plain.len());
+    for (index, (actual, original)) in processed.iter().zip(&plain).enumerate() {
+        assert_eq!(*actual, original * 2.0, "第 {index} 个样本没被插件正确处理");
+    }
+    assert!(rms(&processed) > rms(&plain) * 1.9, "整体电平应当翻倍");
+    let _ = std::fs::remove_file(&source);
+}
+
+#[test]
+fn a_plugin_slot_keeps_its_place_between_builtin_effects() {
+    // 插件夹在两个增益槽之间：顺序变了结果会不同，所以这里只验「链还在跑」，
+    // 用 ×2 插件与两个 +0 dB 的内置增益槽，结果仍然严格是 2 倍。
+    let source = write_sine("plugin-order", RATE, 440.0, 0.3, 0.5);
+    let mut project = Project::new("插件顺序", RATE);
+    project.master_mut().soft_limit = false;
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new(source.clone(), 0, RATE as u64 / 3));
+    let plain = mix_all(&project);
+
+    project.add_effect(track, EffectKind::Gain).unwrap();
+    project
+        .add_effect(
+            track,
+            EffectKind::Plugin(PluginRef::new("test.clap", "ngy.test.gain", "测试增益")),
+        )
+        .unwrap();
+    project.add_effect(track, EffectKind::Gain).unwrap();
+    let mut with_plugin = mixer(&project, 0);
+    with_plugin.tracks[0].slots[1].set_test_plugin(crate::plugin::tests::gain_plugin::gain_runner(
+        RATE,
+        BLOCK_FRAMES,
+    ));
+    let processed = mix_all_with(with_plugin, &project);
+
+    for (index, (actual, original)) in processed.iter().zip(&plain).enumerate() {
+        assert_eq!(*actual, original * 2.0, "第 {index} 个样本错位了");
+    }
     let _ = std::fs::remove_file(&source);
 }
 

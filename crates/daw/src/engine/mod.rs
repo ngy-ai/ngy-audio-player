@@ -26,6 +26,7 @@ pub use stems::{StemOptions, render_stems};
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -119,6 +120,8 @@ pub struct DawEngine {
     writes_dropped: Arc<AtomicU64>,
     /// 混音供不上设备的次数（环形缓冲见了底）。诊断面板读它判断「是不是这台机器跟不上」。
     underruns: Arc<AtomicU64>,
+    /// 插件槽打不开 / 处理失败的原因。只在重建混音器时写一次，不是每块的通道。
+    plugin_errors: Arc<Mutex<Vec<String>>>,
     /// 是否正在录音。输入流已经交给混音线程，这里只留一个状态位防重入。
     recording: bool,
     /// 混音线程把结束的录音会话从这里交回来。
@@ -144,10 +147,12 @@ impl DawEngine {
         let params = Arc::new(ParamSnapshot::new());
         let meters = Arc::new(MeterBank::default());
         let underruns = Arc::new(AtomicU64::new(0));
+        let plugin_errors = Arc::new(Mutex::new(Vec::new()));
         let worker_ui = run::UiChannels {
             params: params.clone(),
             meters: meters.clone(),
             underruns: underruns.clone(),
+            plugin_errors: plugin_errors.clone(),
         };
         // 值不变时每半秒落一个录制点：写模式手不动时，录制区间也要跟着往前走。
         let (recorder, writes, writes_dropped) =
@@ -181,6 +186,7 @@ impl DawEngine {
             writes,
             writes_dropped,
             underruns,
+            plugin_errors,
             recording: false,
             record_reply,
             record_incoming,
@@ -302,6 +308,15 @@ impl DawEngine {
 
     pub fn automation_writes_dropped(&self) -> u64 {
         self.writes_dropped.load(Ordering::Relaxed)
+    }
+
+    /// 当前混音器里打不开 / 已停用的插件槽原因，供界面点名提示。
+    /// 工程照常播、槽照常直通，所以这里不用 `set_error` 把整条链路标成失败。
+    pub fn plugin_errors(&self) -> Vec<String> {
+        self.plugin_errors
+            .lock()
+            .map(|slot| slot.clone())
+            .unwrap_or_default()
     }
 
     /// 开始录音：打开默认输入设备，把样本写进 `path` 指向的 24 bit WAV。

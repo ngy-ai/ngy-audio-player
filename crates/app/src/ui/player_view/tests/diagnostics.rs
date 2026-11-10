@@ -4,7 +4,7 @@
 
 use gpui_kit::{AppContext, TestAppContext};
 
-use ngy_daw::project::{Clip, EffectKind};
+use ngy_daw::project::{Clip, EffectKind, PluginRef};
 
 use super::super::timeline::ViewMode;
 use super::harness::window_with_view;
@@ -22,6 +22,16 @@ fn diagnostics_text_lists_every_key_field(cx: &mut TestAppContext) {
                 .add_effect(voice, EffectKind::Compressor)
                 .unwrap();
             this.project
+                .add_effect(
+                    voice,
+                    EffectKind::Plugin(PluginRef::new(
+                        "plugins/reverb.clap",
+                        "com.example.reverb",
+                        "混响",
+                    )),
+                )
+                .unwrap();
+            this.project
                 .add_clip(voice, Clip::new("vox.wav".into(), 0, 48_000))
                 .unwrap();
             this.project.add_marker(24_000, "主歌");
@@ -36,6 +46,7 @@ fn diagnostics_text_lists_every_key_field(cx: &mut TestAppContext) {
             assert!(text.contains("工程：48000 Hz"), "缺采样率：{text}");
             assert!(text.contains("条总线"), "缺总线数：{text}");
             assert!(text.contains("个效果"), "缺效果数：{text}");
+            assert!(text.contains("插件槽：1 个"), "缺插件槽数：{text}");
             assert!(text.contains("个片段"), "缺片段数：{text}");
             assert!(text.contains("标记 1 个"), "缺标记数：{text}");
             assert!(text.contains("监听：轨「人声」"), "缺监听状态：{text}");

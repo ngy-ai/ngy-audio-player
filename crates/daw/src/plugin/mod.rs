@@ -11,11 +11,13 @@
 
 mod cache;
 mod descriptor;
+mod instance;
 mod scan;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use cache::PluginCache;
 pub use descriptor::PluginInfo;
+pub use instance::PluginRunner;
 pub use scan::{MAX_SCAN_DEPTH, MAX_SCAN_ENTRIES, describe, scan_paths};

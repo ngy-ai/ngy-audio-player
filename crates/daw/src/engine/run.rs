@@ -4,6 +4,7 @@
 //! 叠加出来的，而不是从一个解码器顺序读出来的。
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -34,6 +35,8 @@ pub(super) struct UiChannels {
     pub(super) meters: Arc<MeterBank>,
     /// 欠载计数：缓冲见底时加一，诊断面板只读。
     pub(super) underruns: Arc<AtomicU64>,
+    /// 插件槽的错误原因。只在重建混音器时写一次，不在 `mix` 里碰它。
+    pub(super) plugin_errors: Arc<Mutex<Vec<String>>>,
 }
 
 /// 录音时挂在混音线程上的取样器。
@@ -150,11 +153,26 @@ pub(super) fn mix_loop(
         params,
         meters,
         underruns,
+        plugin_errors,
     } = ui;
     let mut project: Option<Project> = None;
     let mut mixer: Option<Mixer> = None;
     let mut position: Frames = 0;
     let mut loop_range: Option<(Frames, Frames)> = None;
+    // 每次重建混音器都顺手把插件槽的错误发布一次；只有结构变化才走这里，
+    // `mix` 的每块路径绝不碰这把锁。沿用 `fresh_mixer` 这个名字包一层，
+    // 下面十来处重建调用点就不用各带一份错误槽。
+    let fresh_mixer = |project: &Project,
+                       from: Frames,
+                       params: &Arc<ParamSnapshot>,
+                       armed: &[u64],
+                       meters: &MeterBank| {
+        let built = build_mixer(project, from, params, armed, meters);
+        if let Ok(mut slot) = plugin_errors.lock() {
+            *slot = built.plugin_errors();
+        }
+        built
+    };
     // 正在写入的曲线 id。混音器也存一份：它要据此暂停回放这些曲线。
     let mut write_armed: Vec<u64> = Vec::new();
     // 每块采样出来的写入值。复用同一份 Vec，混音线程里不新申请内存。
@@ -587,7 +605,7 @@ fn wait_for_short_fade(shared: &Shared, epoch: u64) -> bool {
 ///
 /// `Mixer::new` 本身不知道录制状态，漏了这一步新混音器会先回放一整块旧曲线，
 /// 录下来的第一个点就成了曲线值而不是手的位置。
-fn fresh_mixer(
+fn build_mixer(
     project: &Project,
     from: Frames,
     params: &Arc<ParamSnapshot>,

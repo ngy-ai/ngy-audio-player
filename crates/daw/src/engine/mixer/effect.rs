@@ -9,7 +9,9 @@
 
 use ngy_audio_engine::dsp::{Chain, CompressorSettings, FxSettings, GateSettings};
 
+use crate::engine::BLOCK_FRAMES;
 use crate::engine::params::effect_param;
+use crate::plugin::PluginRunner;
 use crate::project::{EffectKind, EffectParams, EffectSlot, db_to_factor};
 
 pub(super) struct SlotStream {
@@ -34,10 +36,25 @@ pub(super) struct SlotStream {
     auto: Vec<(u32, f32)>,
     /// 自动化覆盖的旁通开关。`None` 表示用槽自己的值。
     auto_enabled: Option<bool>,
+    /// 插件实例。只在这个槽是 `EffectKind::Plugin` 时有值，且只活在混音线程。
+    plugin: Option<PluginRunner>,
+    /// 插件打不开 / 处理失败的原因。槽照旧直通，由界面报错，不打断混音。
+    plugin_error: Option<String>,
 }
 
 impl SlotStream {
     pub(super) fn new(slot: &EffectSlot, rate: u32) -> Self {
+        // 插件打不开是运行期的事（工程要能在没装插件的机器上打开）：记下原因，
+        // 这个槽之后一直直通，界面再告诉用户缺的是哪一个。
+        let (plugin, plugin_error) = match slot.kind.plugin() {
+            None => (None, None),
+            Some(reference) => {
+                match PluginRunner::open(&reference.path, &reference.id, rate, BLOCK_FRAMES) {
+                    Ok(runner) => (Some(runner), None),
+                    Err(error) => (None, Some(error)),
+                }
+            }
+        };
         let mut stream = Self {
             id: slot.id,
             kind: slot.kind.clone(),
@@ -51,6 +68,8 @@ impl SlotStream {
             // 常见的自动化曲线不会超过几条，先留够容量，混音线程里不再扩容。
             auto: Vec::with_capacity(4),
             auto_enabled: None,
+            plugin,
+            plugin_error,
         };
         stream.apply();
         stream
@@ -115,6 +134,39 @@ impl SlotStream {
             // 每种效果只开自己那一段，其余参数保持默认（关），
             // 所以这里一条 Chain 换类型不用重建。
             _ => self.chain.process_with_detector(left, right, sidechain),
+        }
+    }
+
+    /// 插件槽按整块处理，内置效果按样本处理；链上两种可以混着排。
+    pub(super) fn is_plugin(&self) -> bool {
+        self.plugin.is_some() || self.kind.plugin().is_some()
+    }
+
+    /// 插件出错时返回中文原因。槽照旧直通，界面据此提示「缺哪一个」。
+    pub(super) fn plugin_error(&self) -> Option<&str> {
+        self.plugin_error.as_deref()
+    }
+
+    /// 测试专用：把已经建好的实例塞进槽里，绕开「磁盘上得有 .clap」这个前提。
+    /// 这样混音器的整条链路也能用静态插件做逐样本断言。
+    #[cfg(test)]
+    pub(super) fn set_test_plugin(&mut self, runner: PluginRunner) {
+        self.plugin = Some(runner);
+        self.plugin_error = None;
+    }
+
+    /// 处理一整块交错立体声。没有实例（插件缺失 / 之前失败）时什么都不做。
+    ///
+    /// 失败只发生一次：把实例丢掉、记下原因，之后每块都直通，
+    /// 免得一个坏插件每 10 ms 报一次错把日志和混音线程都拖住。
+    pub(super) fn process_block(&mut self, out: &mut [f32]) {
+        let result = match self.plugin.as_mut() {
+            Some(runner) => runner.process_block(out),
+            None => return,
+        };
+        if let Err(error) = result {
+            self.plugin_error = Some(error);
+            self.plugin = None;
         }
     }
 

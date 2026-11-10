@@ -50,6 +50,17 @@ impl PlayerView {
                 if let Some(error) = engine.take_output_error() {
                     lines.push(format!("输出设备错误：{error}"));
                 }
+                // 插件打不开时槽会旁通、工程照播，所以单独列出来，别混进「引擎错误」。
+                let plugin_errors = engine.plugin_errors();
+                if plugin_errors.is_empty() {
+                    lines.push("插件异常：无".to_string());
+                } else {
+                    lines.push(format!(
+                        "插件异常：{} 个（这些槽已旁通）\n  {}",
+                        plugin_errors.len(),
+                        plugin_errors.join("\n  ")
+                    ));
+                }
             }
             None => {
                 lines.push("输出设备：未打开（多轨引擎没启动：只播放列表时不建引擎）".to_string());
@@ -121,6 +132,17 @@ impl PlayerView {
                 (false, Some(track)) => format!("待录（预备轨 {track}）"),
                 (false, None) => "空闲".to_string(),
             }
+        ));
+        let plugin_slots = self
+            .project
+            .tracks
+            .iter()
+            .flat_map(|track| &track.effects)
+            .chain(&self.project.master.effects)
+            .filter(|slot| slot.kind.plugin().is_some())
+            .count();
+        lines.push(format!(
+            "插件槽：{plugin_slots} 个（CLAP；工程里只记插件 id 与状态块）"
         ));
         let missing = project::missing_sources(&self.project).len();
         lines.push(format!("缺失素材：{missing} 个"));

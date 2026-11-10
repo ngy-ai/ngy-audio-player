@@ -93,6 +93,17 @@ impl Mixer {
         mixer
     }
 
+    /// 打不开 / 处理失败的插件槽原因。工程照常播、槽照常直通；界面拿它提示
+    /// 「缺的是哪一个」，而不是把整条链路标成失败。
+    pub(crate) fn plugin_errors(&self) -> Vec<String> {
+        self.tracks
+            .iter()
+            .flat_map(|track| &track.slots)
+            .chain(&self.master.slots)
+            .filter_map(|slot| slot.plugin_error().map(str::to_owned))
+            .collect()
+    }
+
     /// 挂上电平表句柄。混音线程每次重建混音器之后调用一次。
     ///
     /// 离线渲染与单元测试不调：`TrackStream` 自带一份没人读的表，

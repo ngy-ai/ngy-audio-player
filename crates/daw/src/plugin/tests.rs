@@ -1,7 +1,8 @@
-//! 插件扫描的单元测：不依赖真实 `.clap`，全部用临时目录与假文件。
+//! 插件宿主的单元测：路径枚举、缓存、坏插件不带崩宿主，以及块处理的数值断言。
 //!
-//! 「能加载一个真插件并听到处理」是集成级验收，需要样本插件，留给 M1-9 的
-//! 实例接线那一步；这里守的是路径枚举、缓存与「坏插件不能带崩宿主」。
+//! 块处理用一个 `clack-plugin` 静态构造的「×2 增益」插件，不依赖机器上装没装
+//! 第三方 `.clap`：这样「交错 → 平面 → 插件 → 交错」这条链路能逐样本验，
+//! 而不是只靠「听着对」。
 
 use std::fs;
 use std::path::PathBuf;
@@ -113,5 +114,135 @@ fn a_corrupt_cache_is_empty_not_fatal() {
 
     let missing = root.join("absent.json");
     assert!(PluginCache::load(&missing).plugins.is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn planar_buffers_round_trip_without_swapping_channels() {
+    let input = [0.1f32, -0.2, 0.3, -0.4, 0.5, -0.6];
+    let mut left = [0.0f32; 3];
+    let mut right = [0.0f32; 3];
+    super::instance::deinterleave(&input, &mut left, &mut right);
+    assert_eq!(left, [0.1, 0.3, 0.5]);
+    assert_eq!(right, [-0.2, -0.4, -0.6]);
+
+    let mut back = input;
+    super::instance::interleave(&mut back, &left, &right);
+    assert_eq!(back, input, "拆开再合回去必须逐样本一致");
+}
+
+/// 一个最小 CLAP 插件：每个通道 ×2。只用于测试，编译进测试二进制而非发布产物。
+///
+/// 混音器的集成测也用它，所以做成 `pub(crate)`：整条「工程 → 混音器 → 插件」
+/// 链路要能逐样本断言，不能只测 `PluginRunner` 自己。
+pub(crate) mod gain_plugin {
+    use clack_plugin::prelude::*;
+
+    pub struct GainPlugin;
+    pub struct GainProcessor;
+
+    impl Plugin for GainPlugin {
+        type AudioProcessor<'a> = GainProcessor;
+        type Shared<'a> = ();
+        type MainThread<'a> = ();
+    }
+
+    impl DefaultPluginFactory for GainPlugin {
+        fn get_descriptor() -> PluginDescriptor {
+            PluginDescriptor::new("ngy.test.gain", "测试增益")
+        }
+
+        fn new_shared(_host: HostSharedHandle<'_>) -> Result<(), PluginError> {
+            Ok(())
+        }
+
+        fn new_main_thread<'a>(
+            _host: HostMainThreadHandle<'a>,
+            _shared: &'a (),
+        ) -> Result<(), PluginError> {
+            Ok(())
+        }
+    }
+
+    impl<'a> PluginAudioProcessor<'a, (), ()> for GainProcessor {
+        fn activate(
+            _host: HostAudioProcessorHandle<'a>,
+            _main_thread: &(),
+            _shared: &'a (),
+            _config: PluginAudioConfiguration,
+        ) -> Result<Self, PluginError> {
+            Ok(GainProcessor)
+        }
+
+        fn process(
+            &mut self,
+            _process: Process,
+            mut audio: Audio,
+            _events: Events,
+        ) -> Result<ProcessStatus, PluginError> {
+            for mut port_pair in &mut audio {
+                let Some(channel_pairs) = port_pair.channels()?.into_f32() else {
+                    continue;
+                };
+                for pair in channel_pairs {
+                    match pair {
+                        ChannelPair::InputOutput(input, output) => {
+                            for (input, output) in input.iter().zip(output) {
+                                *output = input * 2.0;
+                            }
+                        }
+                        ChannelPair::InPlace(buffer) => {
+                            for sample in buffer {
+                                *sample *= 2.0;
+                            }
+                        }
+                        ChannelPair::OutputOnly(buffer) => buffer.fill(0.0),
+                        ChannelPair::InputOnly(_) => {}
+                    }
+                }
+            }
+            Ok(ProcessStatus::Continue)
+        }
+    }
+
+    /// 造一个已经激活的 ×2 插件实例，供块处理与混音器的用例共用。
+    pub fn gain_runner(rate: u32, block_frames: usize) -> super::instance::PluginRunner {
+        use clack_host::prelude::PluginEntry;
+
+        let entry = PluginEntry::load_from_clack::<SinglePluginEntry<GainPlugin>>(c"test.clap")
+            .expect("静态插件应当能加载");
+        super::instance::PluginRunner::from_entry(entry, "ngy.test.gain", rate, block_frames)
+            .expect("插件应当能实例化并激活")
+    }
+}
+
+#[test]
+fn a_static_clap_plugin_doubles_every_sample_of_a_block() {
+    let mut runner = gain_plugin::gain_runner(48_000, 8);
+
+    let mut block = vec![0.1f32, -0.2, 0.3, -0.4, 0.5, -0.6];
+    runner.process_block(&mut block).expect("处理这一块");
+    let expected = [0.2f32, -0.4, 0.6, -0.8, 1.0, -1.2];
+    assert_eq!(block, expected, "左右声道不能串，×2 要逐样本精确");
+
+    runner.reset();
+    runner
+        .process_block(&mut block)
+        .expect("reset 后还能继续处理");
+    assert_eq!(block, [0.4f32, -0.8, 1.2, -1.6, 2.0, -2.4]);
+
+    let mut too_long = vec![0.0f32; 9 * 2];
+    let error = runner.process_block(&mut too_long).unwrap_err();
+    assert!(error.contains("超过预分配"), "{error}");
+}
+
+#[test]
+fn opening_a_missing_library_fails_with_a_chinese_reason() {
+    let root = temp_dir("open");
+    let path = root.join("absent.clap");
+    let error = PluginRunner::open(&path, "ngy.test.gain", 48_000, 8)
+        .err()
+        .expect("库不存在时应当失败");
+    assert!(error.contains("打不开插件"), "{error}");
     let _ = fs::remove_dir_all(&root);
 }

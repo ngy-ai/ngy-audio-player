@@ -62,19 +62,22 @@ impl MasterStream {
     pub(super) fn process(&mut self, out: &mut [f32]) {
         // 全旁通时连逐帧循环都不进，输出与「没接主链」逐位一致。
         if self.slots.iter().any(|slot| slot.active_enabled()) {
+            // 和轨道缓冲一样：槽在外层、帧在内层，插件槽按整块处理，
+            // 链上先后顺序保持不变。
             for slot in &mut self.slots {
                 slot.prepare();
-            }
-            for frame in out.chunks_exact_mut(2) {
-                let (mut left, mut right) = (frame[0], frame[1]);
-                for slot in &mut self.slots {
-                    // 主总线的槽不接侧链：源轨道在总线里已经混在一起了。
-                    let (next_left, next_right) = slot.process(left, right, None);
-                    left = next_left;
-                    right = next_right;
+                if slot.is_plugin() {
+                    if slot.active_enabled() {
+                        slot.process_block(out);
+                    }
+                    continue;
                 }
-                frame[0] = left;
-                frame[1] = right;
+                for frame in out.chunks_exact_mut(2) {
+                    // 主总线的槽不接侧链：源轨道在总线里已经混在一起了。
+                    let (left, right) = slot.process(frame[0], frame[1], None);
+                    frame[0] = left;
+                    frame[1] = right;
+                }
             }
         }
 
