@@ -5,8 +5,8 @@
 
 use crate::edit;
 use crate::project::{
-    MAX_BUS_DEPTH, MAX_LATENCY_SECS, MAX_PITCH, MAX_RATE, MAX_RECORD_LATENCY_MS, MIN_PITCH,
-    MIN_RATE, Project, timeline_frames,
+    MAX_BUS_DEPTH, MAX_LATENCY_SECS, MAX_PITCH, MAX_PLUGIN_STATE_BYTES, MAX_RATE,
+    MAX_RECORD_LATENCY_MS, MIN_PITCH, MIN_RATE, Project, timeline_frames,
 };
 
 impl Project {
@@ -17,6 +17,7 @@ impl Project {
     pub fn validate(&self) -> Result<(), String> {
         self.check_ids()?;
         self.check_routing()?;
+        self.check_plugins()?;
         self.check_latency()?;
         self.check_record_latency()?;
         self.check_depths()?;
@@ -26,6 +27,55 @@ impl Project {
         self.check_comps()?;
         self.check_time_fit()?;
         self.check_edits()?;
+        Ok(())
+    }
+
+    /// 插件槽的定位信息与状态块。
+    ///
+    /// 这里不验证「插件能不能加载」：工程要在没装插件的机器上也能打开（ADR 0009），
+    /// 加载失败是运行时的事，由槽旁通 + 界面提示处理。只挡明显写坏的 JSON：
+    /// 空 id 定位不到任何插件，超限的状态块会让每次存盘都卡住。
+    fn check_plugins(&self) -> Result<(), String> {
+        let slots = self
+            .tracks
+            .iter()
+            .flat_map(|track| {
+                track
+                    .effects
+                    .iter()
+                    .map(move |slot| (track.name.as_str(), slot))
+            })
+            .chain(self.master.effects.iter().map(|slot| ("主总线", slot)));
+        for (owner, slot) in slots {
+            let Some(plugin) = slot.kind.plugin() else {
+                if slot.plugin_state.is_some() {
+                    return Err(format!(
+                        "「{owner}」上的内置效果「{}」带了插件状态块",
+                        slot.kind.label()
+                    ));
+                }
+                continue;
+            };
+            if plugin.id.is_empty() {
+                return Err(format!("「{owner}」上的插件槽没有插件 id"));
+            }
+            if plugin.path.as_os_str().is_empty() {
+                return Err(format!(
+                    "「{owner}」上的插件「{}」没有动态库路径",
+                    plugin.label()
+                ));
+            }
+            if let Some(state) = &slot.plugin_state {
+                // base64 是 4/3 长度；这里只按编码后的长度估上限，不解码。
+                if state.len() > MAX_PLUGIN_STATE_BYTES / 3 * 4 + 4 {
+                    return Err(format!(
+                        "「{owner}」上的插件「{}」状态块超过 {} MB 的上限",
+                        plugin.label(),
+                        MAX_PLUGIN_STATE_BYTES / 1024 / 1024
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 

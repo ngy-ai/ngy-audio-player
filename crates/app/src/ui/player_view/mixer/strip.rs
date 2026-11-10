@@ -271,11 +271,15 @@ impl PlayerView {
                                 .into_iter()
                                 .fold(menu, |menu, kind| {
                                     let view = view.clone();
+                                    let label = kind.label().to_string();
                                     menu.item(mixer_menu_item(
                                         &view,
-                                        kind.label(),
+                                        label,
                                         false,
-                                        move |this, _, cx| this.add_mixer_effect(owner, kind, cx),
+                                        // 菜单项是可重复点击的 `Fn`，每次都交一份副本进去。
+                                        move |this, _, cx| {
+                                            this.add_mixer_effect(owner, kind.clone(), cx)
+                                        },
                                     ))
                                 })
                             }
@@ -312,7 +316,7 @@ impl PlayerView {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_mixer_slot_params(owner, slot_id, window, cx)
                             }))
-                            .child(slot.kind.label()),
+                            .child(slot.kind.label().to_string()),
                     )
                     .child(tiny_button(
                         format!("daw-mixer-slot-up:{key}:{slot_id}"),

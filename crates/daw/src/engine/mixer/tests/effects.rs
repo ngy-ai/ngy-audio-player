@@ -80,6 +80,47 @@ fn bypassed_slots_are_bit_exact() {
 }
 
 #[test]
+fn a_plugin_slot_without_a_host_is_transparent() {
+    // 插件槽还没接宿主（M1-9 的下一步）：信号必须原样过去，不能悄悄吃掉一段，
+    // 也不能在混音线程里逐块分配。宿主接进来的第一件事就是替换这条断言。
+    let source = write_sine("plugin-slot", RATE, 440.0, 0.5, 0.5);
+    let mut project = Project::new("插件槽", RATE);
+    let track = project.add_track("轨 1");
+    project.add_clip(track, Clip::new(source.clone(), 0, RATE as u64 / 2));
+
+    let plain = mix_all(&project);
+    let blocks = project.length().div_ceil(BLOCK_FRAMES as u64) as usize;
+    assert_eq!(plain.len(), blocks * BLOCK_FRAMES * 2, "每块固定填满块长");
+    let peak = plain
+        .iter()
+        .fold(0.0f32, |max, sample| max.max(sample.abs()));
+    assert!(
+        peak > 0.3 && peak <= 1.0,
+        "正弦峰值应在合理范围，实测 {peak}"
+    );
+    let channel_diff = plain
+        .chunks_exact(2)
+        .map(|pair| (pair[0] - pair[1]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        channel_diff < 1e-4,
+        "单声道素材复制到左右，差 {channel_diff}"
+    );
+
+    project
+        .add_effect(
+            track,
+            EffectKind::Plugin(PluginRef::new("missing.clap", "com.example.fx", "混响")),
+        )
+        .unwrap();
+    let with_slot = mix_all(&project);
+    assert_eq!(with_slot, plain, "插件不在时输出必须逐样本不变");
+    assert_eq!(with_slot.len(), plain.len(), "长度不受插件槽影响");
+    assert_eq!(rms(&with_slot), rms(&plain));
+    let _ = std::fs::remove_file(&source);
+}
+
+#[test]
 fn effect_params_reach_the_slot_through_the_snapshot() {
     let Some(source) = sample("tone.wav") else {
         eprintln!("跳过：缺少 testdata/tone.wav");

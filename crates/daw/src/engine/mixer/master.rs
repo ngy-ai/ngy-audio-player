@@ -121,9 +121,10 @@ mod tests {
     fn master_with(slots: &[EffectKind]) -> MasterBus {
         let mut master = MasterBus::default();
         for (index, kind) in slots.iter().enumerate() {
-            master
-                .effects
-                .push(crate::project::EffectSlot::new(index as u64 + 1, *kind));
+            master.effects.push(crate::project::EffectSlot::new(
+                index as u64 + 1,
+                kind.clone(),
+            ));
         }
         master
     }

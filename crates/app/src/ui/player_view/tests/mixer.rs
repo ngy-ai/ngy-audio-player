@@ -49,7 +49,7 @@ fn slots_reorder_and_survive_a_reload(cx: &mut TestAppContext) {
                 let kinds = this.project.tracks[0]
                     .effects
                     .iter()
-                    .map(|slot| slot.kind)
+                    .map(|slot| slot.kind.clone())
                     .collect::<Vec<_>>();
                 (track_id, kinds)
             })
@@ -70,7 +70,7 @@ fn slots_reorder_and_survive_a_reload(cx: &mut TestAppContext) {
     let loaded_kinds = loaded.tracks[0]
         .effects
         .iter()
-        .map(|slot| slot.kind)
+        .map(|slot| slot.kind.clone())
         .collect::<Vec<_>>();
     assert_eq!(loaded_kinds, kinds, "重开工程后槽的顺序要一模一样");
     assert_eq!(loaded.tracks[0].id, track_id);

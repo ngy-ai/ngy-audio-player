@@ -67,7 +67,7 @@ pub fn load(path: &Path) -> anyhow::Result<Project> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{Clip, EffectKind, FadeCurve, ParamTarget, TrackKind};
+    use crate::project::{Clip, EffectKind, FadeCurve, ParamTarget, PluginRef, TrackKind};
 
     fn temp_path(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("ngy-daw-{}-{tag}.ngyproj", std::process::id()))
@@ -127,6 +127,37 @@ mod tests {
         save(&loaded, &path).unwrap();
         let second = std::fs::read(&path).unwrap();
         assert_eq!(first, second, "存 → 读 → 存 之后字节应当不变");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_plugin_slot_round_trips_even_when_the_library_is_missing() {
+        let path = temp_path("plugin");
+        let mut project = sample_project();
+        let voice = project.tracks[0].id;
+        let kind = EffectKind::Plugin(PluginRef::new(
+            "plugins/reverb.clap",
+            "com.example.reverb",
+            "混响",
+        ));
+        let slot = project.add_effect(voice, kind.clone()).unwrap();
+        project
+            .track_mut(voice)
+            .unwrap()
+            .effects
+            .last_mut()
+            .unwrap()
+            .plugin_state = Some("AQIDBA==".into());
+
+        save(&project, &path).unwrap();
+        let first = std::fs::read(&path).unwrap();
+        let loaded = load(&path).unwrap();
+        let loaded_slot = &loaded.tracks[0].effects[0];
+        assert_eq!(loaded_slot.id, slot);
+        assert_eq!(loaded_slot.kind, kind, "插件定位信息不能丢");
+        assert_eq!(loaded_slot.plugin_state.as_deref(), Some("AQIDBA=="));
+        save(&loaded, &path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), first, "存→读→存字节不变");
         let _ = std::fs::remove_file(&path);
     }
 

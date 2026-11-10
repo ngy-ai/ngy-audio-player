@@ -4,11 +4,16 @@
 //! （`ngy_audio_engine::dsp::FxParams`）只活在混音线程里，不进工程文件——
 //! 否则每次拖推子都要改盘上的 JSON。
 
+use std::path::PathBuf;
+
 use ngy_audio_engine::dsp::EQ_BANDS;
 use serde::{Deserialize, Serialize};
 
-/// 内置效果类型。插件宿主是另一条路（M1-9），不在这里预留半成品接口。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// 插入效果的类型。
+///
+/// 内置效果是单位变体，插件槽自带定位信息（ADR 0009）。`Copy` 因为后者而去掉：
+/// 插件槽带 `PathBuf` / `String`，长度不定，按值到处传会变成隐式分配。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectKind {
     /// 10 段均衡。
     Eq,
@@ -18,16 +23,70 @@ pub enum EffectKind {
     Gate,
     /// 纯增益。
     Gain,
+    /// 第三方 CLAP 插件。工程里存的是「哪个动态库里的哪个插件」，不是插件状态；
+    /// 状态块在 [`EffectSlot::plugin_state`] 上。
+    Plugin(PluginRef),
 }
 
 impl EffectKind {
     /// 界面上显示的名字。
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             Self::Eq => "均衡",
             Self::Compressor => "压缩",
             Self::Gate => "噪声门",
             Self::Gain => "增益",
+            Self::Plugin(plugin) => plugin.label(),
+        }
+    }
+
+    /// 内置效果吃 [`EffectParams`] 那份扁平参数表，插件槽吃插件自报的参数。
+    /// 两条路不能混：插件的参数名是运行期从插件里枚举出来的，进不了编译期字段。
+    pub fn is_builtin(&self) -> bool {
+        !matches!(self, Self::Plugin(_))
+    }
+
+    /// 插件槽的定位信息；内置效果返回 `None`。
+    pub fn plugin(&self) -> Option<&PluginRef> {
+        match self {
+            Self::Plugin(plugin) => Some(plugin),
+            _ => None,
+        }
+    }
+}
+
+/// 指向一个 CLAP 插件：动态库路径 + 插件 id。
+///
+/// 只记定位信息，不记「插件是否还在」。找不到动态库或插件 id 时整个槽旁通、
+/// 界面点名提示，参数与状态块原样留在工程里（ADR 0009）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginRef {
+    /// 动态库路径。可以是相对路径，按工程文件所在目录解析（与 `Clip::source`
+    /// 同一套规则）；换机器后指不到就按「插件缺失」处理。
+    pub path: PathBuf,
+    /// 库里的插件 id（`clap_plugin_descriptor::id`）。一个 `.clap` 里可能有好几个插件。
+    pub id: String,
+    /// 扫描时记下的显示名。只用于找不到插件时的提示与界面标签，
+    /// 换了插件版本名字变了也不影响加载。
+    #[serde(default)]
+    pub name: String,
+}
+
+impl PluginRef {
+    pub fn new(path: impl Into<PathBuf>, id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    /// 界面上显示的名字。名字为空时退回泛称，别在通道条上留一片空白。
+    pub fn label(&self) -> &str {
+        if self.name.is_empty() {
+            "插件"
+        } else {
+            &self.name
         }
     }
 }
@@ -142,6 +201,12 @@ pub struct EffectSlot {
     /// 两种都比不补偿更难听出来是哪里错了。
     #[serde(default)]
     pub latency_frames: u32,
+    /// 插件状态块（插件自己吐出来的二进制，base64 存）。
+    ///
+    /// 只在插件标脏的那次存盘里刷新。找不到插件时原样留着：换个机器找回插件，
+    /// 用户的音色还在，不该因为一次打开的机器上没有插件就被抹掉。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_state: Option<String>,
 }
 
 impl EffectSlot {
@@ -152,6 +217,7 @@ impl EffectSlot {
             enabled: true,
             params: EffectParams::default(),
             latency_frames: 0,
+            plugin_state: None,
         }
     }
 }
@@ -159,6 +225,11 @@ impl EffectSlot {
 /// 单个槽允许声明的延迟上限（秒）。手改 JSON 写个 1e9 会让混音器为每轨
 /// 分配几 GB 的延迟线，加载时就得拦下。
 pub const MAX_LATENCY_SECS: u32 = 2;
+
+/// 单个插件状态块的上限（字节，未编码）。进程内的效果器状态是几百字节到几十 KB，
+/// 2 MB 已经足够宽松；再大的多半是插件把自己的采样数据塞进来了，
+/// 那种块进 JSON 会让存盘卡到不可用。
+pub const MAX_PLUGIN_STATE_BYTES: usize = 2 * 1024 * 1024;
 
 fn default_enabled() -> bool {
     true
@@ -233,5 +304,41 @@ mod tests {
         let json = r#"{"id":1,"target":9,"gain_db":null}"#;
         let parsed: Send = serde_json::from_str(json).unwrap();
         assert_eq!(parsed.gain_db, None);
+    }
+
+    #[test]
+    fn builtin_kinds_keep_their_old_json_shape() {
+        // 老工程里 `"kind":"Gate"` 就是三个字母，加了插件变体也不能变成对象。
+        assert_eq!(
+            serde_json::to_string(&EffectKind::Gate).unwrap(),
+            r#""Gate""#
+        );
+        let parsed: EffectKind = serde_json::from_str(r#""Compressor""#).unwrap();
+        assert_eq!(parsed, EffectKind::Compressor);
+        assert!(parsed.is_builtin());
+        assert!(parsed.plugin().is_none());
+        assert_eq!(parsed.label(), "压缩");
+    }
+
+    #[test]
+    fn a_plugin_slot_round_trips_with_its_locator() {
+        let kind = EffectKind::Plugin(PluginRef::new("plugins/fx.clap", "com.example.fx", "混响"));
+        let json = serde_json::to_string(&kind).unwrap();
+        let parsed: EffectKind = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, kind);
+        assert!(!parsed.is_builtin());
+        assert_eq!(parsed.label(), "混响");
+
+        let slot = EffectSlot::new(3, kind);
+        let json = serde_json::to_string(&slot).unwrap();
+        let parsed: EffectSlot = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.plugin_state, None, "没存过状态时不该凭空多一块");
+        assert!(parsed.kind.plugin().is_some());
+    }
+
+    #[test]
+    fn a_nameless_plugin_still_shows_something() {
+        let plugin = PluginRef::new("fx.clap", "id", "");
+        assert_eq!(plugin.label(), "插件");
     }
 }

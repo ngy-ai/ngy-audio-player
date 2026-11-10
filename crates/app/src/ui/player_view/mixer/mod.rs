@@ -415,6 +415,7 @@ impl PlayerView {
             return;
         }
         self.push_undo();
+        let label = kind.label().to_string();
         // 加槽是结构变化：整份下发，允许混音器重建这一轨的链。
         match owner {
             SlotOwner::Track(id) => {
@@ -425,7 +426,7 @@ impl PlayerView {
             }
         }
         self.sync_project();
-        self.daw_notice = Some((format!("已添加效果：{}", kind.label()), Instant::now()));
+        self.daw_notice = Some((format!("已添加效果：{label}"), Instant::now()));
         cx.notify();
     }
 

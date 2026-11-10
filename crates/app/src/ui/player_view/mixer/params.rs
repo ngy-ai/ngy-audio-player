@@ -36,7 +36,7 @@ pub(super) enum ParamField {
 }
 
 impl ParamField {
-    fn for_kind(kind: EffectKind) -> Vec<Self> {
+    fn for_kind(kind: &EffectKind) -> Vec<Self> {
         match kind {
             EffectKind::Eq => (0..EQ_BANDS).map(Self::EqBand).collect(),
             EffectKind::Compressor => vec![
@@ -53,6 +53,8 @@ impl ParamField {
                 Self::GateRelease,
             ],
             EffectKind::Gain => vec![Self::Gain],
+            // 插件槽的参数是运行期从插件里枚举出来的，不在这份内置参数表里。
+            EffectKind::Plugin(_) => Vec::new(),
         }
     }
 
@@ -199,7 +201,7 @@ impl SlotParamsPanel {
     ) -> Self {
         let mut fields = Vec::new();
         let slot_id = slot.id;
-        for field in ParamField::for_kind(slot.kind) {
+        for field in ParamField::for_kind(&slot.kind) {
             let (min, max, step) = field.range();
             let initial = field.value(&slot.params);
             let state = cx.new(move |_| {
@@ -426,7 +428,12 @@ impl Render for SlotParamsPanel {
                     .w_full()
                     .gap_2()
                     .items_center()
-                    .child(div().text_sm().text_color(primary).child(slot.kind.label()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(primary)
+                            .child(slot.kind.label().to_string()),
+                    )
                     .child(
                         div()
                             .flex_1()

@@ -40,7 +40,7 @@ impl SlotStream {
     pub(super) fn new(slot: &EffectSlot, rate: u32) -> Self {
         let mut stream = Self {
             id: slot.id,
-            kind: slot.kind,
+            kind: slot.kind.clone(),
             enabled: slot.enabled,
             params: slot.params,
             chain: Chain::new(rate),
@@ -107,8 +107,11 @@ impl SlotStream {
         } else {
             None
         };
-        match self.kind {
+        match &self.kind {
             EffectKind::Gain => (left * self.gain, right * self.gain),
+            // 插件槽的宿主还没接（M1-9 的下一步），现在如实直通：
+            // 插件不在时假装处理过比直通更难查。
+            EffectKind::Plugin(_) => (left, right),
             // 每种效果只开自己那一段，其余参数保持默认（关），
             // 所以这里一条 Chain 换类型不用重建。
             _ => self.chain.process_with_detector(left, right, sidechain),
@@ -191,7 +194,7 @@ impl SlotStream {
             write_param(&mut params, *index, *value);
         }
         self.gain = db_to_factor(params.gain_db);
-        let settings = match self.kind {
+        let settings = match &self.kind {
             EffectKind::Eq => FxSettings {
                 enabled: true,
                 eq: params.eq,
@@ -221,8 +224,8 @@ impl SlotStream {
                 },
                 ..Default::default()
             },
-            // 纯增益不经过 Chain，靠 `gain` 系数。
-            EffectKind::Gain => FxSettings::default(),
+            // 纯增益不经过 Chain，靠 `gain` 系数；插件槽同理，处理在宿主里。
+            EffectKind::Gain | EffectKind::Plugin(_) => FxSettings::default(),
         };
         self.chain.apply(&settings);
     }
