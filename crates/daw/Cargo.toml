@@ -20,3 +20,7 @@ ringbuf = "0.4"
 
 # `output::open` 返回 cpal 的 stream，需要在字段里持有它。
 cpal = "0.18"
+
+# CLAP 插件宿主（ADR 0009）：只做运行期动态加载 `*.clap`，不静态链接插件 SDK。
+# 放在 daw 而不是 audio，是为了不让「插件」这个概念漏进播放内核。
+clack-host = "0.2"

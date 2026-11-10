@@ -15,11 +15,13 @@
 //! * [`edit`] —— 片段的样本级非破坏性编辑，纯映射函数；
 //! * [`snap`] —— 拖动时的吸附计算，纯函数；
 //! * [`snap_crossings`] —— 零交叉吸附的离线扫描（解码只在这里，供 UI 后台调用）；
+//! * [`plugin`] —— CLAP 插件的扫描与描述缓存（ADR 0009，实例不在这一层）；
 //! * [`engine`] —— 把工程喂给输出设备的混音与传输控制。
 
 pub mod automation;
 pub mod edit;
 pub mod engine;
+pub mod plugin;
 pub mod project;
 pub mod snap;
 pub mod snap_crossings;
