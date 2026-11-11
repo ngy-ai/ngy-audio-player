@@ -49,7 +49,13 @@ impl SlotStream {
         let (plugin, plugin_error) = match slot.kind.plugin() {
             None => (None, None),
             Some(reference) => {
-                match PluginRunner::open(&reference.path, &reference.id, rate, BLOCK_FRAMES) {
+                match PluginRunner::open_with_state(
+                    &reference.path,
+                    &reference.id,
+                    rate,
+                    BLOCK_FRAMES,
+                    slot.plugin_state.as_deref(),
+                ) {
                     Ok(runner) => (Some(runner), None),
                     Err(error) => (None, Some(error)),
                 }
@@ -140,6 +146,22 @@ impl SlotStream {
     /// 插件槽按整块处理，内置效果按样本处理；链上两种可以混着排。
     pub(super) fn is_plugin(&self) -> bool {
         self.plugin.is_some() || self.kind.plugin().is_some()
+    }
+
+    /// 导出这个槽的状态块（槽 id → base64），供存盘时写回工程。
+    ///
+    /// 失败只记一条告警：插件状态存不下来不该让整个工程存不了，旧状态也不能
+    /// 被抹成空——那会让用户下次打开时丢音色。
+    pub(super) fn plugin_state(&mut self) -> Option<(u64, String)> {
+        let result = self.plugin.as_mut().map(|runner| runner.save_state());
+        match result {
+            Some(Ok(Some(state))) => Some((self.id, state)),
+            Some(Err(error)) => {
+                self.plugin_error = Some(error);
+                None
+            }
+            Some(Ok(None)) | None => None,
+        }
     }
 
     /// 插件出错时返回中文原因。槽照旧直通，界面据此提示「缺哪一个」。

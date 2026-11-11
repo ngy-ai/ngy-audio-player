@@ -421,6 +421,15 @@ pub(super) fn mix_loop(
                             });
                         }
                     }
+                    Command::CollectPluginStates(reply) => {
+                        // 状态块只能从混音线程里的实例导出；没建混音器就回一份空清单，
+                        // 工程保留上一次存下来的状态，不丢音色。
+                        let states = mixer
+                            .as_mut()
+                            .map(|mixer| mixer.collect_plugin_states())
+                            .unwrap_or_default();
+                        let _ = reply.send(states);
+                    }
                     Command::SetAutomationWrite(lanes) => {
                         // 收笔的曲线补一个终点：手一直不动时，录制区间得靠它收住，
                         // 否则后面那段旧曲线会原样留着。

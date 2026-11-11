@@ -93,6 +93,19 @@ impl Mixer {
         mixer
     }
 
+    /// 存盘前导出所有插件槽的状态块（槽 id → base64）。
+    ///
+    /// 只有真正实现了 state 扩展且已激活的槽会给出内容；失败只记进错误列表，
+    /// 不打断保存，也不把旧状态抹成空。
+    pub(crate) fn collect_plugin_states(&mut self) -> Vec<(u64, String)> {
+        self.tracks
+            .iter_mut()
+            .flat_map(|track| &mut track.slots)
+            .chain(&mut self.master.slots)
+            .filter_map(|slot| slot.plugin_state())
+            .collect()
+    }
+
     /// 打不开 / 处理失败的插件槽原因。工程照常播、槽照常直通；界面拿它提示
     /// 「缺的是哪一个」，而不是把整条链路标成失败。
     pub(crate) fn plugin_errors(&self) -> Vec<String> {

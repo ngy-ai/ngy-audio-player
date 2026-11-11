@@ -10,10 +10,17 @@
 //! 销毁，避开 `!Send` 的约束，也不碰 cpal 回调。
 
 use std::ffi::CString;
+use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use clack_extensions::latency::PluginLatency;
+use clack_extensions::state::PluginState;
 use clack_host::prelude::*;
+
+use crate::project::MAX_PLUGIN_STATE_BYTES;
 
 /// 宿主标识。CLAP 要求实例化时交给插件，插件据此决定要不要启用某些特性。
 const HOST_NAME: &str = "声波";
@@ -36,6 +43,9 @@ pub struct PluginRunner {
     left_out: Vec<f32>,
     right_out: Vec<f32>,
     block_frames: usize,
+    /// 插件实现的可选扩展。`None` 表示插件不支持，状态块就当没有、延迟就当 0。
+    state_ext: Option<PluginState>,
+    latency_ext: Option<PluginLatency>,
 }
 
 impl PluginRunner {
@@ -44,11 +54,25 @@ impl PluginRunner {
     /// 整段包 `catch_unwind`：插件在 `create` / `activate` 里 panic 不该带崩宿主。
     /// 段错误仍兜不住（ADR 0009 已写明进程内宿主的边界）。
     pub fn open(path: &Path, id: &str, rate: u32, block_frames: usize) -> Result<Self, String> {
+        Self::open_with_state(path, id, rate, block_frames, None)
+    }
+
+    /// 打开插件并把工程里存的状态块灌回去。
+    ///
+    /// 状态必须在 `activate` **之前**载入：CLAP 允许插件在激活时按状态重新分配
+    /// 内部缓冲，先激活再灌会留下一份旧配置的尾音。
+    pub fn open_with_state(
+        path: &Path,
+        id: &str,
+        rate: u32,
+        block_frames: usize,
+        state: Option<&str>,
+    ) -> Result<Self, String> {
         let display = path.display().to_string();
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<Self, String> {
             let entry = unsafe { PluginEntry::load(path) }
                 .map_err(|error| format!("{display}：打不开插件（{error}）"))?;
-            Self::from_entry(entry, id, rate, block_frames)
+            Self::from_entry(entry, id, rate, block_frames, state)
         }));
         match outcome {
             Ok(result) => result,
@@ -65,6 +89,7 @@ impl PluginRunner {
         id: &str,
         rate: u32,
         block_frames: usize,
+        state: Option<&str>,
     ) -> Result<Self, String> {
         let plugin_id =
             CString::new(id).map_err(|_| format!("插件「{id}」的 id 含非法字符，无法加载"))?;
@@ -72,6 +97,22 @@ impl PluginRunner {
             .map_err(|error| format!("宿主信息不合法（{error}）"))?;
         let mut instance = PluginInstance::<()>::new(|_| (), |_| (), &entry, &plugin_id, &host)
             .map_err(|error| format!("创建插件「{id}」失败（{error}）"))?;
+        // 扩展是插件自己声明的，宿主只需查一次；都是 Copy 的轻量指针封装。
+        let (state_ext, latency_ext) = {
+            let shared = instance.plugin_shared_handle();
+            (
+                shared.get_extension::<PluginState>(),
+                shared.get_extension::<PluginLatency>(),
+            )
+        };
+        if let (Some(ext), Some(encoded)) = (state_ext, state) {
+            let bytes = decode_state(encoded)?;
+            if !bytes.is_empty() {
+                let mut reader = Cursor::new(bytes);
+                ext.load(&instance.plugin_handle(), &mut reader)
+                    .map_err(|error| format!("恢复插件「{id}」的状态失败（{error}）"))?;
+            }
+        }
         let configuration = PluginAudioConfiguration {
             sample_rate: f64::from(rate),
             min_frames_count: 1,
@@ -96,7 +137,45 @@ impl PluginRunner {
             left_out: vec![0.0; block_frames],
             right_out: vec![0.0; block_frames],
             block_frames,
+            state_ext,
+            latency_ext,
         })
+    }
+
+    /// 插件自报的处理延迟（帧）。没实现 latency 扩展就是 0，不用猜。
+    ///
+    /// 这个值要写进工程的 `EffectSlot::latency_frames`，混音器做 PDC 时读的是
+    /// 工程里的那一份；运行时自己改 `latency_frames` 会让两条路径对不上。
+    pub fn latency_frames(&mut self) -> u32 {
+        let ext = self.latency_ext;
+        match ext {
+            Some(ext) => ext.get(&self.instance.plugin_handle()),
+            None => 0,
+        }
+    }
+
+    /// 导出插件状态块（base64）。插件没有 state 扩展、或状态为空时返回 `None`。
+    ///
+    /// 存盘时才调，不在 `process_block` 的热路径上。超过 2 MB 直接拒绝：
+    /// 那种块进 JSON 会让每次存盘都卡住，宁可不存也要保住工程可写。
+    pub fn save_state(&mut self) -> Result<Option<String>, String> {
+        let Some(ext) = self.state_ext else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        ext.save(&self.instance.plugin_handle(), &mut bytes)
+            .map_err(|error| format!("保存插件状态失败（{error}）"))?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        if bytes.len() > MAX_PLUGIN_STATE_BYTES {
+            return Err(format!(
+                "插件状态块 {} 字节，超过 {} MB 的上限",
+                bytes.len(),
+                MAX_PLUGIN_STATE_BYTES / 1024 / 1024
+            ));
+        }
+        Ok(Some(STANDARD.encode(bytes)))
     }
 
     /// 处理一整块交错立体声。`frames` 超过构造时的块长就直接报错：
@@ -175,6 +254,19 @@ impl Drop for PluginRunner {
             self.instance.deactivate(stopped);
         }
     }
+}
+
+/// 把工程里的 base64 状态块解回二进制。手改 JSON 写坏了要给中文原因。
+fn decode_state(encoded: &str) -> Result<Vec<u8>, String> {
+    if encoded.len() > MAX_PLUGIN_STATE_BYTES / 3 * 4 + 4 {
+        return Err(format!(
+            "插件状态块超过 {} MB 的上限",
+            MAX_PLUGIN_STATE_BYTES / 1024 / 1024
+        ));
+    }
+    STANDARD
+        .decode(encoded)
+        .map_err(|error| format!("插件状态块不是合法 base64：{error}"))
 }
 
 /// 交错 `LRLR…` → 左右两路平面缓冲。

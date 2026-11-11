@@ -71,6 +71,9 @@ pub(super) enum Command {
     },
     /// 停止录音，把会话与播放头起止一起交回来。
     StopRecord(Sender<StoppedRecord>),
+    /// 存盘前把插件槽的状态块取回来（槽 id → base64）。
+    /// 混音线程是插件实例的唯一持有者，界面不能直接去问插件。
+    CollectPluginStates(Sender<Vec<(u64, String)>>),
     /// 替换失效的输出设备，并从已经听到的位置继续。
     RestartOutput {
         producer: OutputProducer,
@@ -308,6 +311,22 @@ impl DawEngine {
 
     pub fn automation_writes_dropped(&self) -> u64 {
         self.writes_dropped.load(Ordering::Relaxed)
+    }
+
+    /// 存盘前取一次插件状态块。混音线程来不及回（没启动 / 卡住）就返回空，
+    /// 工程里保留上一次的状态，不为了等插件把保存卡住。
+    pub fn request_plugin_states(&self) -> Vec<(u64, String)> {
+        let (reply, incoming) = channel();
+        if self
+            .commands
+            .send(Command::CollectPluginStates(reply))
+            .is_err()
+        {
+            return Vec::new();
+        }
+        incoming
+            .recv_timeout(Duration::from_millis(100))
+            .unwrap_or_default()
     }
 
     /// 当前混音器里打不开 / 已停用的插件槽原因，供界面点名提示。

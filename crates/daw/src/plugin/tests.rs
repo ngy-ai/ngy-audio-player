@@ -136,15 +136,45 @@ fn planar_buffers_round_trip_without_swapping_channels() {
 /// 混音器的集成测也用它，所以做成 `pub(crate)`：整条「工程 → 混音器 → 插件」
 /// 链路要能逐样本断言，不能只测 `PluginRunner` 自己。
 pub(crate) mod gain_plugin {
+    use std::io::{Read as _, Write as _};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use clack_extensions::latency::{PluginLatency, PluginLatencyImpl};
+    use clack_extensions::state::{PluginState, PluginStateImpl};
+    use clack_host::stream::{InputStream, OutputStream};
     use clack_plugin::prelude::*;
 
+    /// 默认倍率；状态块里存的也是这个 f32 的位模式。
+    pub const DEFAULT_GAIN: f32 = 2.0;
+    /// 插件自报的处理延迟，用来验「自报值 → 工程 → PDC」这条链。
+    pub const LATENCY: u32 = 128;
+
+    /// `PluginShared` 没有 blanket impl，而孤儿规则不允许给 `Arc` 直接实现外部 trait，
+    /// 所以包一层本地类型。用原子量是因为音频处理器要跨线程读倍率。
+    pub struct Gain(std::sync::Arc<AtomicU32>);
+
+    impl<'a> PluginShared<'a> for Gain {}
+
     pub struct GainPlugin;
-    pub struct GainProcessor;
+    pub struct GainMainThread<'a> {
+        gain: &'a Gain,
+    }
+    pub struct GainProcessor<'a> {
+        gain: &'a Gain,
+    }
 
     impl Plugin for GainPlugin {
-        type AudioProcessor<'a> = GainProcessor;
-        type Shared<'a> = ();
-        type MainThread<'a> = ();
+        type AudioProcessor<'a> = GainProcessor<'a>;
+        type Shared<'a> = Gain;
+        type MainThread<'a> = GainMainThread<'a>;
+
+        fn declare_extensions(
+            builder: &mut PluginExtensions<Self>,
+            _shared: Option<&Self::Shared<'_>>,
+        ) {
+            builder.register::<PluginState>();
+            builder.register::<PluginLatency>();
+        }
     }
 
     impl DefaultPluginFactory for GainPlugin {
@@ -152,26 +182,55 @@ pub(crate) mod gain_plugin {
             PluginDescriptor::new("ngy.test.gain", "测试增益")
         }
 
-        fn new_shared(_host: HostSharedHandle<'_>) -> Result<(), PluginError> {
-            Ok(())
+        fn new_shared(_host: HostSharedHandle<'_>) -> Result<Gain, PluginError> {
+            Ok(Gain(std::sync::Arc::new(AtomicU32::new(
+                DEFAULT_GAIN.to_bits(),
+            ))))
         }
 
         fn new_main_thread<'a>(
             _host: HostMainThreadHandle<'a>,
-            _shared: &'a (),
-        ) -> Result<(), PluginError> {
+            shared: &'a Gain,
+        ) -> Result<GainMainThread<'a>, PluginError> {
+            Ok(GainMainThread { gain: shared })
+        }
+    }
+
+    impl<'a> PluginMainThread<'a, Gain> for GainMainThread<'a> {}
+
+    impl PluginStateImpl for GainMainThread<'_> {
+        fn save(&self, output: &mut OutputStream) -> Result<(), PluginError> {
+            output
+                .write_all(&self.gain.0.load(Ordering::Relaxed).to_le_bytes())
+                .map_err(|_| PluginError::Message("写出状态失败"))
+        }
+
+        fn load(&self, input: &mut InputStream) -> Result<(), PluginError> {
+            let mut bytes = [0u8; 4];
+            input
+                .read_exact(&mut bytes)
+                .map_err(|_| PluginError::Message("读取状态失败"))?;
+            self.gain
+                .0
+                .store(u32::from_le_bytes(bytes), Ordering::Relaxed);
             Ok(())
         }
     }
 
-    impl<'a> PluginAudioProcessor<'a, (), ()> for GainProcessor {
+    impl PluginLatencyImpl for GainMainThread<'_> {
+        fn get(&self) -> u32 {
+            LATENCY
+        }
+    }
+
+    impl<'a> PluginAudioProcessor<'a, Gain, GainMainThread<'a>> for GainProcessor<'a> {
         fn activate(
             _host: HostAudioProcessorHandle<'a>,
-            _main_thread: &(),
-            _shared: &'a (),
+            _main_thread: &GainMainThread<'a>,
+            shared: &'a Gain,
             _config: PluginAudioConfiguration,
         ) -> Result<Self, PluginError> {
-            Ok(GainProcessor)
+            Ok(GainProcessor { gain: shared })
         }
 
         fn process(
@@ -180,6 +239,7 @@ pub(crate) mod gain_plugin {
             mut audio: Audio,
             _events: Events,
         ) -> Result<ProcessStatus, PluginError> {
+            let gain = f32::from_bits(self.gain.0.load(Ordering::Relaxed));
             for mut port_pair in &mut audio {
                 let Some(channel_pairs) = port_pair.channels()?.into_f32() else {
                     continue;
@@ -188,12 +248,12 @@ pub(crate) mod gain_plugin {
                     match pair {
                         ChannelPair::InputOutput(input, output) => {
                             for (input, output) in input.iter().zip(output) {
-                                *output = input * 2.0;
+                                *output = input * gain;
                             }
                         }
                         ChannelPair::InPlace(buffer) => {
                             for sample in buffer {
-                                *sample *= 2.0;
+                                *sample *= gain;
                             }
                         }
                         ChannelPair::OutputOnly(buffer) => buffer.fill(0.0),
@@ -205,14 +265,37 @@ pub(crate) mod gain_plugin {
         }
     }
 
-    /// 造一个已经激活的 ×2 插件实例，供块处理与混音器的用例共用。
+    /// 造一份「倍率 = gain」的状态块，供测试模拟工程里存过的插件状态。
+    pub fn state_for(gain: f32) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(gain.to_bits().to_le_bytes())
+    }
+
+    /// 造一个已经激活的插件实例，供块处理与混音器的用例共用。
     pub fn gain_runner(rate: u32, block_frames: usize) -> super::instance::PluginRunner {
+        runner_with_state(rate, block_frames, None)
+    }
+
+    pub fn runner_with_state(
+        rate: u32,
+        block_frames: usize,
+        state: Option<&str>,
+    ) -> super::instance::PluginRunner {
+        try_state(rate, block_frames, state.unwrap_or_default()).expect("插件应当能实例化并激活")
+    }
+
+    /// 状态块写坏时要能拿到中文错误，所以留一个不 unwrap 的入口。
+    pub fn try_state(
+        rate: u32,
+        block_frames: usize,
+        state: &str,
+    ) -> Result<super::instance::PluginRunner, String> {
         use clack_host::prelude::PluginEntry;
 
         let entry = PluginEntry::load_from_clack::<SinglePluginEntry<GainPlugin>>(c"test.clap")
             .expect("静态插件应当能加载");
-        super::instance::PluginRunner::from_entry(entry, "ngy.test.gain", rate, block_frames)
-            .expect("插件应当能实例化并激活")
+        let state = (!state.is_empty()).then_some(state);
+        super::instance::PluginRunner::from_entry(entry, "ngy.test.gain", rate, block_frames, state)
     }
 }
 
@@ -294,6 +377,53 @@ fn scan_all_of_an_empty_directory_is_empty() {
     assert!(report.is_empty());
     assert_eq!(report, super::ScanReport::default());
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn plugin_state_round_trips_and_really_changes_the_dsp() {
+    let mut fresh = gain_plugin::gain_runner(48_000, 8);
+    let saved = fresh
+        .save_state()
+        .unwrap()
+        .expect("测试插件实现了 state 扩展");
+    assert_eq!(saved, gain_plugin::state_for(gain_plugin::DEFAULT_GAIN));
+
+    // 工程里存的是 3.0 倍：新实例要在激活前把它灌回去，输出也跟着变。
+    let stored = gain_plugin::state_for(3.0);
+    let mut restored = gain_plugin::runner_with_state(48_000, 8, Some(&stored));
+    assert_eq!(
+        restored.save_state().unwrap().as_deref(),
+        Some(stored.as_str())
+    );
+    let mut block = vec![0.1f32, -0.2];
+    restored.process_block(&mut block).unwrap();
+    assert!((block[0] - 0.3).abs() < 1e-6, "左声道没按状态变：{block:?}");
+    assert!((block[1] + 0.6).abs() < 1e-6, "右声道没按状态变：{block:?}");
+
+    // 默认实例仍是 2 倍，两个实例的状态不互相污染。
+    let mut same = vec![0.1f32, -0.2];
+    fresh.process_block(&mut same).unwrap();
+    assert!((same[0] - 0.2).abs() < 1e-6, "{same:?}");
+}
+
+#[test]
+fn a_plugin_reports_its_own_latency() {
+    let mut runner = gain_plugin::gain_runner(48_000, 8);
+    assert_eq!(runner.latency_frames(), gain_plugin::LATENCY);
+}
+
+#[test]
+fn a_broken_or_oversized_state_block_is_rejected() {
+    let error = gain_plugin::try_state(48_000, 8, "这不是 base64 !!")
+        .err()
+        .expect("坏状态块要拒绝");
+    assert!(error.contains("base64"), "{error}");
+
+    let oversized = "A".repeat(crate::project::MAX_PLUGIN_STATE_BYTES / 3 * 4 + 8);
+    let error = gain_plugin::try_state(48_000, 8, &oversized)
+        .err()
+        .expect("超大状态块要拒绝");
+    assert!(error.contains("上限"), "{error}");
 }
 
 #[test]

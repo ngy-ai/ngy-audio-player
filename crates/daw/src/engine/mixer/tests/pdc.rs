@@ -42,11 +42,15 @@ fn only(project: &Project, mute: u64, frames: usize) -> Vec<f32> {
 ///
 /// `tag` 要各用例自己给：并行跑的用例共用一个进程，同名样本会互相覆盖。
 fn two_tracks(latency: u32, tag: &str) -> (Project, u64, u64) {
+    two_tracks_with(latency, LATENCY as u64, tag)
+}
+
+fn two_tracks_with(latency: u32, offset: u64, tag: &str) -> (Project, u64, u64) {
     let source = write_sine(tag, RATE, 1_000.0, 0.06, 0.3);
     let mut project = Project::new("延迟补偿", RATE);
     let a = project.add_track("A");
     let b = project.add_track("B");
-    project.add_clip(a, Clip::new(source.clone(), LATENCY as u64, CLIP));
+    project.add_clip(a, Clip::new(source.clone(), offset, CLIP));
     project.add_clip(b, Clip::new(source, 0, CLIP));
     let slot = project.add_effect(a, EffectKind::Gain).unwrap();
     let slot = project
@@ -87,6 +91,30 @@ fn the_declared_latency_reaches_the_mixer() {
     let mut bypassed = project.clone();
     bypassed.track_mut(a).unwrap().effects[0].enabled = false;
     assert_eq!(mixer(&bypassed, 0).latency(), 0);
+}
+
+/// 插件自报的延迟真的能走到 PDC：用测试 CLAP 插件报的那个数（不是硬编码 512）
+/// 建工程，再逐样本验两条路径仍然对齐。
+#[test]
+fn a_plugin_reported_latency_is_compensated_sample_exactly() {
+    let reported = crate::plugin::tests::gain_plugin::LATENCY;
+    // A 的素材整体后移「插件自报的帧数」，与它那条路径上的延迟正好相等。
+    let (project, a, b) = two_tracks_with(reported, u64::from(reported), "pdc-plugin-reported");
+    assert_eq!(mixer(&project, 0).latency(), u64::from(reported));
+
+    let frames = 4_096;
+    let a_only = only(&project, b, frames);
+    let b_only = only(&project, a, frames);
+    let both = render_frames(&project, frames);
+    for index in 0..frames * 2 {
+        assert!(
+            (a_only[index] - b_only[index]).abs() < 1e-6,
+            "第 {index} 个样本错位"
+        );
+        assert!((both[index] - 2.0 * a_only[index]).abs() < 1e-6);
+    }
+    let head = reported as usize * 2;
+    assert!(both[..head].iter().all(|sample| sample.abs() < 1e-6));
 }
 
 #[test]
