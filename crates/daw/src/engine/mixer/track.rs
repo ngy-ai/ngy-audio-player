@@ -48,6 +48,13 @@ pub(super) struct TrackStream {
     /// 已经乘上轨道增益与声像平衡的左右系数（推子）。
     pub(super) left_gain: f32,
     pub(super) right_gain: f32,
+    /// 增益过渡还剩多少帧，以及总长度。只在「自动化接管 / 放开」时置位：
+    /// 那两处系数会整段跳变（曲线值 ↔ 手动值），直接跳就是一声咔哒。
+    /// 普通推子 / 参数变化仍然下一块立即生效，既有的逐样本断言依赖这一点。
+    ramp_left: usize,
+    ramp_total: usize,
+    /// 过渡起点（跳变之前生效的左右系数）。
+    ramp_from: (f32, f32),
     /// 本轨这一块的样本，推子之前。`new` 时一次分配够一块，之后只清空重填。
     pub(super) buffer: Vec<f32>,
     /// 推子前 / 后的两只表。默认自带一份没人读的表：离线渲染与单元测试
@@ -102,6 +109,10 @@ impl TrackStream {
             audible,
             left_gain: 0.0,
             right_gain: 0.0,
+            ramp_left: 0,
+            // 5 ms：短到听不出「渐变」，长到能把一次跳变抹成一个斜坡。
+            ramp_total: (project_rate as usize / 200).max(1),
+            ramp_from: (0.0, 0.0),
             // 按整块预留：`mix` 里只 resize 到这个长度，不再向系统要内存。
             buffer: Vec::with_capacity(BLOCK_FRAMES * 2),
             meters: Arc::new(ChannelMeters::default()),
@@ -131,6 +142,19 @@ impl TrackStream {
         self.right_gain = gain * right;
     }
 
+    /// 从 `from`（跳变前生效的系数）线性走到当前系数，用掉 `ramp_total` 帧。
+    ///
+    /// 只给「自动化接管 / 放开」用：那两处是整段跳变。没有变化就不置位，
+    /// 免得在逐样本断言里凭空多出一个斜坡。
+    pub(super) fn start_gain_ramp(&mut self, from: (f32, f32)) {
+        if (from.0 - self.left_gain).abs() < 1e-6 && (from.1 - self.right_gain).abs() < 1e-6 {
+            self.ramp_left = 0;
+            return;
+        }
+        self.ramp_from = from;
+        self.ramp_left = self.ramp_total;
+    }
+
     /// 这一轨是不是完全不用算了。
     ///
     /// 静音 / 没被独奏选中时确实什么都不用做。但「推子到底」不等于「不用算」：
@@ -140,6 +164,10 @@ impl TrackStream {
             return true;
         }
         if self.left_gain != 0.0 || self.right_gain != 0.0 {
+            return false;
+        }
+        // 目标静音但正在从有声过渡下来：这一段还有信号要送出去。
+        if self.ramp_left > 0 && (self.ramp_from.0 != 0.0 || self.ramp_from.1 != 0.0) {
             return false;
         }
         !self
@@ -235,6 +263,10 @@ impl TrackStream {
     /// 就地乘而不是汇总时乘，是因为发送要拿「推子之后」的同一份信号；
     /// 汇总时乘的话，发送还得再乘一遍，两处系数容易走散。
     pub(super) fn apply_fader(&mut self) {
+        if self.ramp_left > 0 {
+            self.apply_fader_ramp();
+            return;
+        }
         if self.left_gain == 1.0 && self.right_gain == 1.0 {
             return;
         }
@@ -242,5 +274,26 @@ impl TrackStream {
             frame[0] *= self.left_gain;
             frame[1] *= self.right_gain;
         }
+    }
+
+    /// 过渡块：从 `ramp_from` 线性走到当前系数，跨块接着走。
+    fn apply_fader_ramp(&mut self) {
+        let total = self.ramp_total.max(1) as f32;
+        let (to_left, to_right) = (self.left_gain, self.right_gain);
+        let (from_left, from_right) = self.ramp_from;
+        // 循环里改不了 self：先把状态挪到局部，走完再写回。
+        let mut left = self.ramp_left;
+        for frame in self.buffer.chunks_exact_mut(2) {
+            if left == 0 {
+                frame[0] *= to_left;
+                frame[1] *= to_right;
+                continue;
+            }
+            let t = 1.0 - left as f32 / total;
+            frame[0] *= from_left + (to_left - from_left) * t;
+            frame[1] *= from_right + (to_right - from_right) * t;
+            left -= 1;
+        }
+        self.ramp_left = left;
     }
 }

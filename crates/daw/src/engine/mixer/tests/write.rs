@@ -8,13 +8,29 @@ use ringbuf::traits::Consumer;
 
 use crate::engine::automation_write::channel;
 use crate::engine::params::{ParamKey, ParamSnapshot};
-use crate::project::{AutomationMode, AutomationPoint, ParamTarget, Project, fader_factor};
+use crate::project::{AutomationMode, AutomationPoint, Clip, ParamTarget, Project, fader_factor};
 use crate::time::Frames;
 
 use super::super::Mixer;
-use super::BLOCK_FRAMES;
+use super::{BLOCK_FRAMES, write_sine};
 
 const RATE: u32 = 48_000;
+
+fn peak(block: &[f32]) -> f32 {
+    block
+        .iter()
+        .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
+}
+
+/// 相邻样本跳变的最大值（只看左声道）。咔哒就是一次大跳变。
+fn max_step(samples: &[f32]) -> f32 {
+    samples
+        .chunks_exact(2)
+        .map(|frame| frame[0])
+        .collect::<Vec<_>>()
+        .windows(2)
+        .fold(0.0f32, |worst, pair| worst.max((pair[1] - pair[0]).abs()))
+}
 
 /// 一条轨 + 一条已开「触摸」的增益曲线，曲线值固定在 -30 dB。
 fn project(gain_db: f32) -> (Project, u64, u64) {
@@ -215,6 +231,58 @@ fn a_take_starts_at_the_playhead_not_at_zero() {
         "第一个录制点要落在播放头，不能从工程开头算"
     );
     assert_eq!(points[1].position, from + BLOCK_FRAMES as u64);
+}
+
+#[test]
+fn arming_and_disarming_ramp_instead_of_clicking() {
+    // A2-3 的「写入时不爆音」：起录 / 收笔瞬间增益在曲线值与手动值之间整段跳。
+    // 100 Hz、0.5 振幅的素材相邻样本只差 ~0.007；直接跳会有 ~0.2 的跳变，听感就是咔哒。
+    let source = write_sine("write-ramp", RATE, 100.0, 0.2, 0.5);
+    let mut project = Project::new("过渡", RATE);
+    let track = project.add_track("轨");
+    project.add_clip(track, Clip::new(source.clone(), 0, RATE as u64));
+    project.track_mut(track).unwrap().gain_db = 0.0;
+    let lane = project.add_automation(ParamTarget::track_param(track, "gain"));
+    project.automation[0].mode = AutomationMode::Touch;
+    project.automation[0].points = vec![AutomationPoint::new(0, -30.0)];
+
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    let mut block = Vec::new();
+    let mut all = Vec::new();
+
+    // 起录之前：曲线 -30 dB。
+    mixer.mix(&mut block, BLOCK_FRAMES).unwrap();
+    assert!(peak(&block) < 0.03, "没接管时该按曲线走");
+    all.extend_from_slice(&block);
+
+    // 接管：这一块要斜上去。整段连起来看相邻样本差，块的接缝也一起算。
+    mixer.set_write_armed(&[lane]);
+    mixer.mix(&mut block, BLOCK_FRAMES).unwrap();
+    all.extend_from_slice(&block);
+    assert!(
+        max_step(&all) < 0.05,
+        "接管瞬间跳了 {}，听着就是咔哒",
+        max_step(&all)
+    );
+
+    // 斜坡走完之后稳定在手动值。
+    mixer.mix(&mut block, BLOCK_FRAMES).unwrap();
+    all.extend_from_slice(&block);
+    assert!(peak(&block) > 0.4, "接管之后要走到手动值 0 dB");
+
+    // 收笔：回到曲线值，同样要斜坡下去。
+    mixer.set_write_armed(&[]);
+    mixer.mix(&mut block, BLOCK_FRAMES).unwrap();
+    all.extend_from_slice(&block);
+    assert!(
+        max_step(&all) < 0.05,
+        "放手瞬间跳了 {}，听着就是咔哒",
+        max_step(&all)
+    );
+    mixer.mix(&mut block, BLOCK_FRAMES).unwrap();
+    assert!(peak(&block) < 0.03, "收笔之后要回到曲线的 -30 dB");
+
+    let _ = std::fs::remove_file(&source);
 }
 
 #[test]

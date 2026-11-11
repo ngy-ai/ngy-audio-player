@@ -47,6 +47,8 @@ pub(crate) struct Mixer {
     automation_active: bool,
     /// 正在写入的曲线 id。这一块它们不回放旧曲线，参数跟着推子走。
     write_armed: Vec<u64>,
+    /// 刚放开了写入：下一块曲线值会重新接管，那一下是整段跳变，要走斜坡。
+    restore_curve_ramp: bool,
 }
 
 impl Mixer {
@@ -87,6 +89,7 @@ impl Mixer {
             lanes,
             automation_active,
             write_armed: Vec::new(),
+            restore_curve_ramp: false,
         };
         mixer.fill_sends(project);
         mixer.fill_sidechains(project);
@@ -182,6 +185,11 @@ impl Mixer {
     /// 否则推子和曲线互相打架，录下来的也不是手的位置。清掉的曲线下一块
     /// 立刻恢复回放。
     pub(crate) fn set_write_armed(&mut self, lanes: &[u64]) {
+        // 放开写入时系数此刻还没变（曲线值要等下一块求值才算出来），
+        // 所以记一笔，让 `apply_automation` 在算完之后补一段斜坡。
+        if !self.write_armed.is_empty() {
+            self.restore_curve_ramp = true;
+        }
         self.write_armed.clear();
         self.write_armed.extend_from_slice(lanes);
         // 先清掉上一块由曲线接管的值，再重算系数：不清的话，下一块求值之前
@@ -194,7 +202,11 @@ impl Mixer {
             }
         }
         for (index, track) in self.tracks.iter_mut().enumerate() {
+            // 接管 / 放开会让系数整段跳变（曲线值 ↔ 手动值），直接跳就是一声咔哒。
+            // 记下跳变前的系数，走 5 ms 斜坡过去。
+            let before = (track.left_gain, track.right_gain);
             track.refresh_gains(self.audible[index]);
+            track.start_gain_ramp(before);
         }
     }
 
@@ -542,6 +554,8 @@ impl Mixer {
     /// 每块先整体清空再按曲线填：曲线被删掉、模式改成「关」之后，参数要立刻
     /// 回到手动值，不能停在上一次求值的结果上。
     fn apply_automation(&mut self, position: Frames) {
+        // 刚放开写入：这一块曲线值会把系数接回去，那一下同样是整段跳变。
+        let restore_curve_ramp = std::mem::take(&mut self.restore_curve_ramp);
         if !self.automation_active {
             return;
         }
@@ -594,7 +608,11 @@ impl Mixer {
         // 不会出现「界面按一种换算、自动化为另一种」。槽参数的系数在
         // `run_slots` 的 `prepare()` 里重算，同一块内生效。
         for (index, track) in self.tracks.iter_mut().enumerate() {
+            let before = (track.left_gain, track.right_gain);
             track.refresh_gains(self.audible[index]);
+            if restore_curve_ramp {
+                track.start_gain_ramp(before);
+            }
         }
     }
 }
