@@ -10,7 +10,9 @@
 //! `mod.rs` 只做声明与导出，实现按职责分在 `descriptor` / `scan` / `cache`。
 
 mod cache;
+mod catalog;
 mod descriptor;
+mod dirs;
 mod instance;
 mod scan;
 
@@ -18,6 +20,8 @@ mod scan;
 pub(crate) mod tests;
 
 pub use cache::PluginCache;
+pub use catalog::{ScanReport, scan_all};
 pub use descriptor::PluginInfo;
+pub use dirs::{CLAP_PATH_ENV, default_plugin_dirs};
 pub use instance::PluginRunner;
 pub use scan::{MAX_SCAN_DEPTH, MAX_SCAN_ENTRIES, describe, scan_paths};

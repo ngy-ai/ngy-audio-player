@@ -237,6 +237,66 @@ fn a_static_clap_plugin_doubles_every_sample_of_a_block() {
 }
 
 #[test]
+fn plugin_dirs_puts_custom_first_expands_home_and_dedups() {
+    let standard = vec![
+        PathBuf::from("~/standard"),
+        PathBuf::from("/system"),
+        PathBuf::from("/system"),
+    ];
+    // 用 join_paths 造多目录串：Windows 的分号与 Unix 的冒号由标准库处理。
+    let custom = std::env::join_paths(["/custom", "/system"]).unwrap();
+    let home = std::path::Path::new("/home/me");
+
+    let dirs = super::dirs::plugin_dirs(standard, Some(&custom), Some(home));
+    assert_eq!(
+        dirs,
+        vec![
+            PathBuf::from("/custom"),
+            PathBuf::from("/system"),
+            home.join("standard"),
+        ],
+        "自定义在前、~ 展开、同一路径只留一份"
+    );
+}
+
+#[test]
+fn without_a_home_tilde_paths_are_kept_as_written() {
+    let dirs = super::dirs::plugin_dirs(vec![PathBuf::from("~/.clap")], None, None);
+    assert_eq!(dirs, vec![PathBuf::from("~/.clap")]);
+    assert!(
+        super::default_plugin_dirs().len() >= 1,
+        "标准目录至少要有一个"
+    );
+}
+
+#[test]
+fn scan_all_reports_a_bad_library_without_losing_the_rest() {
+    let root = temp_dir("scan-all");
+    touch(&root.join("broken.clap"));
+    fs::write(root.join("notes.txt"), b"ignore").unwrap();
+
+    let report = scan_all(&[root.clone()]);
+    assert!(report.plugins.is_empty(), "假库里没有插件");
+    assert_eq!(report.errors.len(), 1, "一个坏文件只记一条");
+    assert!(
+        report.errors[0].contains("broken.clap"),
+        "{}",
+        report.errors[0]
+    );
+    assert!(!report.is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn scan_all_of_an_empty_directory_is_empty() {
+    let root = temp_dir("scan-empty");
+    let report = scan_all(&[root.clone()]);
+    assert!(report.is_empty());
+    assert_eq!(report, super::ScanReport::default());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn opening_a_missing_library_fails_with_a_chinese_reason() {
     let root = temp_dir("open");
     let path = root.join("absent.clap");
