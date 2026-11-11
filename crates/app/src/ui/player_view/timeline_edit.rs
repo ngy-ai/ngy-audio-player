@@ -702,6 +702,9 @@ impl PlayerView {
                 let Some(path) = picked else {
                     return;
                 };
+                // 插件实例只在混音线程里，存盘前把状态块取回来写进工程；
+                // 取不到（没开引擎 / 插件没实现 state）就保留上一次的状态。
+                this.refresh_plugin_states();
                 // 工程文件就是一份 JSON，几 KB；同步写不会卡到可感知。
                 match ngy_daw::project::save(&this.project, &path) {
                     Ok(()) => {

@@ -12,8 +12,11 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
-use ngy_daw::plugin::{PluginCache, PluginInfo, ScanReport, default_plugin_dirs, scan_all};
-use ngy_daw::project::{EffectKind, PluginRef};
+use ngy_daw::engine::BLOCK_FRAMES_HINT;
+use ngy_daw::plugin::{
+    PluginCache, PluginInfo, PluginRunner, ScanReport, default_plugin_dirs, scan_all,
+};
+use ngy_daw::project::{EffectKind, PluginRef, Project};
 
 use super::mixer::SlotOwner;
 use super::view::PlayerView;
@@ -137,6 +140,24 @@ impl PluginCatalog {
     }
 }
 
+/// 把插件自报的延迟写进刚加的槽。
+///
+/// 抽成纯函数是为了单测不必真的装一个 `.clap`：内核那边已验过扩展能读出数字，
+/// 这里只负责把它落到 PDC 真正会读的那份工程数据上。
+pub(super) fn set_slot_latency(project: &mut Project, slot_id: u64, latency: u32) {
+    for slot in project
+        .tracks
+        .iter_mut()
+        .flat_map(|track| &mut track.effects)
+        .chain(&mut project.master.effects)
+    {
+        if slot.id == slot_id {
+            slot.latency_frames = latency;
+            break;
+        }
+    }
+}
+
 /// 菜单标签：名字 + 厂商，让同名插件能分得开；缺名字时退回 id。
 pub(super) fn plugin_label(info: &PluginInfo) -> String {
     let name = if info.name.is_empty() {
@@ -187,12 +208,78 @@ impl PlayerView {
         let Some(info) = self.plugin_catalog.menu_entries().into_iter().nth(index) else {
             return;
         };
+        // 延迟是插件的静态属性，添加时探测一次写进工程：PDC 读的是工程里的值，
+        // 混音线程不能反过来改工程。打不开插件就按 0，槽照常旁通并留提示。
+        let latency = self.probe_plugin_latency(&info);
+        let label = plugin_label(&info);
         let kind = EffectKind::Plugin(PluginRef::new(
             info.path.clone(),
             info.id.clone(),
             info.name.clone(),
         ));
-        self.add_mixer_effect(owner, kind, cx);
+        let exists = match owner {
+            SlotOwner::Track(id) => self.project.track(id).is_some(),
+            SlotOwner::Master => true,
+        };
+        if !exists {
+            return;
+        }
+        self.push_undo();
+        // 让模型层发号、加槽，再按 id 把自报延迟写回去；一次 sync_project 就够了，
+        // 分两步改工程会重建两遍混音器。
+        let slot_id = match owner {
+            SlotOwner::Track(id) => self.project.add_effect(id, kind),
+            SlotOwner::Master => Some(self.project.add_master_effect(kind)),
+        };
+        let Some(slot_id) = slot_id else {
+            return;
+        };
+        set_slot_latency(&mut self.project, slot_id, latency);
+        self.sync_project();
+        self.daw_notice = Some((format!("已添加效果：{label}"), Instant::now()));
+        cx.notify();
+    }
+
+    /// 探测插件自报的处理延迟。打不开就按 0，槽照常旁通并留提示。
+    fn probe_plugin_latency(&self, info: &PluginInfo) -> u32 {
+        let Ok(mut runner) = PluginRunner::open(
+            &info.path,
+            &info.id,
+            self.project.sample_rate,
+            BLOCK_FRAMES_HINT,
+        ) else {
+            return 0;
+        };
+        runner.latency_frames()
+    }
+
+    /// 把混音线程交回来的状态块按槽 id 写进工程。按 id 而不是下标：
+    /// 删掉一个槽之后下标会整体错位。
+    pub(super) fn apply_plugin_states(&mut self, states: &[(u64, String)]) {
+        if states.is_empty() {
+            return;
+        }
+        for slot in self
+            .project
+            .tracks
+            .iter_mut()
+            .flat_map(|track| &mut track.effects)
+            .chain(&mut self.project.master.effects)
+        {
+            if let Some((_, state)) = states.iter().find(|(id, _)| *id == slot.id) {
+                slot.plugin_state = Some(state.clone());
+            }
+        }
+    }
+
+    /// 存盘前刷新一次状态块。插件实例只在混音线程里，界面必须去那边取。
+    pub(super) fn refresh_plugin_states(&mut self) {
+        let states = self
+            .daw
+            .as_ref()
+            .map(|engine| engine.request_plugin_states())
+            .unwrap_or_default();
+        self.apply_plugin_states(&states);
     }
 
     /// 每拍检查一次扫描超时；扫描期间持续重画，好在提示里显出「正在扫描」。

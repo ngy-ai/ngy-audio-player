@@ -11,7 +11,9 @@ use ngy_daw::plugin::{PluginCache, PluginInfo, ScanReport};
 use ngy_daw::project::{self, EffectKind, PluginRef};
 
 use super::super::mixer::SlotOwner;
-use super::super::plugin_scan::{MAX_MENU_PLUGINS, PluginCatalog, SCAN_TIMEOUT, plugin_label};
+use super::super::plugin_scan::{
+    MAX_MENU_PLUGINS, PluginCatalog, SCAN_TIMEOUT, plugin_label, set_slot_latency,
+};
 use super::super::timeline::ViewMode;
 use super::harness::window_with_view;
 
@@ -129,6 +131,71 @@ fn picking_a_plugin_from_the_catalog_adds_a_persistable_slot(cx: &mut TestAppCon
     assert_eq!(
         loaded.tracks[0].effects[0].kind, slot.kind,
         "存盘重开后插件定位信息不能丢"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_reported_latency_lands_on_the_slot_that_pdc_reads() {
+    // 内核那边验过「插件扩展能读出 128 帧」，这里验「这个数真的落到工程里」：
+    // PDC 规划读的是 EffectSlot.latency_frames，不是运行时实例。
+    let mut project = ngy_daw::project::Project::new("延迟", 48_000);
+    let track = project.add_track("A");
+    let slot = project
+        .add_effect(
+            track,
+            EffectKind::Plugin(PluginRef::new("test.clap", "id", "插件")),
+        )
+        .unwrap();
+    set_slot_latency(&mut project, slot, 128);
+    assert_eq!(project.tracks[0].effects[0].latency_frames, 128);
+    project.validate().expect("延迟值要在合法范围内");
+}
+
+#[gpui_kit::test]
+fn plugin_states_are_applied_by_slot_id_and_survive_a_save(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    let path = temp_path("states.ngyproj");
+
+    let project = cx
+        .update_window(handle.into(), |_, _, cx| {
+            view.update(cx, |this, _cx| {
+                let track = this.project.add_track("人声");
+                let first = this
+                    .project
+                    .add_effect(
+                        track,
+                        EffectKind::Plugin(PluginRef::new("a.clap", "a", "A")),
+                    )
+                    .unwrap();
+                let second = this
+                    .project
+                    .add_effect(
+                        track,
+                        EffectKind::Plugin(PluginRef::new("b.clap", "b", "B")),
+                    )
+                    .unwrap();
+                // 删掉第一个槽：下标会错位，按 id 回写才不会把状态写到错误的槽上。
+                this.project.remove_effect(track, first);
+                this.apply_plugin_states(&[
+                    (first, "AAAA".to_string()),
+                    (second, "AQIDBA==".to_string()),
+                ]);
+                assert_eq!(
+                    this.project.tracks[0].effects[0].plugin_state.as_deref(),
+                    Some("AQIDBA==")
+                );
+                this.project.clone()
+            })
+        })
+        .expect("窗口没跑起来");
+
+    project::save(&project, &path).unwrap();
+    let loaded = project::load(&path).unwrap();
+    assert_eq!(
+        loaded.tracks[0].effects[0].plugin_state.as_deref(),
+        Some("AQIDBA=="),
+        "存盘重开后插件状态块不能丢"
     );
     let _ = std::fs::remove_file(&path);
 }
