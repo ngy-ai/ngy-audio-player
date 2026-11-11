@@ -264,7 +264,7 @@ fn without_a_home_tilde_paths_are_kept_as_written() {
     let dirs = super::dirs::plugin_dirs(vec![PathBuf::from("~/.clap")], None, None);
     assert_eq!(dirs, vec![PathBuf::from("~/.clap")]);
     assert!(
-        super::default_plugin_dirs().len() >= 1,
+        !super::default_plugin_dirs().is_empty(),
         "标准目录至少要有一个"
     );
 }
@@ -275,7 +275,7 @@ fn scan_all_reports_a_bad_library_without_losing_the_rest() {
     touch(&root.join("broken.clap"));
     fs::write(root.join("notes.txt"), b"ignore").unwrap();
 
-    let report = scan_all(&[root.clone()]);
+    let report = scan_all(std::slice::from_ref(&root));
     assert!(report.plugins.is_empty(), "假库里没有插件");
     assert_eq!(report.errors.len(), 1, "一个坏文件只记一条");
     assert!(
@@ -290,7 +290,7 @@ fn scan_all_reports_a_bad_library_without_losing_the_rest() {
 #[test]
 fn scan_all_of_an_empty_directory_is_empty() {
     let root = temp_dir("scan-empty");
-    let report = scan_all(&[root.clone()]);
+    let report = scan_all(std::slice::from_ref(&root));
     assert!(report.is_empty());
     assert_eq!(report, super::ScanReport::default());
     let _ = fs::remove_dir_all(&root);
