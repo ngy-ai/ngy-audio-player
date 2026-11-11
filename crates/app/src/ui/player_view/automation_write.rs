@@ -292,6 +292,18 @@ impl PlayerView {
             return;
         };
         let points = engine.take_automation_writes();
+        self.merge_write_points(points, cx);
+    }
+
+    /// 把一批录到的点并进工程：整趟录制只压一份撤销。
+    ///
+    /// 拆出来是为了能脱离音频设备测：真机路径只是「先 `take_automation_writes`
+    /// 再调这里」，合并规则与撤销语义都在这一个函数里。
+    pub(super) fn merge_write_points(
+        &mut self,
+        points: Vec<ngy_daw::engine::WritePoint>,
+        cx: &mut Context<Self>,
+    ) {
         if points.is_empty() {
             return;
         }
