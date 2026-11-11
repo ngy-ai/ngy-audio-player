@@ -5,7 +5,7 @@
 
 use ngy_audio_engine::dsp::EQ_RANGE_DB;
 use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN, effect, value_at};
-use ngy_daw::project::{AutomationLane, Curve, EffectParams, MAX_GAIN_DB, MIN_GAIN_DB};
+use ngy_daw::project::{AutomationLane, Curve, EffectParams, EffectSlot, MAX_GAIN_DB, MIN_GAIN_DB};
 use ngy_daw::time::{Frames, frames_to_seconds};
 
 use super::super::timeline::frames_at_pixels;
@@ -166,11 +166,23 @@ pub(super) fn param_label(param: &str) -> String {
         effect::GATE_RANGE => "门范围".into(),
         effect::GATE_ATTACK => "门启动".into(),
         effect::GATE_RELEASE => "门释放".into(),
-        _ => match effect::band_of(param) {
+        other if effect::plugin_param_of(other).is_some() => "插件参数".into(),
+        other => match effect::band_of(other) {
             Some(band) => format!("EQ {}", band + 1),
             None => "参数".into(),
         },
     }
+}
+
+/// 插件参数曲线在子轨道标题里的名字：从工程的参数表里找真名。
+///
+/// 找不到（插件没装、参数表还没枚举出来）时返回 `None`，调用方退回泛称。
+pub(super) fn slot_param_label(slot: &EffectSlot, param: &str) -> Option<String> {
+    let id = effect::plugin_param_of(param)?;
+    slot.plugin_params
+        .iter()
+        .find(|item| item.id == id)
+        .map(|item| item.label())
 }
 
 pub(super) fn curve_label(curve: Curve) -> &'static str {

@@ -7,14 +7,14 @@ use std::time::Instant;
 
 use gpui_kit::*;
 
-use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN, value_at};
+use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN, effect, value_at};
 use ngy_daw::project::{AutomationLane, AutomationPoint, Curve, ParamTarget};
 
 use super::super::mixer::SlotOwner;
 use super::super::view::PlayerView;
 use super::geometry::{
     HIT_RADIUS, curve_from_alt_y, default_value, frames_to_x, nearest_point_x, param_label,
-    x_to_frames, y_to_value,
+    slot_param_label, x_to_frames, y_to_value,
 };
 use super::types::{AutoPointDrag, PointDrop};
 
@@ -96,7 +96,7 @@ impl PlayerView {
                 self.project
                     .add_automation(ParamTarget::slot_param(track_id, slot_id, param));
                 let index = self.project.automation.len() - 1;
-                let value = default_value(param);
+                let value = self.initial_curve_value(track_id, slot_id, param);
                 let lane = &mut self.project.automation[index];
                 lane.points.push(AutomationPoint::new(0, value));
                 self.sync_project();
@@ -116,11 +116,10 @@ impl PlayerView {
 
     /// 子轨道标题。槽级曲线带上效果类型：同一条轨上两个槽的曲线光看参数名分不清。
     pub(crate) fn automation_lane_title(&self, lane: &AutomationLane) -> String {
-        let name = param_label(&lane.target.param_id);
         if lane.target.slot_id == 0 {
-            return name;
+            return param_label(&lane.target.param_id);
         }
-        let kind = self
+        let slot = self
             .project
             .tracks
             .iter()
@@ -130,13 +129,32 @@ impl PlayerView {
                     .effects
                     .iter()
                     .find(|slot| slot.id == lane.target.slot_id)
-            })
-            .map(|slot| slot.kind.label());
-        match kind {
+            });
+        // 插件参数的真名在工程的参数表里；表里没有（插件没装）才退回泛称。
+        let name = slot
+            .and_then(|slot| slot_param_label(slot, &lane.target.param_id))
+            .unwrap_or_else(|| param_label(&lane.target.param_id));
+        match slot.map(|slot| slot.kind.label()) {
             Some(kind) => format!("{kind} · {name}"),
             // 槽被删了：曲线还在（工程里存着），照旧按参数名显示。
             None => name,
         }
+    }
+
+    /// 新曲线落第一个点时用的值。
+    ///
+    /// 插件参数取工程里记的当前值：插件参数的范围千差万别，用 0 起一条曲线很可能
+    /// 直接落在范围外。内置参数与轨道参数仍用各自的默认值。
+    fn initial_curve_value(&self, track_id: u64, slot_id: u64, param: &str) -> f32 {
+        let Some(id) = effect::plugin_param_of(param) else {
+            return default_value(param);
+        };
+        self.project
+            .track(track_id)
+            .and_then(|track| track.effects.iter().find(|slot| slot.id == slot_id))
+            .and_then(|slot| slot.plugin_params.iter().find(|item| item.id == id))
+            .map(|item| item.clamp(item.value))
+            .unwrap_or_else(|| default_value(param))
     }
 
     /// 窗口 x → 画布内 x。和标尺点击用同一套滚动换算，长工程里不会点偏。

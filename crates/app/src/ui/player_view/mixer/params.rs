@@ -17,6 +17,7 @@ use ngy_daw::engine::effect_param;
 use ngy_daw::project::{EffectKind, EffectParams, EffectSlot};
 
 use super::super::view::PlayerView;
+use super::plugin_params::PluginFieldSlider;
 use super::{SlotOwner, mixer_menu_item, slider_number};
 
 /// 一个可调的标量参数。限幅开关与侧链不走这里：前者是布尔量，后者是对象引用。
@@ -190,6 +191,7 @@ pub(super) struct SlotParamsPanel {
     owner: SlotOwner,
     slot_id: u64,
     fields: Vec<FieldSlider>,
+    plugin_fields: Vec<PluginFieldSlider>,
 }
 
 impl SlotParamsPanel {
@@ -232,11 +234,13 @@ impl SlotParamsPanel {
             .detach();
             fields.push(FieldSlider { field, state });
         }
+        let plugin_fields = super::plugin_params::build(view.clone(), owner, slot, cx);
         Self {
             view,
             owner,
             slot_id,
             fields,
+            plugin_fields,
         }
     }
 
@@ -418,6 +422,23 @@ impl Render for SlotParamsPanel {
         let mut rows = v_flex().w_full().gap_3();
         for entry in &self.fields {
             rows = rows.child(self.field_row(entry, cx));
+        }
+        for entry in &self.plugin_fields {
+            rows = rows.child(super::plugin_params::row(
+                entry,
+                self.view.clone(),
+                self.owner,
+                self.slot_id,
+                cx,
+            ));
+        }
+        if self.fields.is_empty() && self.plugin_fields.is_empty() && !slot.kind.is_builtin() {
+            rows = rows.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("这个插件没有自报可调参数（也可能没装上，槽已旁通）"),
+            );
         }
 
         v_flex()

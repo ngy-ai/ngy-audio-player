@@ -8,11 +8,11 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext, TestAppContext};
 
 use ngy_daw::plugin::{PluginCache, PluginInfo, ScanReport};
-use ngy_daw::project::{self, EffectKind, PluginRef};
+use ngy_daw::project::{self, EffectKind, PluginParam, PluginRef};
 
 use super::super::mixer::SlotOwner;
 use super::super::plugin_scan::{
-    MAX_MENU_PLUGINS, PluginCatalog, SCAN_TIMEOUT, plugin_label, set_slot_latency,
+    MAX_MENU_PLUGINS, PluginCatalog, SCAN_TIMEOUT, plugin_label, set_slot_plugin_info,
 };
 use super::super::timeline::ViewMode;
 use super::harness::window_with_view;
@@ -136,9 +136,10 @@ fn picking_a_plugin_from_the_catalog_adds_a_persistable_slot(cx: &mut TestAppCon
 }
 
 #[test]
-fn a_reported_latency_lands_on_the_slot_that_pdc_reads() {
-    // 内核那边验过「插件扩展能读出 128 帧」，这里验「这个数真的落到工程里」：
-    // PDC 规划读的是 EffectSlot.latency_frames，不是运行时实例。
+fn a_reported_latency_and_parameter_table_land_on_the_slot() {
+    // 内核那边验过「插件扩展能读出 128 帧 / 枚举出参数」，这里验「这些都真的落到
+    // 工程里」：PDC 规划读的是 EffectSlot.latency_frames，面板读的是 plugin_params，
+    // 都不是运行时实例。
     let mut project = ngy_daw::project::Project::new("延迟", 48_000);
     let track = project.add_track("A");
     let slot = project
@@ -147,9 +148,23 @@ fn a_reported_latency_lands_on_the_slot_that_pdc_reads() {
             EffectKind::Plugin(PluginRef::new("test.clap", "id", "插件")),
         )
         .unwrap();
-    set_slot_latency(&mut project, slot, 128);
-    assert_eq!(project.tracks[0].effects[0].latency_frames, 128);
-    project.validate().expect("延迟值要在合法范围内");
+    let params = vec![PluginParam {
+        id: 7,
+        name: "增益".into(),
+        module: String::new(),
+        min: 0.0,
+        max: 2.0,
+        default: 1.0,
+        value: 1.0,
+        stepped: false,
+        automatable: true,
+    }];
+    set_slot_plugin_info(&mut project, slot, 128, &params);
+
+    let stored = &project.tracks[0].effects[0];
+    assert_eq!(stored.latency_frames, 128);
+    assert_eq!(stored.plugin_params, params, "参数表要原样落进工程");
+    project.validate().expect("延迟与参数表都要在合法范围内");
 }
 
 #[gpui_kit::test]

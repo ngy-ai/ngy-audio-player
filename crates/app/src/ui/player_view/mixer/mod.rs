@@ -12,6 +12,7 @@ mod bus;
 mod meter;
 mod monitor;
 mod params;
+mod plugin_params;
 mod routing;
 mod strip;
 

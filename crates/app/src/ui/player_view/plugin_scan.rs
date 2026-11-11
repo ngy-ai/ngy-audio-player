@@ -16,7 +16,7 @@ use ngy_daw::engine::BLOCK_FRAMES_HINT;
 use ngy_daw::plugin::{
     PluginCache, PluginInfo, PluginRunner, ScanReport, default_plugin_dirs, scan_all,
 };
-use ngy_daw::project::{EffectKind, PluginRef, Project};
+use ngy_daw::project::{EffectKind, PluginParam, PluginRef, Project};
 
 use super::mixer::SlotOwner;
 use super::view::PlayerView;
@@ -140,11 +140,16 @@ impl PluginCatalog {
     }
 }
 
-/// 把插件自报的延迟写进刚加的槽。
+/// 把插件自报的延迟与参数表写进刚加的槽。
 ///
 /// 抽成纯函数是为了单测不必真的装一个 `.clap`：内核那边已验过扩展能读出数字，
-/// 这里只负责把它落到 PDC 真正会读的那份工程数据上。
-pub(super) fn set_slot_latency(project: &mut Project, slot_id: u64, latency: u32) {
+/// 这里只负责把它们落到 PDC / 面板真正会读的那份工程数据上。
+pub(super) fn set_slot_plugin_info(
+    project: &mut Project,
+    slot_id: u64,
+    latency: u32,
+    params: &[PluginParam],
+) {
     for slot in project
         .tracks
         .iter_mut()
@@ -153,6 +158,7 @@ pub(super) fn set_slot_latency(project: &mut Project, slot_id: u64, latency: u32
     {
         if slot.id == slot_id {
             slot.latency_frames = latency;
+            slot.plugin_params = params.to_vec();
             break;
         }
     }
@@ -208,9 +214,10 @@ impl PlayerView {
         let Some(info) = self.plugin_catalog.menu_entries().into_iter().nth(index) else {
             return;
         };
-        // 延迟是插件的静态属性，添加时探测一次写进工程：PDC 读的是工程里的值，
-        // 混音线程不能反过来改工程。打不开插件就按 0，槽照常旁通并留提示。
-        let latency = self.probe_plugin_latency(&info);
+        // 延迟与参数表都是插件的静态属性，添加时探测一次写进工程：PDC 与面板
+        // 读的是工程里的值，混音线程不能反过来改工程。打不开插件就按 0 / 空表，
+        // 槽照常旁通并留提示。
+        let (latency, params) = self.probe_plugin(&info);
         let label = plugin_label(&info);
         let kind = EffectKind::Plugin(PluginRef::new(
             info.path.clone(),
@@ -234,23 +241,28 @@ impl PlayerView {
         let Some(slot_id) = slot_id else {
             return;
         };
-        set_slot_latency(&mut self.project, slot_id, latency);
+        set_slot_plugin_info(&mut self.project, slot_id, latency, &params);
         self.sync_project();
         self.daw_notice = Some((format!("已添加效果：{label}"), Instant::now()));
         cx.notify();
     }
 
-    /// 探测插件自报的处理延迟。打不开就按 0，槽照常旁通并留提示。
-    fn probe_plugin_latency(&self, info: &PluginInfo) -> u32 {
+    /// 探测插件自报的处理延迟与参数表。打不开就按 0 / 空表，槽照常旁通并留提示。
+    ///
+    /// 这里在 UI 线程临时建一个实例：只读静态信息（延迟、参数描述），处理完立刻
+    /// 析构；真正跑音频的实例仍然只在混音线程里。插件加载时卡死，这次添加就是
+    /// 界面卡一下——和扫描同一个上限，不值得为它再开一条线程。
+    fn probe_plugin(&self, info: &PluginInfo) -> (u32, Vec<PluginParam>) {
         let Ok(mut runner) = PluginRunner::open(
             &info.path,
             &info.id,
             self.project.sample_rate,
             BLOCK_FRAMES_HINT,
         ) else {
-            return 0;
+            return (0, Vec::new());
         };
-        runner.latency_frames()
+        let latency = runner.latency_frames();
+        (latency, runner.parameters())
     }
 
     /// 把混音线程交回来的状态块按槽 id 写进工程。按 id 而不是下标：
