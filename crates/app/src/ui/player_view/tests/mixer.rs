@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext, TestAppContext, px};
+use gpui_kit::{AppContext, TestAppContext, px, size};
 
 use ngy_daw::project::{self, EffectKind};
 
@@ -314,6 +314,70 @@ fn every_strip_carries_a_meter(cx: &mut TestAppContext) {
         assert!(master_meter.size.height > px(0.0), "主总线没有表");
     })
     .expect("窗口没跑起来");
+}
+
+/// M1-6 的「96 DPI 与 200% 缩放下控件不重叠」：同一套面板分别按 1 倍与 2 倍
+/// 缩放重排一遍，通道条、表、主总线都不能压在一起，也不能跑出面板。
+#[gpui_kit::test]
+fn strips_do_not_overlap_at_either_scale(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    let ids = cx
+        .update_window(handle.into(), |_, window, cx| {
+            view.update(cx, |this, cx| {
+                this.mode = ViewMode::Timeline;
+                let mut ids = Vec::new();
+                for index in 0..3 {
+                    ids.push(this.project.add_track(format!("轨 {index}")));
+                }
+                this.sync_track_sliders(window, cx);
+                this.toggle_mixer(window, cx);
+                ids
+            })
+        })
+        .expect("窗口没跑起来");
+
+    for scale in [1.0, 2.0] {
+        cx.simulate_window_resize(handle.into(), size(px(1100.0), px(720.0)));
+        cx.simulate_window_scale_factor_change(handle.into(), scale);
+        cx.update_window(handle.into(), |_, window, cx| {
+            view.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+
+            let panel = window.find("daw-mixer").bounds();
+            let mut right_edge: Option<f32> = None;
+            for id in &ids {
+                let strip = window.find(format!("daw-mixer-strip:{id}")).bounds();
+                let left = f32::from(strip.origin.x);
+                if let Some(before) = right_edge {
+                    assert!(
+                        before <= left,
+                        "{scale} 倍缩放下通道条重叠：上一条右边界 {before}，这一条左边界 {left}"
+                    );
+                }
+                let meter = window.find(format!("daw-mixer-meter:{id}")).bounds();
+                assert!(
+                    f32::from(meter.origin.x) >= left
+                        && f32::from(meter.origin.x + meter.size.width)
+                            <= f32::from(strip.size.width) + left,
+                    "{scale} 倍缩放下表画到通道条外面：{meter:?} / {strip:?}"
+                );
+                right_edge = Some(f32::from(strip.origin.x + strip.size.width));
+            }
+
+            let last_right = right_edge.expect("至少有一条通道条");
+            let master = window.find("daw-mixer-master").bounds();
+            assert!(
+                last_right <= f32::from(master.origin.x),
+                "{scale} 倍缩放下主总线压住最后一条通道条：{master:?}"
+            );
+            assert!(
+                f32::from(master.origin.x + master.size.width)
+                    <= f32::from(panel.origin.x + panel.size.width) + 0.5,
+                "{scale} 倍缩放下主总线跑出面板右边"
+            );
+        })
+        .expect("窗口没跑起来");
+    }
 }
 
 /// 条数少的时候整排要落在面板里，主总线不压住最后一条通道条。
