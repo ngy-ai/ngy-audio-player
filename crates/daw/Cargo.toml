@@ -25,9 +25,9 @@ cpal = "0.18"
 # 放在 daw 而不是 audio，是为了不让「插件」这个概念漏进播放内核。
 clack-host = "0.2"
 
-# 只启用 CLAP 标准扩展里的 state（状态块）与 latency（自报延迟）；两者都是纯 Rust
-# 的 C ABI wrapper，不引入新的原生库。参数扩展留到接自动化时再开。
-clack-extensions = { version = "0.2", features = ["clack-host", "state", "latency"] }
+# 只启用 CLAP 标准扩展里的 state（状态块）、latency（自报延迟）与 params（参数枚举 /
+# 下发）；都是纯 Rust 的 C ABI wrapper，不引入新的原生库。
+clack-extensions = { version = "0.2", features = ["clack-host", "state", "latency", "params"] }
 
 # 插件状态块是二进制，工程文件是 JSON：base64 多花 33% 体积，换回单文件存盘。
 base64 = "0.22"
@@ -37,5 +37,5 @@ base64 = "0.22"
 # 正式产物里不会把 `clack-plugin` 链进来。
 clack-host = { version = "0.2", features = ["clack-plugin"] }
 clack-plugin = "0.2"
-# 测试插件要实现 state / latency 的插件侧扩展；发布产物不启用 clack-plugin。
-clack-extensions = { version = "0.2", features = ["clack-plugin"] }
+# 测试插件要实现 state / latency / params 的插件侧扩展；发布产物不启用 clack-plugin。
+clack-extensions = { version = "0.2", features = ["clack-plugin", "params"] }

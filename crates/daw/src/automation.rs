@@ -37,6 +37,11 @@ pub mod effect {
     pub const GAIN: &str = "gain";
     /// EQ 段名的前缀：第 `n` 段是 `eq.<n>`。
     const EQ_PREFIX: &str = "eq.";
+    /// 插件参数名的前缀：插件里 id 为 `n` 的参数是 `clap:<n>`。
+    ///
+    /// 名字里存插件自己的稳定 id 而不是参数表下标：换插件版本、参数顺序变了，
+    /// 曲线仍然指向同一个参数。下标只在混音线程里按当前参数表临时查一次。
+    const PLUGIN_PREFIX: &str = "clap:";
 
     /// EQ 第 `band` 段的参数名。
     pub fn eq_band(band: usize) -> String {
@@ -46,6 +51,16 @@ pub mod effect {
     /// `eq.<n>` → `n`。别的名字返回 `None`。
     pub fn band_of(name: &str) -> Option<usize> {
         name.strip_prefix(EQ_PREFIX)?.parse().ok()
+    }
+
+    /// 插件参数的自动化名。
+    pub fn plugin_param(id: u32) -> String {
+        format!("{PLUGIN_PREFIX}{id}")
+    }
+
+    /// `clap:<id>` → 插件参数 id。别的名字返回 `None`。
+    pub fn plugin_param_of(name: &str) -> Option<u32> {
+        name.strip_prefix(PLUGIN_PREFIX)?.parse().ok()
     }
 }
 

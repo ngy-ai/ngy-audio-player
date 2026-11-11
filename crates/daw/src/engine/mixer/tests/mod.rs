@@ -13,6 +13,7 @@ mod master;
 mod meter;
 mod params;
 mod pdc;
+mod plugin_params;
 mod rate;
 mod routing;
 mod sends;

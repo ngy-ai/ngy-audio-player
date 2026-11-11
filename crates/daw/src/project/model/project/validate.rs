@@ -5,8 +5,9 @@
 
 use crate::edit;
 use crate::project::{
-    MAX_BUS_DEPTH, MAX_LATENCY_SECS, MAX_PITCH, MAX_PLUGIN_STATE_BYTES, MAX_RATE,
-    MAX_RECORD_LATENCY_MS, MIN_PITCH, MIN_RATE, Project, timeline_frames,
+    MAX_BUS_DEPTH, MAX_LATENCY_SECS, MAX_PITCH, MAX_PLUGIN_PARAM_NAME, MAX_PLUGIN_PARAMS,
+    MAX_PLUGIN_STATE_BYTES, MAX_RATE, MAX_RECORD_LATENCY_MS, MIN_PITCH, MIN_RATE, Project,
+    timeline_frames,
 };
 
 impl Project {
@@ -54,6 +55,12 @@ impl Project {
                         slot.kind.label()
                     ));
                 }
+                if !slot.plugin_params.is_empty() {
+                    return Err(format!(
+                        "「{owner}」上的内置效果「{}」带了插件参数表",
+                        slot.kind.label()
+                    ));
+                }
                 continue;
             };
             if plugin.id.is_empty() {
@@ -72,6 +79,38 @@ impl Project {
                         "「{owner}」上的插件「{}」状态块超过 {} MB 的上限",
                         plugin.label(),
                         MAX_PLUGIN_STATE_BYTES / 1024 / 1024
+                    ));
+                }
+            }
+            // 参数表：条数、范围、名字长度都要能进面板。这里的上限同时也是
+            // 参数快照里插件编号的码位预算（`ParamKind::Plugin`）。
+            if slot.plugin_params.len() > MAX_PLUGIN_PARAMS {
+                return Err(format!(
+                    "「{owner}」上的插件「{}」有 {} 个参数，超过 {MAX_PLUGIN_PARAMS} 个的上限",
+                    plugin.label(),
+                    slot.plugin_params.len()
+                ));
+            }
+            for param in &slot.plugin_params {
+                if !param.min.is_finite()
+                    || !param.max.is_finite()
+                    || param.min > param.max
+                    || param.default.is_nan()
+                    || param.value.is_nan()
+                {
+                    return Err(format!(
+                        "「{owner}」上的插件「{}」参数 {} 的范围不合法（{}–{}）",
+                        plugin.label(),
+                        param.id,
+                        param.min,
+                        param.max
+                    ));
+                }
+                if param.name.chars().count() > MAX_PLUGIN_PARAM_NAME {
+                    return Err(format!(
+                        "「{owner}」上的插件「{}」参数 {} 的名字超过 {MAX_PLUGIN_PARAM_NAME} 个字符",
+                        plugin.label(),
+                        param.id
                     ));
                 }
             }

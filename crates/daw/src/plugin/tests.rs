@@ -136,18 +136,30 @@ fn planar_buffers_round_trip_without_swapping_channels() {
 /// 混音器的集成测也用它，所以做成 `pub(crate)`：整条「工程 → 混音器 → 插件」
 /// 链路要能逐样本断言，不能只测 `PluginRunner` 自己。
 pub(crate) mod gain_plugin {
+    use std::ffi::CStr;
+    use std::fmt::Write as _;
     use std::io::{Read as _, Write as _};
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use clack_extensions::latency::{PluginLatency, PluginLatencyImpl};
+    use clack_extensions::params::{
+        ParamDisplayWriter, ParamInfo, ParamInfoFlags, ParamInfoWriter, PluginAudioProcessorParams,
+        PluginMainThreadParams, PluginParams,
+    };
     use clack_extensions::state::{PluginState, PluginStateImpl};
     use clack_host::stream::{InputStream, OutputStream};
+    use clack_plugin::events::event_types::ParamValueEvent;
     use clack_plugin::prelude::*;
+    use clack_plugin::utils::Cookie;
 
     /// 默认倍率；状态块里存的也是这个 f32 的位模式。
     pub const DEFAULT_GAIN: f32 = 2.0;
     /// 插件自报的处理延迟，用来验「自报值 → 工程 → PDC」这条链。
     pub const LATENCY: u32 = 128;
+    /// 唯一一个可自动化参数的 id 与范围。
+    pub const GAIN_PARAM_ID: u32 = 1;
+    pub const GAIN_MIN: f32 = 0.5;
+    pub const GAIN_MAX: f32 = 4.0;
 
     /// `PluginShared` 没有 blanket impl，而孤儿规则不允许给 `Arc` 直接实现外部 trait，
     /// 所以包一层本地类型。用原子量是因为音频处理器要跨线程读倍率。
@@ -174,6 +186,7 @@ pub(crate) mod gain_plugin {
         ) {
             builder.register::<PluginState>();
             builder.register::<PluginLatency>();
+            builder.register::<PluginParams>();
         }
     }
 
@@ -223,6 +236,69 @@ pub(crate) mod gain_plugin {
         }
     }
 
+    /// 参数表只有一个「增益」：倍率，范围 0.5–4.0，可自动化。
+    impl PluginMainThreadParams for GainMainThread<'_> {
+        fn count(&self) -> u32 {
+            1
+        }
+
+        fn get_info(&self, param_index: u32, info: &mut ParamInfoWriter) {
+            if param_index != 0 {
+                return;
+            }
+            info.set(&ParamInfo {
+                id: ClapId::new(GAIN_PARAM_ID),
+                flags: ParamInfoFlags::IS_AUTOMATABLE,
+                cookie: Cookie::empty(),
+                name: b"Gain\0",
+                module: b"",
+                min_value: f64::from(GAIN_MIN),
+                max_value: f64::from(GAIN_MAX),
+                default_value: f64::from(DEFAULT_GAIN),
+            });
+        }
+
+        fn get_value(&self, param_id: ClapId) -> Option<f64> {
+            (param_id.get() == GAIN_PARAM_ID)
+                .then(|| f64::from(f32::from_bits(self.gain.0.load(Ordering::Relaxed))))
+        }
+
+        fn value_to_text(
+            &self,
+            _param_id: ClapId,
+            value: f64,
+            writer: &mut ParamDisplayWriter,
+        ) -> core::fmt::Result {
+            write!(writer, "{value:.2}")
+        }
+
+        fn text_to_value(&self, _param_id: ClapId, text: &CStr) -> Option<f64> {
+            text.to_str().ok()?.parse().ok()
+        }
+
+        fn flush(&self, _input_parameter_changes: &InputEvents, _output: &mut OutputEvents) {}
+    }
+
+    impl PluginAudioProcessorParams for GainProcessor<'_> {
+        fn flush(&mut self, input_parameter_changes: &InputEvents, _output: &mut OutputEvents) {
+            apply_events(self.gain, input_parameter_changes);
+        }
+    }
+
+    /// 把参数事件里的值搬进共享原子量。宿主在块起始时刻推事件，插件按块生效。
+    fn apply_events(gain: &Gain, events: &InputEvents) {
+        for event in events {
+            let Some(param) = event.as_event::<ParamValueEvent>() else {
+                continue;
+            };
+            if param.param_id().map(ClapId::get) != Some(GAIN_PARAM_ID) {
+                continue;
+            }
+            gain.0
+                .store((param.value() as f32).to_bits(), Ordering::Relaxed);
+        }
+    }
+
     impl<'a> PluginAudioProcessor<'a, Gain, GainMainThread<'a>> for GainProcessor<'a> {
         fn activate(
             _host: HostAudioProcessorHandle<'a>,
@@ -237,8 +313,10 @@ pub(crate) mod gain_plugin {
             &mut self,
             _process: Process,
             mut audio: Audio,
-            _events: Events,
+            events: Events,
         ) -> Result<ProcessStatus, PluginError> {
+            // 参数事件在块起始时刻到达：先应用，再按新倍率处理这一块。
+            apply_events(self.gain, events.input);
             let gain = f32::from_bits(self.gain.0.load(Ordering::Relaxed));
             for mut port_pair in &mut audio {
                 let Some(channel_pairs) = port_pair.channels()?.into_f32() else {
@@ -410,6 +488,41 @@ fn plugin_state_round_trips_and_really_changes_the_dsp() {
 fn a_plugin_reports_its_own_latency() {
     let mut runner = gain_plugin::gain_runner(48_000, 8);
     assert_eq!(runner.latency_frames(), gain_plugin::LATENCY);
+}
+
+#[test]
+fn plugin_parameters_are_enumerated_with_name_range_and_current_value() {
+    let mut runner = gain_plugin::runner_with_state(48_000, 8, Some(&gain_plugin::state_for(3.0)));
+    let params = runner.parameters();
+    assert_eq!(params.len(), 1, "测试插件只有一个参数");
+    let param = &params[0];
+    assert_eq!(param.id, gain_plugin::GAIN_PARAM_ID);
+    assert_eq!(param.name, "Gain");
+    assert_eq!(param.min, gain_plugin::GAIN_MIN);
+    assert_eq!(param.max, gain_plugin::GAIN_MAX);
+    assert_eq!(param.default, gain_plugin::DEFAULT_GAIN);
+    assert!(param.automatable, "插件声明了可自动化");
+    assert!(!param.stepped);
+    assert_eq!(
+        param.value, 3.0,
+        "当前值要读实例，而不是照抄默认值：状态块已经把倍率改成了 3"
+    );
+}
+
+#[test]
+fn a_parameter_event_changes_the_dsp_and_does_not_leak_into_the_next_block() {
+    let mut runner = gain_plugin::gain_runner(48_000, 8);
+    runner.set_param(gain_plugin::GAIN_PARAM_ID, 3.0);
+
+    let mut block = vec![0.1f32, -0.2];
+    runner.process_block(&mut block).unwrap();
+    assert!((block[0] - 0.3).abs() < 1e-6, "{block:?}");
+    assert!((block[1] + 0.6).abs() < 1e-6, "{block:?}");
+
+    // 事件只对一块有效，但值已经落到插件里：下一块仍是 ×3。
+    let mut next = vec![0.1f32, -0.2];
+    runner.process_block(&mut next).unwrap();
+    assert!((next[0] - 0.3).abs() < 1e-6, "事件不该每块重推：{next:?}");
 }
 
 #[test]

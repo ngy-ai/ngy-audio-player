@@ -17,10 +17,12 @@ use std::path::Path;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use clack_extensions::latency::PluginLatency;
+use clack_extensions::params::{ParamInfoBuffer, ParamInfoFlags, PluginParams};
 use clack_extensions::state::PluginState;
+use clack_host::events::event_types::ParamValueEvent;
 use clack_host::prelude::*;
 
-use crate::project::MAX_PLUGIN_STATE_BYTES;
+use crate::project::{MAX_PLUGIN_PARAMS, MAX_PLUGIN_STATE_BYTES, PluginParam};
 
 /// 宿主标识。CLAP 要求实例化时交给插件，插件据此决定要不要启用某些特性。
 const HOST_NAME: &str = "声波";
@@ -46,6 +48,7 @@ pub struct PluginRunner {
     /// 插件实现的可选扩展。`None` 表示插件不支持，状态块就当没有、延迟就当 0。
     state_ext: Option<PluginState>,
     latency_ext: Option<PluginLatency>,
+    params_ext: Option<PluginParams>,
 }
 
 impl PluginRunner {
@@ -98,11 +101,12 @@ impl PluginRunner {
         let mut instance = PluginInstance::<()>::new(|_| (), |_| (), &entry, &plugin_id, &host)
             .map_err(|error| format!("创建插件「{id}」失败（{error}）"))?;
         // 扩展是插件自己声明的，宿主只需查一次；都是 Copy 的轻量指针封装。
-        let (state_ext, latency_ext) = {
+        let (state_ext, latency_ext, params_ext) = {
             let shared = instance.plugin_shared_handle();
             (
                 shared.get_extension::<PluginState>(),
                 shared.get_extension::<PluginLatency>(),
+                shared.get_extension::<PluginParams>(),
             )
         };
         if let (Some(ext), Some(encoded)) = (state_ext, state) {
@@ -130,7 +134,8 @@ impl PluginRunner {
             processor: Some(processor),
             input_ports: AudioPorts::with_capacity(2, 1),
             output_ports: AudioPorts::with_capacity(2, 1),
-            input_events: EventBuffer::new(),
+            // 参数事件每块最多推一遍全表：按上限预分配，热路径上不再向系统要内存。
+            input_events: EventBuffer::with_capacity(MAX_PLUGIN_PARAMS),
             output_events: EventBuffer::new(),
             left_in: vec![0.0; block_frames],
             right_in: vec![0.0; block_frames],
@@ -139,7 +144,83 @@ impl PluginRunner {
             block_frames,
             state_ext,
             latency_ext,
+            params_ext,
         })
+    }
+
+    /// 枚举插件自报的参数。加槽（以及打开工程后第一次建混音器）时调一次，
+    /// 结果落进工程的 `EffectSlot::plugin_params`，界面与自动化都读那一份。
+    ///
+    /// 隐藏参数（`IS_HIDDEN`）与旁通参数（`IS_BYPASS`）不收：前者插件说现在不用，
+    /// 后者已经由槽自己的「启用」开关表达。插件不支持 params 扩展就返回空表。
+    pub fn parameters(&mut self) -> Vec<PluginParam> {
+        let Some(ext) = self.params_ext else {
+            return Vec::new();
+        };
+        let count = {
+            let handle = self.instance.plugin_handle();
+            ext.count(&handle)
+        };
+        let limit = count.min(MAX_PLUGIN_PARAMS as u32);
+        let mut params = Vec::with_capacity(limit as usize);
+        let mut buffer = ParamInfoBuffer::new();
+        for index in 0..limit {
+            let info = {
+                let handle = self.instance.plugin_handle();
+                ext.get_info(&handle, index, &mut buffer)
+            };
+            let Some(info) = info else {
+                continue;
+            };
+            let flags = info.flags;
+            if flags.contains(ParamInfoFlags::IS_HIDDEN)
+                || flags.contains(ParamInfoFlags::IS_BYPASS)
+            {
+                continue;
+            }
+            let value = {
+                let handle = self.instance.plugin_handle();
+                ext.get_value(&handle, info.id)
+            };
+            params.push(PluginParam {
+                id: info.id.get(),
+                name: text_of(info.name),
+                module: text_of(info.module),
+                min: safe_bound(info.min_value, 0.0),
+                max: safe_bound(info.max_value, 1.0),
+                default: safe_bound(info.default_value, 0.0),
+                value: safe_bound(value.unwrap_or(info.default_value), 0.0),
+                stepped: flags.contains(ParamInfoFlags::IS_STEPPED),
+                automatable: flags.contains(ParamInfoFlags::IS_AUTOMATABLE),
+            });
+        }
+        // 范围反过来（手写描述符或插件写错）时宁可整个参数丢掉，也不要让界面
+        // 拿着一个 min > max 的滑块。
+        params.retain(|param| param.min <= param.max);
+        params
+    }
+
+    /// 读一个参数的当前值。换状态块之后用它把界面上的值对齐实例。
+    pub fn param_value(&mut self, id: u32) -> Option<f32> {
+        let ext = self.params_ext?;
+        let param_id = ClapId::from_raw(id)?;
+        let value = {
+            let handle = self.instance.plugin_handle();
+            ext.get_value(&handle, param_id)
+        };
+        value.map(|value| value as f32)
+    }
+
+    /// 给插件排一个参数事件，下一块 `process_block` 开头生效。
+    ///
+    /// 事件全部打在块起始时刻：混音器按块处理参数，块内不插值，
+    /// 和自动化「每块求值一次」的粒度一致。缓冲按上限预分配，不会在热路径分配。
+    pub fn set_param(&mut self, id: u32, value: f32) {
+        let Some(param_id) = ClapId::from_raw(id) else {
+            return;
+        };
+        let event = ParamValueEvent::new(0, param_id, Pckn::match_all(), f64::from(value));
+        self.input_events.push(&event);
     }
 
     /// 插件自报的处理延迟（帧）。没实现 latency 扩展就是 0，不用猜。
@@ -233,6 +314,9 @@ impl PluginRunner {
                 None,
             )
             .map_err(|error| format!("插件处理这一块失败：{error}"))?;
+        // 参数事件只对这一块有效：不清掉的话下一块会把同一批值再推一遍，
+        // 缓冲也会越积越长。
+        self.input_events.clear();
         interleave(out, &self.left_out[..frames], &self.right_out[..frames]);
         Ok(())
     }
@@ -267,6 +351,23 @@ fn decode_state(encoded: &str) -> Result<Vec<u8>, String> {
     STANDARD
         .decode(encoded)
         .map_err(|error| format!("插件状态块不是合法 base64：{error}"))
+}
+
+/// CLAP 的名字 / 模块名是定长字节数组，没有 NUL 结尾之外的约定。
+/// 坏字节按替换字符处理：名字画不出来不该让整个槽开不起来。
+fn text_of(bytes: &[u8]) -> String {
+    let end = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).trim().to_string()
+}
+
+/// 插件给的边界值转成 f32。NaN / 无穷退回给定的兜底，别让它进工程文件——
+/// JSON 里的 NaN 会让下一次读工程直接失败。
+fn safe_bound(value: f64, fallback: f32) -> f32 {
+    let value = value as f32;
+    if value.is_finite() { value } else { fallback }
 }
 
 /// 交错 `LRLR…` → 左右两路平面缓冲。

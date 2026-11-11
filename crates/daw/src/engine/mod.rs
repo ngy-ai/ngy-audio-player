@@ -273,6 +273,18 @@ impl DawEngine {
             .set(ParamKey::master_effect(slot_id, param), value);
     }
 
+    /// 插件槽参数。`index` 是该槽 `plugin_params` 里的下标，不是插件自己的 id：
+    /// 界面已经从参数表里拿到了位置，混音线程不必再按 id 查一遍。
+    pub fn set_plugin_param(&self, track_id: u64, slot_id: u64, index: u32, value: f32) {
+        self.params
+            .set(ParamKey::plugin(track_id, slot_id, index), value);
+    }
+
+    pub fn set_master_plugin_param(&self, slot_id: u64, index: u32, value: f32) {
+        self.params
+            .set(ParamKey::master_plugin(slot_id, index), value);
+    }
+
     /// 参数快照的当前版本，给诊断面板看「到底有没有写进去」。
     pub fn params_version(&self) -> u64 {
         self.params.version()

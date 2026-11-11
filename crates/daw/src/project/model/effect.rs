@@ -91,6 +91,91 @@ impl PluginRef {
     }
 }
 
+/// 插件自报的一个参数（`clap_plugin_params`）。
+///
+/// 枚举一次就存进工程：界面画滑块、自动化把 `clap:<id>` 换成下标，都不必再问插件。
+/// 插件实例只活在混音线程，界面拿不到；把它当纯数据看，和 [`PluginRef`] 一样。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PluginParam {
+    /// 插件给的稳定 id，自动化里写成 `clap:<id>`。插件不该改它，改了曲线就断了。
+    pub id: u32,
+    /// 显示名。空名字退回 id，别在面板上留一片空白。
+    #[serde(default)]
+    pub name: String,
+    /// 模块路径（`Oscillators/Wavetable 1`），空表示没有分组。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub module: String,
+    pub min: f32,
+    pub max: f32,
+    /// 插件给的默认值。
+    pub default: f32,
+    /// 当前手动值。拖滑块松手 / 存盘时落在这里。
+    ///
+    /// 插件自己的状态块里也有一份；v1 不给插件 GUI，改参数的入口只有这里，
+    /// 所以两边不会分叉。打开工程时以实例读回的值优先，见 `SlotStream::new`。
+    #[serde(default)]
+    pub value: f32,
+    /// 步进参数（整数档）。
+    #[serde(default)]
+    pub stepped: bool,
+    /// 能不能画自动化曲线。插件说不行就不给「曲线」入口。
+    #[serde(default = "default_true")]
+    pub automatable: bool,
+}
+
+impl PluginParam {
+    /// 面板与曲线上显示的名字。
+    pub fn label(&self) -> String {
+        if self.name.is_empty() {
+            format!("参数 {}", self.id)
+        } else {
+            self.name.clone()
+        }
+    }
+
+    /// 夹进插件声明的范围。手改的 JSON、越界的老曲线都要经过这里，
+    /// 否则参数会跑到插件没定义的地方，行为不可预期。
+    pub fn clamp(&self, value: f32) -> f32 {
+        if value.is_nan() {
+            return self.default;
+        }
+        value.clamp(self.min.min(self.max), self.max.max(self.min))
+    }
+
+    /// 形状是否一致：id、名字、范围、步进。**不算当前值**——
+    /// 值变了就地同步，形状变了才需要重建插件实例。
+    pub fn same_shape(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.name == other.name
+            && self.min == other.min
+            && self.max == other.max
+            && self.stepped == other.stepped
+            && self.automatable == other.automatable
+    }
+}
+
+/// 两组参数描述的形状是否一致。见 [`PluginParam::same_shape`]。
+pub fn same_param_layout(left: &[PluginParam], right: &[PluginParam]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(current, next)| current.same_shape(next))
+}
+
+/// 一个槽最多记多少个插件参数。
+///
+/// 上限同时是参数快照里插件编号的空间（`ParamKind::Plugin` 占 256 个码位），
+/// 再多也画不进面板；超出的参数不落工程，插件照样按自己的默认值跑。
+pub const MAX_PLUGIN_PARAMS: usize = 256;
+
+/// 参数名的长度上限（字符）。插件把整段说明塞进名字时，面板与曲线标题都会被撑坏。
+pub const MAX_PLUGIN_PARAM_NAME: usize = 96;
+
+fn default_true() -> bool {
+    true
+}
+
 /// 效果参数。各类型共用一份扁平结构：字段少、存盘直观，
 /// 比给每个类型配一个 enum 变体更好做界面绑定。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -207,6 +292,9 @@ pub struct EffectSlot {
     /// 用户的音色还在，不该因为一次打开的机器上没有插件就被抹掉。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_state: Option<String>,
+    /// 插件自报的参数表。加槽时枚举一次，内置效果恒为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_params: Vec<PluginParam>,
 }
 
 impl EffectSlot {
@@ -218,7 +306,16 @@ impl EffectSlot {
             params: EffectParams::default(),
             latency_frames: 0,
             plugin_state: None,
+            plugin_params: Vec::new(),
         }
+    }
+
+    /// 按插件参数 id 找它在参数表里的下标。
+    ///
+    /// 快照与自动化都用下标寻址（插件 id 是任意 u32，进不了固定码位），
+    /// 名字 → id → 下标这一层只在这里做一次。
+    pub fn plugin_param_index(&self, id: u32) -> Option<usize> {
+        self.plugin_params.iter().position(|param| param.id == id)
     }
 }
 

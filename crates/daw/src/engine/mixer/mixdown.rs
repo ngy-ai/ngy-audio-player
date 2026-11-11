@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use crate::automation::{self, PARAM_GAIN, PARAM_PAN};
-use crate::engine::params::{MASTER_OWNER, ParamKind, ParamSnapshot, effect_param};
+use crate::engine::params::{MASTER_OWNER, ParamKind, ParamSnapshot};
 use crate::project::{AutomationLane, AutomationMode, Project, send_factor};
 use crate::time::Frames;
 
@@ -199,7 +199,7 @@ impl Mixer {
 
     /// 取这一块要写进曲线的参数值，清空后填进 `out`。
     ///
-    /// 轨道级认推子 / 声像，槽级按 `effect_param::index_of` 找编号：
+    /// 轨道级认推子 / 声像，槽级按参数名找定位（内置编号或 `clap:<id>`）：
     /// 认不出来的名字跳过（手改工程写错了，宁可这条曲线不录）。
     pub(crate) fn write_values(&self, out: &mut Vec<(u64, f32)>) {
         out.clear();
@@ -221,9 +221,6 @@ impl Mixer {
                     _ => continue,
                 }
             } else {
-                let Some(index) = effect_param::index_of(&lane.target.param_id) else {
-                    continue;
-                };
                 let Some(slot) = track
                     .slots
                     .iter()
@@ -231,7 +228,10 @@ impl Mixer {
                 else {
                     continue;
                 };
-                let Some(value) = slot.param(index) else {
+                let Some(param) = slot.resolve_param(&lane.target.param_id) else {
+                    continue;
+                };
+                let Some(value) = slot.value_of(param) else {
                     continue;
                 };
                 value
@@ -497,6 +497,13 @@ impl Mixer {
                                 slot.set_param(index, value);
                             }
                         }
+                        ParamKind::Plugin(index) => {
+                            if let Some(slot) =
+                                master.slots.iter_mut().find(|slot| slot.id == key.slot)
+                            {
+                                slot.set_plugin_param(index, value);
+                            }
+                        }
                         ParamKind::Pan => {}
                     }
                     return;
@@ -512,6 +519,12 @@ impl Mixer {
                         if let Some(slot) = track.slots.iter_mut().find(|slot| slot.id == key.slot)
                         {
                             slot.set_param(index, value);
+                        }
+                    }
+                    ParamKind::Plugin(index) => {
+                        if let Some(slot) = track.slots.iter_mut().find(|slot| slot.id == key.slot)
+                        {
+                            slot.set_plugin_param(index, value);
                         }
                     }
                 }
@@ -562,11 +575,8 @@ impl Mixer {
                 }
                 continue;
             }
-            // 槽级参数：名字换成编号，只对真正存在的槽生效。认不出来就跳过，
-            // 不让一条写错名字的曲线把整份自动化拖停。
-            let Some(index) = effect_param::index_of(&lane.target.param_id) else {
-                continue;
-            };
+            // 槽级参数：名字换成定位（内置编号或插件参数下标），只对真正存在的槽
+            // 生效。认不出来就跳过，不让一条写错名字的曲线把整份自动化拖停。
             let Some(slot) = track
                 .slots
                 .iter_mut()
@@ -574,7 +584,10 @@ impl Mixer {
             else {
                 continue;
             };
-            slot.set_auto(index, value);
+            let Some(param) = slot.resolve_param(&lane.target.param_id) else {
+                continue;
+            };
+            slot.set_auto(param, value);
         }
         // dB → 线性只在 `refresh_gains` 里算，自动化值走的是同一条路，
         // 不会出现「界面按一种换算、自动化为另一种」。槽参数的系数在

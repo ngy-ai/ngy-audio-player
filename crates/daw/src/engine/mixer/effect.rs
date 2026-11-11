@@ -9,10 +9,23 @@
 
 use ngy_audio_engine::dsp::{Chain, CompressorSettings, FxSettings, GateSettings};
 
+use crate::automation::effect as param_names;
 use crate::engine::BLOCK_FRAMES;
 use crate::engine::params::effect_param;
 use crate::plugin::PluginRunner;
-use crate::project::{EffectKind, EffectParams, EffectSlot, db_to_factor};
+use crate::project::{
+    EffectKind, EffectParams, EffectSlot, PluginParam, db_to_factor, same_param_layout,
+};
+
+/// 槽参数的两条路：内置效果吃编译期编号，插件吃参数表下标。
+///
+/// 两条路的编号空间会撞（内置 `0` 是旁通，插件第 0 个参数也是 `0`），
+/// 所以由 `resolve_param` 一次判定，再分派到各自的读写函数。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SlotParam {
+    Builtin(u32),
+    Plugin(u32),
+}
 
 pub(super) struct SlotStream {
     pub(super) id: u64,
@@ -36,6 +49,14 @@ pub(super) struct SlotStream {
     auto: Vec<(u32, f32)>,
     /// 自动化覆盖的旁通开关。`None` 表示用槽自己的值。
     auto_enabled: Option<bool>,
+    /// 插件参数表（id / 名字 / 范围）。形状变了要重建实例，值变了就地同步。
+    plugin_params: Vec<PluginParam>,
+    /// 插件参数的手动值，与 `plugin_params` 同长。拖滑块走快照，松手才落工程。
+    plugin_values: Vec<f32>,
+    /// 插件参数的自动化覆盖，语义同 [`Self::auto`]。
+    plugin_auto: Vec<(u32, f32)>,
+    /// 插件参数有变化，下一块开头要推事件。
+    plugin_dirty: bool,
     /// 插件实例。只在这个槽是 `EffectKind::Plugin` 时有值，且只活在混音线程。
     plugin: Option<PluginRunner>,
     /// 插件打不开 / 处理失败的原因。槽照旧直通，由界面报错，不打断混音。
@@ -61,6 +82,21 @@ impl SlotStream {
                 }
             }
         };
+        // 参数表是加槽时枚举好的纯数据；当前值以插件实例为准——状态块可能比
+        // 工程里的参数值新（插件自己能改参数，v1 只是没有 GUI 这条路）。
+        let plugin_params = slot.plugin_params.clone();
+        let mut plugin_values: Vec<f32> = plugin_params
+            .iter()
+            .map(|param| param.clamp(param.value))
+            .collect();
+        let mut plugin = plugin;
+        if let Some(runner) = plugin.as_mut() {
+            for (index, param) in plugin_params.iter().enumerate() {
+                if let Some(value) = runner.param_value(param.id) {
+                    plugin_values[index] = param.clamp(value);
+                }
+            }
+        }
         let mut stream = Self {
             id: slot.id,
             kind: slot.kind.clone(),
@@ -74,10 +110,17 @@ impl SlotStream {
             // 常见的自动化曲线不会超过几条，先留够容量，混音线程里不再扩容。
             auto: Vec::with_capacity(4),
             auto_enabled: None,
+            plugin_params,
+            plugin_values,
+            plugin_auto: Vec::with_capacity(4),
+            plugin_dirty: false,
             plugin,
             plugin_error,
         };
         stream.apply();
+        // 第一块之前把值推给插件：工程文件里的值与实例状态对齐，
+        // 界面显示的也就是插件真正在用的。
+        stream.apply_plugin_params();
         stream
     }
 
@@ -91,18 +134,33 @@ impl SlotStream {
         if self.latency_frames != slot.latency_frames {
             return false;
         }
+        // 插件参数表形状变了（换插件版本、参数范围改了）必须重建实例；
+        // 只是值变了就地同步，下一块把事件推给插件。
+        if !same_param_layout(&self.plugin_params, &slot.plugin_params) {
+            return false;
+        }
         self.enabled = slot.enabled;
         if self.params != slot.params {
             self.params = slot.params;
             self.dirty = true;
         }
+        for (index, param) in slot.plugin_params.iter().enumerate() {
+            let value = param.clamp(param.value);
+            if self.plugin_values.get(index).copied() != Some(value) {
+                self.plugin_values[index] = value;
+                self.plugin_dirty = true;
+            }
+        }
         true
     }
 
-    /// 每块开头调一次：参数变过就重算系数。
+    /// 每块开头调一次：参数变过就重算系数 / 补发插件参数事件。
     pub(super) fn prepare(&mut self) {
         if self.dirty {
             self.apply();
+        }
+        if self.plugin_dirty {
+            self.apply_plugin_params();
         }
     }
 
@@ -175,6 +233,9 @@ impl SlotStream {
     pub(super) fn set_test_plugin(&mut self, runner: PluginRunner) {
         self.plugin = Some(runner);
         self.plugin_error = None;
+        // 注入实例之后立刻把参数对齐：正式路径在 `new` 里已经做过一次，
+        // 这条捷径也得让「工程里的值」和「插件在用的值」一致。
+        self.apply_plugin_params();
     }
 
     /// 处理一整块交错立体声。没有实例（插件缺失 / 之前失败）时什么都不做。
@@ -216,8 +277,57 @@ impl SlotStream {
         }
     }
 
-    /// 自动化这一块的值。不写进 `params`，清掉就回到手动值。
-    pub(super) fn set_auto(&mut self, index: u32, value: f32) {
+    /// 插件参数的手动值。越界 / 未知下标返回 `None`。
+    pub(super) fn set_plugin_param(&mut self, index: u32, value: f32) {
+        let Some(param) = self.plugin_params.get(index as usize) else {
+            return;
+        };
+        let value = param.clamp(value);
+        let Some(slot) = self.plugin_values.get_mut(index as usize) else {
+            return;
+        };
+        if *slot == value {
+            return;
+        }
+        *slot = value;
+        self.plugin_dirty = true;
+    }
+
+    /// 插件参数的手动值（不含自动化覆盖）。录制时读它。
+    pub(super) fn plugin_param(&self, index: u32) -> Option<f32> {
+        self.plugin_values.get(index as usize).copied()
+    }
+
+    /// 自动化里的名字 → 参数定位。认不出来返回 `None`。
+    ///
+    /// 先试内置效果的固定名字，再看插件命名空间：内置名字里没有 `clap:` 前缀，
+    /// 两条路不会互相遮住。插件参数走「id → 参数表下标」，下标只在这一块有效。
+    pub(super) fn resolve_param(&self, name: &str) -> Option<SlotParam> {
+        if let Some(index) = effect_param::index_of(name) {
+            return Some(SlotParam::Builtin(index));
+        }
+        let id = param_names::plugin_param_of(name)?;
+        let index = self.plugin_params.iter().position(|param| param.id == id)?;
+        Some(SlotParam::Plugin(index as u32))
+    }
+
+    /// 手动值（工程值或拖动中的快照值），不含自动化覆盖。录制时读它。
+    pub(super) fn value_of(&self, param: SlotParam) -> Option<f32> {
+        match param {
+            SlotParam::Builtin(index) => self.param(index),
+            SlotParam::Plugin(index) => self.plugin_param(index),
+        }
+    }
+
+    /// 自动化这一块的值。不写进手动值，清掉就回到手动值。
+    pub(super) fn set_auto(&mut self, param: SlotParam, value: f32) {
+        match param {
+            SlotParam::Builtin(index) => self.set_builtin_auto(index, value),
+            SlotParam::Plugin(index) => self.set_plugin_auto(index, value),
+        }
+    }
+
+    fn set_builtin_auto(&mut self, index: u32, value: f32) {
         if index == effect_param::ENABLED {
             let enabled = value >= 0.5;
             if self.auto_enabled != Some(enabled) {
@@ -245,19 +355,69 @@ impl SlotStream {
         }
     }
 
-    /// 清掉上一块的自动化覆盖值。混音器每块开头调一次。
-    pub(super) fn clear_auto(&mut self) {
-        if self.auto.is_empty() && self.auto_enabled.is_none() {
+    fn set_plugin_auto(&mut self, index: u32, value: f32) {
+        let Some(param) = self.plugin_params.get(index as usize) else {
+            return;
+        };
+        let value = param.clamp(value);
+        // 和手动值一样就不必记一笔：每块都推一遍事件只会让插件反复重算。
+        if self.effective_plugin_value_at(index) == value {
             return;
         }
-        self.auto.clear();
-        self.auto_enabled = None;
-        self.dirty = true;
+        match self
+            .plugin_auto
+            .iter_mut()
+            .find(|(known, _)| *known == index)
+        {
+            Some(entry) => entry.1 = value,
+            None => self.plugin_auto.push((index, value)),
+        }
+        self.plugin_dirty = true;
+    }
+
+    /// 清掉上一块的自动化覆盖值。混音器每块开头调一次。
+    pub(super) fn clear_auto(&mut self) {
+        let builtin = !self.auto.is_empty() || self.auto_enabled.is_some();
+        let plugin = !self.plugin_auto.is_empty();
+        if !builtin && !plugin {
+            return;
+        }
+        if builtin {
+            self.auto.clear();
+            self.auto_enabled = None;
+            self.dirty = true;
+        }
+        if plugin {
+            self.plugin_auto.clear();
+            // 覆盖清掉之后要回到手动值，必须让插件重新收到事件。
+            self.plugin_dirty = true;
+        }
     }
 
     /// 这一块到底要不要跑效果：自动化覆盖优先于槽自己的旁通开关。
     pub(super) fn active_enabled(&self) -> bool {
         self.auto_enabled.unwrap_or(self.enabled)
+    }
+
+    /// 把这一块生效的插件参数排成事件。`process_block` 开头推给插件。
+    ///
+    /// 只在值变过时调（`plugin_dirty`），不在每块的热路径上无脑推 256 个事件。
+    fn apply_plugin_params(&mut self) {
+        self.plugin_dirty = false;
+        for (index, param) in self.plugin_params.iter().enumerate() {
+            // 拆字段借用：取值只看覆盖表与手动值，推事件只看实例。
+            let value =
+                effective_plugin_value(&self.plugin_auto, &self.plugin_values, index as u32);
+            let Some(runner) = self.plugin.as_mut() else {
+                return;
+            };
+            runner.set_param(param.id, value);
+        }
+    }
+
+    /// 当前生效的插件参数值（自动化覆盖优先），供录制以外的只读路径使用。
+    pub(super) fn effective_plugin_value_at(&self, index: u32) -> f32 {
+        effective_plugin_value(&self.plugin_auto, &self.plugin_values, index)
     }
 
     fn apply(&mut self) {
@@ -302,6 +462,17 @@ impl SlotStream {
             EffectKind::Gain | EffectKind::Plugin(_) => FxSettings::default(),
         };
         self.chain.apply(&settings);
+    }
+}
+
+/// 插件参数的生效值：自动化覆盖优先，没有覆盖就是手动值。
+///
+/// 拆成自由函数是为了让调用方只借两个字段，不必借整个 `SlotStream`——
+/// 推事件时同时还要可变借用实例。
+fn effective_plugin_value(auto: &[(u32, f32)], values: &[f32], index: u32) -> f32 {
+    match auto.iter().find(|(known, _)| *known == index) {
+        Some((_, value)) => *value,
+        None => values.get(index as usize).copied().unwrap_or_default(),
     }
 }
 
@@ -410,6 +581,67 @@ mod tests {
         // 换成另一种效果：必须重建，Chain 的类型语义变了。
         let other = slot(EffectKind::Compressor);
         assert!(!stream.update_from(&other));
+    }
+
+    /// 一个插件参数描述。只有值会变，形状（id / 范围）在用例里按需改。
+    fn plugin_param(value: f32) -> PluginParam {
+        PluginParam {
+            id: 1,
+            name: "Gain".into(),
+            module: String::new(),
+            min: 0.0,
+            max: 4.0,
+            default: 1.0,
+            value,
+            stepped: false,
+            automatable: true,
+        }
+    }
+
+    fn plugin_slot(value: f32) -> EffectSlot {
+        let mut slot = EffectSlot::new(
+            4,
+            EffectKind::Plugin(crate::project::PluginRef::new("test.clap", "id", "插件")),
+        );
+        slot.plugin_params = vec![plugin_param(value)];
+        slot
+    }
+
+    #[test]
+    fn a_plugin_value_change_is_applied_in_place_but_a_range_change_rebuilds() {
+        let mut stream = SlotStream::new(&plugin_slot(1.0), 48_000);
+        assert_eq!(stream.plugin_param(0), Some(1.0));
+
+        // 只是值变了：就地同步，下一块推事件给插件。
+        let mut next = plugin_slot(2.0);
+        assert!(stream.update_from(&next));
+        assert!(stream.plugin_dirty, "值变了要标脏，否则事件永远不推");
+        assert_eq!(stream.plugin_param(0), Some(2.0));
+
+        // 范围变了：滑块与夹取规则都不一样，必须重建实例。
+        next.plugin_params[0].max = 8.0;
+        assert!(!stream.update_from(&next));
+    }
+
+    #[test]
+    fn plugin_parameters_resolve_by_clap_name_and_ignore_unknown_ids() {
+        let mut slot = plugin_slot(1.0);
+        slot.plugin_params[0].value = 3.5;
+        let stream = SlotStream::new(&slot, 48_000);
+
+        let name = crate::automation::effect::plugin_param(1);
+        assert_eq!(stream.resolve_param(&name), Some(SlotParam::Plugin(0)));
+        assert_eq!(stream.value_of(SlotParam::Plugin(0)), Some(3.5));
+        // 内置名字照旧走内置编号，两套命名空间不互相遮住。
+        assert_eq!(
+            stream.resolve_param(crate::automation::effect::ENABLED),
+            Some(SlotParam::Builtin(effect_param::ENABLED))
+        );
+        assert_eq!(
+            stream.resolve_param(&crate::automation::effect::plugin_param(99)),
+            None,
+            "参数表里没有的 id 不能猜成别的参数"
+        );
     }
 
     #[test]

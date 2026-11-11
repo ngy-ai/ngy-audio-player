@@ -24,8 +24,13 @@ pub enum ParamKind {
     Gain,
     /// 轨道声像（-1..1）。
     Pan,
-    /// 效果槽上的参数，编号由效果实现决定（M1 起接进来）。
+    /// 内置效果槽上的参数，编号见 [`effect_param`]。
     Effect(u32),
+    /// 插件槽上的参数，编号是 `EffectSlot::plugin_params` 里的**下标**。
+    ///
+    /// 不用插件自己的 id 寻址：id 是任意 `u32`，塞不进固定的码位空间。
+    /// 名字 → id → 下标只在混音线程按当前参数表查一次。
+    Plugin(u32),
 }
 
 /// 效果槽参数的编号。混音器和界面共用这一套常量，避免两边各写一份魔数。
@@ -95,11 +100,16 @@ pub mod effect_param {
 }
 
 impl ParamKind {
+    /// 内置效果参数占 `0x100..0x200`，插件参数从 `0x200` 起再开 256 个码位
+    /// （`MAX_PLUGIN_PARAMS`）。两段不重叠，混音线程只看码位就能分派。
+    const PLUGIN_CODE_BASE: u32 = 0x200;
+
     fn code(&self) -> u32 {
         match self {
             Self::Gain => 0,
             Self::Pan => 1,
             Self::Effect(index) => 0x100 + index,
+            Self::Plugin(index) => Self::PLUGIN_CODE_BASE + index,
         }
     }
 
@@ -107,6 +117,9 @@ impl ParamKind {
         match code {
             0 => Some(Self::Gain),
             1 => Some(Self::Pan),
+            code if code >= Self::PLUGIN_CODE_BASE => {
+                Some(Self::Plugin(code - Self::PLUGIN_CODE_BASE))
+            }
             code if code >= 0x100 => Some(Self::Effect(code - 0x100)),
             _ => None,
         }
@@ -169,6 +182,24 @@ impl ParamKey {
             owner: MASTER_OWNER,
             slot,
             kind: ParamKind::Effect(param),
+        }
+    }
+
+    /// 插件槽上的参数。`index` 是该槽参数表里的下标。
+    pub fn plugin(owner: u64, slot: u64, index: u32) -> Self {
+        Self {
+            owner,
+            slot,
+            kind: ParamKind::Plugin(index),
+        }
+    }
+
+    /// 主总线插件槽上的参数。
+    pub fn master_plugin(slot: u64, index: u32) -> Self {
+        Self {
+            owner: MASTER_OWNER,
+            slot,
+            kind: ParamKind::Plugin(index),
         }
     }
 }
