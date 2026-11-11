@@ -325,8 +325,10 @@ impl DawEngine {
         self.writes_dropped.load(Ordering::Relaxed)
     }
 
-    /// 存盘前取一次插件状态块。混音线程来不及回（没启动 / 卡住）就返回空，
-    /// 工程里保留上一次的状态，不为了等插件把保存卡住。
+    /// 存盘前取一次插件状态块，只包含标脏的槽。
+    ///
+    /// 混音线程来不及回（没启动 / 卡住）就返回空，工程里保留上一次的状态，
+    /// 不为了等插件把保存卡住。
     pub fn request_plugin_states(&self) -> Vec<(u64, String)> {
         let (reply, incoming) = channel();
         if self

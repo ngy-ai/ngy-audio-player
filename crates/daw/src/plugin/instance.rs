@@ -13,12 +13,14 @@ use std::ffi::CString;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use clack_extensions::latency::PluginLatency;
 use clack_extensions::params::{ParamInfoBuffer, ParamInfoFlags, PluginParams};
-use clack_extensions::state::PluginState;
+use clack_extensions::state::{HostState, HostStateImpl, PluginState};
 use clack_host::events::event_types::ParamValueEvent;
 use clack_host::prelude::*;
 
@@ -30,11 +32,57 @@ const HOST_VENDOR: &str = "ngy";
 const HOST_URL: &str = "https://example.invalid/ngy-audio-player";
 const HOST_VERSION: &str = "0.1";
 
+/// 宿主对插件的回调。v1 只声明 state 扩展，而且只为 `mark_dirty` 这一个回调。
+///
+/// 不用 clack-host 自带的 `()` 空实现，就是因为 `()` 什么都不声明：插件说
+/// 「我的状态变了」时宿主收不到，存盘只能无差别地问所有插件要状态块。
+struct AudioHost;
+
+/// 跨线程共享的宿主数据：只有「状态脏了」这一位。
+///
+/// 放在共享数据里而不是主线程处理器上，是因为 `PluginRunner` 要能从混音线程读它。
+struct AudioHostShared {
+    dirty: Arc<AtomicBool>,
+}
+
+struct AudioHostMainThread<'a> {
+    shared: &'a AudioHostShared,
+}
+
+impl HostHandlers for AudioHost {
+    type Shared<'a> = AudioHostShared;
+    type MainThread<'a> = AudioHostMainThread<'a>;
+    type AudioProcessor<'a> = ();
+
+    fn declare_extensions(builder: &mut HostExtensions<Self>, _shared: &Self::Shared<'_>) {
+        builder.register::<HostState>();
+    }
+}
+
+impl HostStateImpl for AudioHostMainThread<'_> {
+    fn mark_dirty(&self) {
+        self.shared.dirty.store(true, Ordering::Relaxed);
+    }
+}
+
+impl<'a> MainThreadHandler<'a> for AudioHostMainThread<'a> {}
+
+impl<'a> SharedHandler<'a> for AudioHostShared {
+    // v1 不开插件 GUI，也不做「处理到一半换配置」：插件要求重启 / 重新激活 /
+    // 主线程回调时，宿主按「已经是最新配置」处理，什么都不做。等接入插件 GUI 时
+    // 这三条才有实现的意义（那时才需要一个「待办」标志）。
+    fn request_restart(&self) {}
+
+    fn request_process(&self) {}
+
+    fn request_callback(&self) {}
+}
+
 pub struct PluginRunner {
     /// 必须和 `processor` 一起活到实例销毁：clack-host 在 `Drop` 里不会替我们
     /// 反激活，少了这一步插件的资源会泄漏。
-    instance: PluginInstance<()>,
-    processor: Option<PluginAudioProcessor<()>>,
+    instance: PluginInstance<AudioHost>,
+    processor: Option<PluginAudioProcessor<AudioHost>>,
     input_ports: AudioPorts,
     output_ports: AudioPorts,
     input_events: EventBuffer,
@@ -49,6 +97,8 @@ pub struct PluginRunner {
     state_ext: Option<PluginState>,
     latency_ext: Option<PluginLatency>,
     params_ext: Option<PluginParams>,
+    /// 插件说状态变过、还没导出。存盘时只问标脏的槽，没变过的槽一次都不碰。
+    state_dirty: Arc<AtomicBool>,
 }
 
 impl PluginRunner {
@@ -98,8 +148,17 @@ impl PluginRunner {
             CString::new(id).map_err(|_| format!("插件「{id}」的 id 含非法字符，无法加载"))?;
         let host = HostInfo::new(HOST_NAME, HOST_VENDOR, HOST_URL, HOST_VERSION)
             .map_err(|error| format!("宿主信息不合法（{error}）"))?;
-        let mut instance = PluginInstance::<()>::new(|_| (), |_| (), &entry, &plugin_id, &host)
-            .map_err(|error| format!("创建插件「{id}」失败（{error}）"))?;
+        let state_dirty = Arc::new(AtomicBool::new(false));
+        let mut instance = PluginInstance::<AudioHost>::new(
+            |_| AudioHostShared {
+                dirty: state_dirty.clone(),
+            },
+            |shared| AudioHostMainThread { shared },
+            &entry,
+            &plugin_id,
+            &host,
+        )
+        .map_err(|error| format!("创建插件「{id}」失败（{error}）"))?;
         // 扩展是插件自己声明的，宿主只需查一次；都是 Copy 的轻量指针封装。
         let (state_ext, latency_ext, params_ext) = {
             let shared = instance.plugin_shared_handle();
@@ -125,7 +184,7 @@ impl PluginRunner {
         let stopped = instance
             .activate(|_, _| (), configuration)
             .map_err(|error| format!("激活插件「{id}」失败（{error}）"))?;
-        let mut processor: PluginAudioProcessor<()> = stopped.into();
+        let mut processor: PluginAudioProcessor<AudioHost> = stopped.into();
         processor
             .start_processing()
             .map_err(|error| format!("启动插件「{id}」失败（{error}）"))?;
@@ -145,7 +204,22 @@ impl PluginRunner {
             state_ext,
             latency_ext,
             params_ext,
+            state_dirty,
         })
+    }
+
+    /// 插件（或宿主）说状态变过、还没导出。取走并清除，保证一次变化只导出一次。
+    pub fn take_state_dirty(&self) -> bool {
+        self.state_dirty.swap(false, Ordering::Relaxed)
+    }
+
+    /// 宿主自己改过插件的状态（手动挪参数、灌状态块）：下次存盘要重新导出。
+    ///
+    /// 插件没实现 state 扩展时什么都不做：存也存不出东西，标脏只是白问一遍。
+    pub fn mark_state_dirty(&self) {
+        if self.state_ext.is_some() {
+            self.state_dirty.store(true, Ordering::Relaxed);
+        }
     }
 
     /// 枚举插件自报的参数。加槽（以及打开工程后第一次建混音器）时调一次，
@@ -237,8 +311,9 @@ impl PluginRunner {
 
     /// 导出插件状态块（base64）。插件没有 state 扩展、或状态为空时返回 `None`。
     ///
-    /// 存盘时才调，不在 `process_block` 的热路径上。超过 2 MB 直接拒绝：
-    /// 那种块进 JSON 会让每次存盘都卡住，宁可不存也要保住工程可写。
+    /// 存盘时才调，不在 `process_block` 的热路径上，而且只在槽标脏时调：
+    /// 有些插件的 `save` 会序列化自己的采样数据，每次存盘都问一遍纯属浪费。
+    /// 超过 2 MB 直接拒绝：那种块进 JSON 会让每次存盘都卡住，宁可不存也要保住工程可写。
     pub fn save_state(&mut self) -> Result<Option<String>, String> {
         let Some(ext) = self.state_ext else {
             return Ok(None);
@@ -383,5 +458,22 @@ pub(crate) fn interleave(out: &mut [f32], left: &[f32], right: &[f32]) {
     for (index, pair) in out.chunks_exact_mut(2).enumerate() {
         pair[0] = left[index];
         pair[1] = right[index];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 插件侧的 `mark_dirty` 落到宿主这一位，是「只导出标脏的槽」的前提。
+    /// CLAP 那半截胶水在 clack-host 里，这里只验我们自己的实现。
+    #[test]
+    fn a_plugin_side_dirty_mark_reaches_the_runner_flag() {
+        let dirty = Arc::new(AtomicBool::new(false));
+        let shared = AudioHostShared {
+            dirty: dirty.clone(),
+        };
+        HostStateImpl::mark_dirty(&AudioHostMainThread { shared: &shared });
+        assert!(dirty.load(Ordering::Relaxed), "插件说脏了，宿主必须记下");
     }
 }

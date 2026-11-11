@@ -93,10 +93,11 @@ impl Mixer {
         mixer
     }
 
-    /// 存盘前导出所有插件槽的状态块（槽 id → base64）。
+    /// 存盘前导出**标脏**的插件槽状态块（槽 id → base64）。
     ///
-    /// 只有真正实现了 state 扩展且已激活的槽会给出内容；失败只记进错误列表，
-    /// 不打断保存，也不把旧状态抹成空。
+    /// 脏标记来自两处：插件通过 `clap_host_state.mark_dirty` 主动告知，以及宿主
+    /// 自己手动挪了参数 / 槽还没存过状态。没标脏的槽连 `save` 都不调。
+    /// 失败只记进错误列表，不打断保存，也不把旧状态抹成空。
     pub(crate) fn collect_plugin_states(&mut self) -> Vec<(u64, String)> {
         self.tracks
             .iter_mut()

@@ -491,6 +491,20 @@ fn a_plugin_reports_its_own_latency() {
 }
 
 #[test]
+fn the_dirty_flag_is_taken_once_and_only_exports_when_set() {
+    let runner = gain_plugin::gain_runner(48_000, 8);
+    assert!(!runner.take_state_dirty(), "刚建好的实例不该是脏的");
+
+    // 宿主手动挪参数：CLAP 约定这就算状态变过。
+    runner.mark_state_dirty();
+    assert!(runner.take_state_dirty(), "标过脏就要重新导出");
+    assert!(
+        !runner.take_state_dirty(),
+        "取走一次就清掉：一次变化只导出一次，不做无谓的 save"
+    );
+}
+
+#[test]
 fn plugin_parameters_are_enumerated_with_name_range_and_current_value() {
     let mut runner = gain_plugin::runner_with_state(48_000, 8, Some(&gain_plugin::state_for(3.0)));
     let params = runner.parameters();

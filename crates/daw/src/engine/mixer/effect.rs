@@ -61,6 +61,9 @@ pub(super) struct SlotStream {
     plugin: Option<PluginRunner>,
     /// 插件打不开 / 处理失败的原因。槽照旧直通，由界面报错，不打断混音。
     plugin_error: Option<String>,
+    /// 建流时工程里已经有状态块。没有就得先标脏：第一次存盘要把插件的初始
+    /// 状态收下来，否则用户调过的音色永远进不了工程。
+    state_stored: bool,
 }
 
 impl SlotStream {
@@ -116,11 +119,19 @@ impl SlotStream {
             plugin_dirty: false,
             plugin,
             plugin_error,
+            state_stored: slot.plugin_state.is_some(),
         };
         stream.apply();
         // 第一块之前把值推给插件：工程文件里的值与实例状态对齐，
         // 界面显示的也就是插件真正在用的。
         stream.apply_plugin_params();
+        // 工程里还没有状态块：标脏，下一次存盘把插件当前的（初始 / 刚载入的）
+        // 状态收下来。
+        if !stream.state_stored
+            && let Some(runner) = stream.plugin.as_ref()
+        {
+            runner.mark_state_dirty();
+        }
         stream
     }
 
@@ -208,17 +219,24 @@ impl SlotStream {
 
     /// 导出这个槽的状态块（槽 id → base64），供存盘时写回工程。
     ///
+    /// 只导出标脏的槽：插件没变过就不去打扰它（有些插件的 `save` 很重）。
     /// 失败只记一条告警：插件状态存不下来不该让整个工程存不了，旧状态也不能
     /// 被抹成空——那会让用户下次打开时丢音色。
     pub(super) fn plugin_state(&mut self) -> Option<(u64, String)> {
-        let result = self.plugin.as_mut().map(|runner| runner.save_state());
-        match result {
-            Some(Ok(Some(state))) => Some((self.id, state)),
-            Some(Err(error)) => {
+        let runner = self.plugin.as_mut()?;
+        if !runner.take_state_dirty() {
+            return None;
+        }
+        match runner.save_state() {
+            Ok(Some(state)) => Some((self.id, state)),
+            Err(error) => {
                 self.plugin_error = Some(error);
+                // 这次没导出成功，把脏标记放回去：下一次存盘再试一次，
+                // 而不是等到插件下次主动标脏才想起来。
+                runner.mark_state_dirty();
                 None
             }
-            Some(Ok(None)) | None => None,
+            Ok(None) => None,
         }
     }
 
@@ -236,6 +254,12 @@ impl SlotStream {
         // 注入实例之后立刻把参数对齐：正式路径在 `new` 里已经做过一次，
         // 这条捷径也得让「工程里的值」和「插件在用的值」一致。
         self.apply_plugin_params();
+        // 与 `new` 一致：工程里没有状态块就先标脏，第一次存盘收下初始状态。
+        if !self.state_stored
+            && let Some(runner) = self.plugin.as_ref()
+        {
+            runner.mark_state_dirty();
+        }
     }
 
     /// 处理一整块交错立体声。没有实例（插件缺失 / 之前失败）时什么都不做。
@@ -291,6 +315,11 @@ impl SlotStream {
         }
         *slot = value;
         self.plugin_dirty = true;
+        // 手动挪参数会让插件状态变（CLAP 也这么约定），下次存盘要重新导出。
+        // 自动化覆盖不走这里：那是工程数据，重开工程照旧回放，不必进状态块。
+        if let Some(runner) = self.plugin.as_ref() {
+            runner.mark_state_dirty();
+        }
     }
 
     /// 插件参数的手动值（不含自动化覆盖）。录制时读它。

@@ -102,6 +102,27 @@ fn an_out_of_range_value_is_clamped_to_the_plugin_range() {
 }
 
 #[test]
+fn only_dirty_slots_are_asked_for_their_state() {
+    let (project, _track, _slot) = plugin_project("plugin-state-dirty");
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mixer.tracks[0].slots[0].set_test_plugin(gain_plugin::gain_runner(RATE, BLOCK_FRAMES));
+
+    // 工程里还没有状态块：建流时先标脏，第一次存盘要把插件的初始状态收下来，
+    // 否则用户调过的音色永远进不了工程。
+    assert_eq!(mixer.collect_plugin_states().len(), 1);
+    // 收过就干净了：没标脏的槽连 `save` 都不该调。
+    assert!(
+        mixer.collect_plugin_states().is_empty(),
+        "没变过的槽不该再问插件要状态"
+    );
+    // 用户手动挪参数 → 状态又脏了。
+    mixer.tracks[0].slots[0].set_plugin_param(0, 3.0);
+    let dirty = mixer.collect_plugin_states();
+    assert_eq!(dirty.len(), 1, "手动改参数之后要重新导出状态");
+    assert_eq!(dirty[0].0, _slot, "按槽 id 回写，界面对得上");
+}
+
+#[test]
 fn a_clap_named_curve_drives_the_plugin_parameter() {
     let (mut project, track, slot) = plugin_project("plugin-param-curve");
     let manual = rms(&render(&project, Arc::new(ParamSnapshot::new()), 6));
