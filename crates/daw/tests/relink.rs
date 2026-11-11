@@ -4,7 +4,11 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
+use ngy_audio_engine::decode;
+use ngy_audio_engine::export::{BitDepth, WavSink};
+use ngy_daw::engine::render_wav;
 use ngy_daw::project::{
     Clip, Project, ambiguous_candidates, apply_relink_choices, missing_sources, relink,
 };
@@ -157,6 +161,51 @@ fn a_project_with_nothing_missing_reports_nothing() {
     let report = relink(&mut project, &root);
     assert_eq!(report.relinked, 0);
     assert!(report.is_complete());
+}
+
+#[test]
+fn a_relinked_source_plays_and_exports_again() {
+    // 素材只在「新位置」，工程里还指着「旧位置」：重定位之后要能真的出声，
+    // 不只是路径字符串对得上。导出走的就是播放那条离线渲染。
+    let root = temp_dir("render");
+    let moved = root.join("assets/tone.wav");
+    std::fs::create_dir_all(moved.parent().unwrap()).expect("建素材目录");
+    let frames = RATE as usize;
+    let mut sink = WavSink::create(&moved, RATE, BitDepth::Bits24).expect("建素材文件");
+    let mut samples = Vec::with_capacity(frames * 2);
+    for index in 0..frames {
+        let phase = index as f64 / RATE as f64 * 440.0 * std::f64::consts::TAU;
+        let value = (phase.sin() * 0.5) as f32;
+        samples.push(value);
+        samples.push(value);
+    }
+    sink.write(&samples).unwrap();
+    sink.finish().unwrap();
+
+    let missing = root.join("old/tone.wav");
+    let mut project = project_with(&[&missing]);
+    assert_eq!(missing_sources(&project).len(), 1, "先确认素材确实是缺的");
+
+    let report = relink(&mut project, &root);
+    assert_eq!(report.relinked, 1, "{report:?}");
+    assert!(missing_sources(&project).is_empty(), "重定位后不该再有缺失");
+
+    let out = root.join("mix.wav");
+    render_wav(&project, None, &out, &AtomicBool::new(false), |_| {})
+        .expect("重定位后导出应当成功");
+
+    let mut decoder = decode::open(&out, RATE).expect("打开导出的文件");
+    let mut peak = 0.0f32;
+    while let Some(chunk) = decoder.next_chunk().expect("解码导出的文件") {
+        peak = chunk
+            .iter()
+            .fold(peak, |peak, sample| peak.max(sample.abs()));
+    }
+    assert!(
+        (peak - 0.5).abs() < 0.05,
+        "导出应当还原 0.5 的 440 Hz 正弦，实际峰值 {peak}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

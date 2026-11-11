@@ -3,6 +3,7 @@
 //! 依赖 `testdata/` 的用例在样本缺失时跳过，方便没有样本的环境跑其余部分。
 
 mod automation;
+mod automation_write;
 mod collect;
 mod convert;
 mod diagnostics;

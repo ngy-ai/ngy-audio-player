@@ -67,7 +67,7 @@ pub fn load(path: &Path) -> anyhow::Result<Project> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{Clip, EffectKind, FadeCurve, ParamTarget, PluginRef, TrackKind};
+    use crate::project::{Clip, EffectKind, FadeCurve, ParamTarget, PluginRef, Send, TrackKind};
 
     fn temp_path(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("ngy-daw-{}-{tag}.ngyproj", std::process::id()))
@@ -224,6 +224,26 @@ mod tests {
         let error = format!("{:#}", load(&path).unwrap_err());
         assert!(error.contains("工程校验失败"), "{error}");
         assert!(error.contains("成环"), "{error}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_send_to_a_deleted_track_is_rejected_on_load() {
+        let path = temp_path("dangling-send");
+        let mut project = Project::new("悬空发送", 48_000);
+        let track = project.add_track("轨");
+        // 直接往模型里塞一条目标不存在的发送，模拟手改过的文件：
+        // 界面上删轨会顺手清掉这类引用，文件里留着就说明是外部改的。
+        project
+            .track_mut(track)
+            .unwrap()
+            .sends
+            .push(Send::new(7_777, 9_999, Some(-6.0), false));
+        std::fs::write(&path, serde_json::to_vec_pretty(&project).unwrap()).unwrap();
+
+        let error = format!("{:#}", load(&path).unwrap_err());
+        assert!(error.contains("工程校验失败"), "{error}");
+        assert!(error.contains("不存在的轨道"), "{error}");
         let _ = std::fs::remove_file(&path);
     }
 

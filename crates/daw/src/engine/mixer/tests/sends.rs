@@ -181,6 +181,31 @@ fn a_muted_sidechain_source_does_not_leave_the_compressor_closed() {
 }
 
 #[test]
+fn a_send_whose_target_is_gone_is_dropped_instead_of_panicking() {
+    // 加载时 `validate` 会把这种工程拦下；能走到混音器的是「编辑中途目标刚被删」，
+    // 那时候正在播的东西不能因为一条悬空发送就整段停掉。
+    let Some(source) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let (mut project, track, aux) = send_project(&source);
+    project.add_send(track, aux, Some(0.0), false).unwrap();
+    // 删掉辅助总线，发送还指着它。
+    project.tracks.retain(|item| item.id != aux);
+    project.track_mut(track).unwrap().sends[0].target = 9_999;
+    let mixed = mix_all(&project);
+
+    let mut plain = Project::new("参照", RATE);
+    let plain_track = plain.add_track("轨 1");
+    plain.add_clip(plain_track, Clip::new(source, 0, RATE as u64));
+    assert_eq!(
+        mixed,
+        mix_all(&plain),
+        "悬空发送应当整条丢掉，输出与没接发送一致"
+    );
+}
+
+#[test]
 fn twenty_tracks_with_three_effects_keep_up_with_realtime() {
     let Some(source) = sample("tone.wav") else {
         eprintln!("跳过：缺少 testdata/tone.wav");
