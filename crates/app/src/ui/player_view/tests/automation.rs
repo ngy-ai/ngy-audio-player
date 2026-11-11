@@ -8,7 +8,7 @@ use gpui_kit::{AppContext, Entity, MouseButton, TestAppContext, point, px};
 
 use ngy_daw::automation::PARAM_GAIN;
 use ngy_daw::project::{
-    AutomationMode, AutomationPoint, Curve, EffectKind, EffectParams, ParamTarget,
+    AutomationMode, AutomationPoint, Clip, Curve, EffectKind, EffectParams, ParamTarget,
 };
 
 use super::super::mixer::SlotOwner;
@@ -130,6 +130,49 @@ fn folding_keeps_the_selected_point_and_the_scroll_offsets(cx: &mut TestAppConte
                 "折叠只藏起来，不该删曲线"
             );
         });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_expanded_lane_sits_below_the_clip_row_instead_of_on_top_of_it(cx: &mut TestAppContext) {
+    // 自动化轨是片段行的兄弟行，不是盖在上面的覆盖层：两者的命中区不能有交集，
+    // 否则拖片段 / 点曲线会互相抢。
+    let (handle, view) = window_with_view(cx);
+    let (clip, lane) = cx.update(|app| {
+        view.update(app, |this, cx| {
+            let (track, lane) = lane_with_two_points(this);
+            let rate = this.project.sample_rate;
+            let clip = this
+                .project
+                .add_clip(
+                    track,
+                    Clip::new("tone.wav".into(), 0, seconds_to_frames(0.5, rate)),
+                )
+                .expect("轨还在");
+            this.mode = ViewMode::Timeline;
+            this.automation_open.insert(track);
+            cx.notify();
+            (clip, lane)
+        })
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let clip_row = window
+            .try_find(format!("daw-clip:{clip}"))
+            .expect("片段应当画出来")
+            .bounds();
+        let lane_row = window
+            .try_find(format!("daw-auto-row:{lane}"))
+            .expect("曲线行应当画出来")
+            .bounds();
+        assert!(
+            lane_row.origin.y >= clip_row.origin.y + clip_row.size.height,
+            "曲线行要整块落在片段行下面：片段 {:?}，曲线 {:?}",
+            clip_row,
+            lane_row
+        );
     })
     .unwrap();
 }

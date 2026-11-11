@@ -206,6 +206,8 @@ impl PlayerView {
 
             let mut element = div()
                 .id(format!("daw-clip:{clip_id}"))
+                // 测试窗口要按 id 找到片段本体（例如断言它和自动化子轨道不重叠）。
+                .test_support()
                 .absolute()
                 .left(px(start))
                 .top(px(clip_top))

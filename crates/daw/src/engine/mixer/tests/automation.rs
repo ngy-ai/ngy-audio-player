@@ -161,6 +161,51 @@ fn an_unknown_parameter_name_is_ignored() {
 }
 
 #[test]
+fn ten_curves_across_twenty_tracks_keep_up_with_realtime() {
+    // A2-2 的「10 条曲线 × 20 轨不欠载」：离线把这 10 秒混一遍，
+    // 耗时必须落在实时以内。求值每块一次二分，不能把混音拖慢。
+    use crate::project::Clip;
+
+    let Some(source) = super::sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let mut project = Project::new("自动化压力", RATE);
+    let length = RATE as u64 * 10;
+    let mut tracks = Vec::new();
+    for index in 0..20 {
+        let track = project.add_track(format!("轨 {index}"));
+        project.add_clip(track, Clip::new(source.clone(), 0, length));
+        tracks.push(track);
+    }
+    // 十条推子曲线撒在前十条轨上，每条 64 个点（求值走二分）。
+    for (index, track) in tracks.iter().take(10).enumerate() {
+        let lane = project.add_automation(ParamTarget::track_param(*track, "gain"));
+        let lane = project
+            .automation
+            .iter_mut()
+            .find(|item| item.id == lane)
+            .unwrap();
+        lane.points = (0..64)
+            .map(|step| {
+                let position = step * (length / 64);
+                AutomationPoint::new(position, -60.0 + index as f32 * 6.0 + step as f32 * 0.5)
+            })
+            .collect();
+    }
+
+    let started = std::time::Instant::now();
+    let mixed = super::mix_all(&project);
+    let elapsed = started.elapsed();
+
+    assert!(mixed.len() / 2 >= length as usize);
+    assert!(
+        elapsed.as_secs_f64() < 10.0,
+        "10 条曲线 × 20 轨混 10 秒用了 {elapsed:?}，已经慢于实时"
+    );
+}
+
+#[test]
 fn a_slot_curve_overrides_the_stored_param_and_restores_it() {
     use crate::project::{EffectKind, db_to_factor};
 

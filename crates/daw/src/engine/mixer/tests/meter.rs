@@ -115,6 +115,36 @@ fn clipping_counts_on_the_overloaded_block_and_the_soft_limit_saves_the_master()
 }
 
 #[test]
+fn two_hundred_tracks_with_meters_still_mix_faster_than_realtime() {
+    // M1-7 的「200 轨时表更新不引起欠载」：每块每轨只写一次原子量。
+    // 混 1 秒的 200 轨工程必须比实时快，否则真机就是持续欠载。
+    let source = write_sine("meter-many", RATE, 1_000.0, 0.2, 0.4);
+    let mut project = Project::new("200 轨", RATE);
+    for index in 0..200 {
+        let track = project.add_track(format!("轨 {index}"));
+        project.add_clip(track, Clip::new(source.clone(), 0, RATE as u64));
+    }
+
+    let bank = Arc::new(MeterBank::default());
+    let mut target = mixer(&project, 0);
+    target.attach_meters(&bank);
+    let mut out = Vec::new();
+    let started = std::time::Instant::now();
+    for _ in 0..(RATE as usize).div_ceil(BLOCK_FRAMES) {
+        target.mix(&mut out, BLOCK_FRAMES).unwrap();
+    }
+    let elapsed = started.elapsed();
+
+    let frame = bank.take();
+    assert_eq!(frame.tracks.len(), 200, "200 条轨都该有读数");
+    assert!(
+        elapsed.as_secs_f64() < 1.0,
+        "200 轨混 1 秒用了 {elapsed:?}，已经慢于实时"
+    );
+    let _ = std::fs::remove_file(&source);
+}
+
+#[test]
 fn a_silent_project_reads_zero_everywhere() {
     let project = Project::new("空工程", RATE);
     let bank = Arc::new(MeterBank::default());
