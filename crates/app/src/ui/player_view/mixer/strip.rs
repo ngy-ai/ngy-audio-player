@@ -5,7 +5,7 @@
 //! 槽再多也不会把推子挤出面板。
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use ngy_daw::project::{EffectKind, EffectSlot, MIN_GAIN_DB, Track, TrackKind};
 
+use super::super::plugin_scan::plugin_label;
 use super::super::timeline_edit::pan_label;
 use super::super::view::PlayerView;
 use super::bus::strip_background;
@@ -261,8 +262,9 @@ impl PlayerView {
                         .tooltip("在插入链末尾加一个效果槽")
                         .dropdown_menu({
                             let view = cx.entity().downgrade();
+                            let plugin_entries = self.plugin_catalog.menu_entries();
                             move |menu, _, _| {
-                                [
+                                let menu = [
                                     EffectKind::Eq,
                                     EffectKind::Compressor,
                                     EffectKind::Gate,
@@ -281,7 +283,47 @@ impl PlayerView {
                                             this.add_mixer_effect(owner, kind.clone(), cx)
                                         },
                                     ))
-                                })
+                                });
+                                let menu = menu.separator().item(mixer_menu_item(
+                                    &view,
+                                    "扫描 CLAP 插件…",
+                                    false,
+                                    move |this, _, cx| this.scan_plugins(cx),
+                                ));
+                                if plugin_entries.is_empty() {
+                                    return menu.item(
+                                        PopupMenuItem::new("没有扫描到插件（先点上面的扫描）")
+                                            .disabled(true),
+                                    );
+                                }
+                                plugin_entries.iter().enumerate().fold(
+                                    menu,
+                                    |menu, (index, info)| {
+                                        let view = view.clone();
+                                        let label = plugin_label(info);
+                                        let id = format!("daw-mixer-plugin:{key}:{index}");
+                                        // 自定义元素只是为了挂一个测试能点中的 id；
+                                        // 菜单项本身的行样式与点击仍由 PopupMenu 提供。
+                                        menu.item(
+                                            PopupMenuItem::element(move |_, _| {
+                                                div()
+                                                    .id(id.clone())
+                                                    .test_support()
+                                                    .text_xs()
+                                                    .child(label.clone())
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                if let Some(view) = view.upgrade() {
+                                                    view.update(cx, |this, cx| {
+                                                        this.add_plugin_from_catalog(
+                                                            owner, index, cx,
+                                                        );
+                                                    });
+                                                }
+                                            }),
+                                        )
+                                    },
+                                )
                             }
                         }),
                 ),

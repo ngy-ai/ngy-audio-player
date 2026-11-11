@@ -148,6 +148,8 @@ pub struct PlayerView {
     pub(super) render_job: Option<RenderJob>,
     /// 正在跑的素材收集。`None` 表示没有收集在跑。
     pub(super) collect_job: Option<super::collect::CollectJob>,
+    /// 扫描到的 CLAP 插件清单与扫描状态。启动时读缓存，显式扫描才重扫。
+    pub(super) plugin_catalog: super::plugin_scan::PluginCatalog,
     /// 正在录音的那条轨。`None` 表示没在录。
     pub(super) record_track: Option<u64>,
     /// 录音预备轨：按录音键时直接录进这条，不再新建。`None` = 每次新建。
@@ -397,6 +399,9 @@ impl PlayerView {
         }
         let take_marker = super::record_recovery::marker_path();
         let pending_take = super::record_recovery::startup_pending_take(take_marker.clone());
+        // 启动时只读缓存，不扫盘：插件的 init 可能卡住，不该拖慢开窗口。
+        let mut plugin_catalog = super::plugin_scan::PluginCatalog::system();
+        plugin_catalog.load();
         let mut this = Self {
             player,
             device_error,
@@ -471,6 +476,7 @@ impl PlayerView {
             }),
             render_job: None,
             collect_job: None,
+            plugin_catalog,
             keymap: super::keymap::load_keymap(),
             snap_crossings: Default::default(),
             next_crossing_check: Instant::now(),
@@ -590,6 +596,7 @@ impl PlayerView {
         // 输出错误与默认设备变化都在这里收口，播放列表和时间线共用恢复入口。
         self.recover_devices(cx);
         self.autosave_project();
+        self.poll_plugin_scan(cx);
         // 导出进度同样是后台线程写的原子量，只能在这一拍读；导出期间每帧重画一次
         // 工具条上的百分比，代价可以忽略。
         if self.render_job.is_some() || self.collect_job.is_some() {

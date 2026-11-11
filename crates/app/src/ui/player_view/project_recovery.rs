@@ -185,8 +185,9 @@ impl PlayerView {
             "已恢复未保存的工程副本，请用「保存…」另存为工程".into(),
             Instant::now(),
         ));
-        // 副本里的素材同样可能已经不在原位。
+        // 副本里的素材同样可能已经不在原位；插件也可能没装在这台机器上。
         self.notice_missing_sources(cx);
+        self.notice_missing_plugins(cx);
         cx.notify();
     }
 

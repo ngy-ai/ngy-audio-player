@@ -329,6 +329,7 @@ impl PlayerView {
             MenuAction::SetSpeed(speed) => self.set_speed(speed, cx),
             MenuAction::WaveformEditor => self.open_editor_dialog(window, cx),
             MenuAction::SpectralRepair => self.open_spectral(window, cx),
+            MenuAction::ScanPlugins => self.scan_plugins(cx),
             MenuAction::RemoveTrack(index) => self.remove_track(index, cx),
             MenuAction::RevealTrack(index) => self.reveal_track(index, cx),
             MenuAction::AddTrackTo { from, list } => self.add_track_to_playlist(from, list, cx),

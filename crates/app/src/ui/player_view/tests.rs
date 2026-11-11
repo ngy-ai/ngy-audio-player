@@ -20,6 +20,7 @@ mod mixer;
 mod monitor;
 mod playback;
 mod playlists;
+mod plugin_scan;
 mod queue;
 mod record;
 mod recovery;

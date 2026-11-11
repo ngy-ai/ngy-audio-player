@@ -395,6 +395,13 @@ impl PlayerView {
                 None,
                 false,
             ))
+            .item(menu_item(
+                &settings_view,
+                MenuAction::ScanPlugins,
+                "扫描 CLAP 插件…",
+                None,
+                false,
+            ))
             .separator()
             .item(PopupMenuItem::new(status_text.clone()).disabled(true))
         });

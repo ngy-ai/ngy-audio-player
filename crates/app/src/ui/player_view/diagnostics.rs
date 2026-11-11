@@ -144,6 +144,20 @@ impl PlayerView {
         lines.push(format!(
             "插件槽：{plugin_slots} 个（CLAP；工程里只记插件 id 与状态块）"
         ));
+        let missing_plugins = self.missing_plugin_ids();
+        lines.push(if missing_plugins.is_empty() {
+            "缺失插件：无".to_string()
+        } else {
+            format!(
+                "缺失插件：{} 个（这些槽已旁通）· {}",
+                missing_plugins.len(),
+                missing_plugins.join("、")
+            )
+        });
+        lines.push(format!(
+            "插件扫描告警：{} 条",
+            self.plugin_catalog.errors.len()
+        ));
         let missing = project::missing_sources(&self.project).len();
         lines.push(format!("缺失素材：{missing} 个"));
 

@@ -150,6 +150,7 @@ impl PlayerView {
         let keep_path = self.project_path.clone();
         self.adopt_project(snapshot, keep_path, window, cx);
         self.notice_missing_sources(cx);
+        self.notice_missing_plugins(cx);
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())

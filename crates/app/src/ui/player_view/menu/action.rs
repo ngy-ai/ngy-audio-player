@@ -150,6 +150,8 @@ pub(in crate::ui::player_view) enum MenuAction {
     WaveformEditor,
     /// 打开频谱修复视图。
     SpectralRepair,
+    /// 重新扫描系统里的 CLAP 插件并刷新目录缓存。
+    ScanPlugins,
     Quit,
     /// 列表行的右键菜单：删掉第 N 首（N 是列表里的真实下标）。
     RemoveTrack(usize),

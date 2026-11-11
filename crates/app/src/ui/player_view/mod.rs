@@ -29,6 +29,7 @@ mod menu;
 mod mixer;
 mod playback;
 mod playlists;
+mod plugin_scan;
 mod project_recovery;
 mod queue;
 mod record;
