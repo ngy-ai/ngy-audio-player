@@ -4,6 +4,7 @@
 //! 混音、解码、输出都在 `ngy-daw` 里，这里不碰。
 
 mod canvas;
+mod clip_preview;
 mod clip_row;
 mod fade;
 mod head;

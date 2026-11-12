@@ -9,13 +9,14 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use ngy_daw::project::{Clip, MAX_ENVELOPE, Track};
+use ngy_daw::project::{Clip, Track};
 use ngy_daw::time::frames_to_seconds;
 
 use super::super::menu::{MenuAction, menu_item};
 use super::super::timeline_envelope::{EnvelopeDrag, render_envelope_handles};
 use super::super::timeline_rate::{pitch_text, rate_text};
 use super::super::view::PlayerView;
+use super::clip_preview::{envelope_line, envelope_polyline, fade_mask};
 use super::metrics::TRACK_HEIGHT;
 use super::types::{FadeDrag, FadeEdge};
 
@@ -30,24 +31,6 @@ struct ClipDrag {
     /// 拖动中是否按住 `Shift`（临时关掉吸附）。`on_drop` 拿不到修饰键，
     /// 只能从 `on_drag_move` 里记下来。
     fine: Rc<Cell<bool>>,
-}
-
-/// 把包络采样成归一化折线：x 是片段内进度 0..1，y 是画布高度比例。
-///
-/// 采样而不是直连控制点：两端之外按端点值延展，折线也得跟着画到片段两头，
-/// 否则一条只在中间有点的包络看起来像条悬空的短线。
-fn envelope_polyline(clip: &Clip, steps: usize) -> Vec<(f32, f32)> {
-    let length = clip.length.max(1) as f32;
-    let mut points = Vec::with_capacity(steps + 1);
-    for index in 0..=steps {
-        let t = index as f32 / steps as f32;
-        let gain = clip
-            .envelope_factor((t * length) as u64)
-            .clamp(0.0, MAX_ENVELOPE);
-        // 1.0（不增不减）画在正中，上限在顶、静音在底。
-        points.push((t, 1.0 - gain / MAX_ENVELOPE));
-    }
-    points
 }
 
 impl Render for ClipDrag {
@@ -442,70 +425,30 @@ impl PlayerView {
                     }
                 });
 
-            // 用主背景色盖住两端：左边不透明 → 右边透明，看起来就是一条斜边。
+            // 遮罩盖住两端：淡入从「不透明」渐变到「透明」，淡出反过来。
             if fade_in_px > 0.5 {
-                element = element.child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(0.0))
-                        .w(px(fade_in_px))
-                        .h_full()
-                        .bg(linear_gradient(
-                            90.0,
-                            linear_color_stop(background, 1.0),
-                            linear_color_stop(background, 0.0),
-                        )),
-                );
+                element = element.child(fade_mask(
+                    format!("daw-fade-in-mask:{clip_id}"),
+                    FadeEdge::In,
+                    fade_in_px,
+                    background,
+                ));
             }
             if fade_out_px > 0.5 {
-                element = element.child(
-                    div()
-                        .absolute()
-                        .right(px(0.0))
-                        .top(px(0.0))
-                        .w(px(fade_out_px))
-                        .h_full()
-                        .bg(linear_gradient(
-                            90.0,
-                            linear_color_stop(background, 0.0),
-                            linear_color_stop(background, 1.0),
-                        )),
-                );
+                element = element.child(fade_mask(
+                    format!("daw-fade-out-mask:{clip_id}"),
+                    FadeEdge::Out,
+                    fade_out_px,
+                    background,
+                ));
             }
 
             // 包络折线画在片段内部：x 是片段内进度，y 是增益。
-            // 用 canvas 而不是堆 div：一条折线要几百个点，堆元素撑不住。
             if has_envelope {
-                let polyline = envelope_polyline(clip, 64);
-                let line = primary.opacity(0.85);
-                element = element.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, _, window, _| {
-                            let width = f32::from(bounds.size.width);
-                            let height = f32::from(bounds.size.height);
-                            let mut builder = PathBuilder::stroke(px(1.0));
-                            for (index, (x, y)) in polyline.iter().enumerate() {
-                                let at = point(
-                                    bounds.origin.x + px(width * x),
-                                    bounds.origin.y + px(height * y),
-                                );
-                                if index == 0 {
-                                    builder.move_to(at);
-                                } else {
-                                    builder.line_to(at);
-                                }
-                            }
-                            // 空路径（片段太窄、点全落在同一处）会返回 Err，跳过即可。
-                            if let Ok(path) = builder.build() {
-                                window.paint_path(path, line);
-                            }
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
-                );
+                element = element.child(envelope_line(
+                    envelope_polyline(clip, 64),
+                    primary.opacity(0.85),
+                ));
                 // 折线上的点单独成元素：不铺全尺寸遮罩，片段拖动与右键菜单照旧。
                 element = element.children(render_envelope_handles(
                     clip,
