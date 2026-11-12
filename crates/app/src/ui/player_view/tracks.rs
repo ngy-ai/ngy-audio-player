@@ -1,8 +1,10 @@
-//! 列表行上的动作：移除、定位文件、跨列表添加 / 移动、拖动换序。
+//! 列表行上的动作：移除、连文件一起删、定位文件、跨列表添加 / 移动、拖动换序。
 
 use std::sync::Arc;
 use std::time::Instant;
 
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::*;
 
 use ngy_audio_engine::engine::same_track;
@@ -21,10 +23,17 @@ impl PlayerView {
         };
         self.playlists[self.active].tracks.remove(index);
         self.sync_queue();
+        self.stop_if_playing(&track);
+        self.save_library();
+        cx.notify();
+    }
+
+    /// 曲目从界面消失时中止播放，否则界面已经没这首歌、引擎还在响。
+    fn stop_if_playing(&mut self, track: &TrackMeta) {
         if self
             .playing
             .as_ref()
-            .is_some_and(|playing| same_track(playing, &track))
+            .is_some_and(|playing| same_track(playing, track))
         {
             self.playing = None;
             self.cover = None;
@@ -35,8 +44,82 @@ impl PlayerView {
                 player.stop();
             }
         }
-        self.save_library();
+    }
+
+    /// 右键菜单「从本地删除」：删文件不可撤销，先确认再动手。
+    pub(super) fn confirm_delete_track_file(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(track) = self.active_tracks().get(index).cloned() else {
+            return;
+        };
+        let title = track.title.clone();
+        let path = track.path.display().to_string();
+        let view = cx.entity().downgrade();
+
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .confirm()
+                .close_button(true)
+                .title("从本地删除")
+                .description(format!(
+                    "确定删除「{title}」吗？磁盘上的文件会被一起删掉，无法撤销。\n{path}"
+                ))
+                .ok_text("删除")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("取消")
+                .on_ok({
+                    let view = view.clone();
+                    let track = track.clone();
+                    move |_, _, cx| {
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |this, cx| this.delete_track_file(&track, cx));
+                        }
+                        true
+                    }
+                })
+        });
+    }
+
+    /// 删掉磁盘上的文件，并把同一份素材从所有列表里清掉。
+    ///
+    /// 文件都没了，别的列表里再留着只会是一行点不开的曲目；文件已经不在
+    /// （比如被资源管理器删过）也算成功，一样把行清掉。
+    pub(super) fn delete_track_file(&mut self, track: &Arc<TrackMeta>, cx: &mut Context<Self>) {
+        match std::fs::remove_file(&track.path) {
+            Ok(()) => {
+                self.drop_track_everywhere(track);
+                self.notice = Some((
+                    format!("已删除「{}」和磁盘上的文件", track.title),
+                    Instant::now(),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.drop_track_everywhere(track);
+                self.notice = Some(("文件本来就不在了，已从列表移除".into(), Instant::now()));
+            }
+            // 删不掉就保留这一行：用户还能去「定位文件」看看是被占用还是只读。
+            Err(error) => {
+                self.notice = Some((
+                    format!("删除文件失败：{error}（只读或被占用时先处理掉再试）"),
+                    Instant::now(),
+                ));
+            }
+        }
         cx.notify();
+    }
+
+    /// 把一份素材从所有列表里摘掉并保存。正在播的话顺手停下。
+    fn drop_track_everywhere(&mut self, track: &TrackMeta) {
+        for list in &mut self.playlists {
+            list.tracks.retain(|existing| !same_track(existing, track));
+        }
+        self.sync_queue();
+        self.stop_if_playing(track);
+        self.save_library();
     }
 
     pub(super) fn remove_current(&mut self, cx: &mut Context<Self>) {

@@ -332,6 +332,7 @@ impl PlayerView {
             MenuAction::ScanPlugins => self.scan_plugins(cx),
             MenuAction::RemoveTrack(index) => self.remove_track(index, cx),
             MenuAction::RevealTrack(index) => self.reveal_track(index, cx),
+            MenuAction::DeleteTrackFile(index) => self.confirm_delete_track_file(index, window, cx),
             MenuAction::AddTrackTo { from, list } => self.add_track_to_playlist(from, list, cx),
             MenuAction::MoveTrackTo { from, list } => self.move_track_to_playlist(from, list, cx),
             MenuAction::Quit => window.remove_window(),

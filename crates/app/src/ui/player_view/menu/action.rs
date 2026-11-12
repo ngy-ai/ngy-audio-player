@@ -157,6 +157,8 @@ pub(in crate::ui::player_view) enum MenuAction {
     RemoveTrack(usize),
     /// 列表行的右键菜单：在文件管理器里定位第 N 首。
     RevealTrack(usize),
+    /// 列表行的右键菜单：连着磁盘上的文件一起删掉第 N 首。
+    DeleteTrackFile(usize),
     /// 列表行的右键菜单：把第 N 首再放一份到 `list` 里。
     ///
     /// 目标用列表 id 而不是下标：菜单弹出来到点下去之间，用户可能删了别的列表。

@@ -271,6 +271,52 @@ fn row_context_menu_removes_the_clicked_track(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn deleting_a_track_file_clears_it_from_every_list(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    // 真文件：这里删的是磁盘上的东西，假的路径测不出来。
+    let dir = std::env::temp_dir().join(format!("ngy-app-delete-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("gone.mp3");
+    std::fs::write(&path, b"stub").unwrap();
+
+    let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
+    let _window = {
+        let slot = slot.clone();
+        let path = path.clone();
+        cx.add_window(move |window, cx| {
+            let view = cx.new(|cx| PlayerView::new(window, cx));
+            view.update(cx, |view, cx| {
+                let track = Arc::new(TrackMeta::placeholder(&path));
+                view.playlists[0].tracks = vec![track.clone()];
+                view.sync_queue();
+                view.create_playlist("另一张".into(), cx);
+                view.playlists[1].tracks = vec![track];
+                view.sync_queue();
+                view.switch_playlist(0, cx);
+            });
+            *slot.borrow_mut() = Some(view.clone());
+            Harness { view }
+        })
+    };
+
+    let view = slot.borrow().clone().expect("视图没有建出来");
+    let track = cx.update(|app| view.read(app).playlists[0].tracks[0].clone());
+    cx.update(|app| view.update(app, |view, cx| view.delete_track_file(&track, cx)));
+
+    assert!(!path.exists(), "磁盘上的文件应当被删掉");
+    let counts = cx.update(|app| {
+        view.read(app)
+            .playlists
+            .iter()
+            .map(|list| list.tracks.len())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(counts, vec![0, 0], "文件没了，两份列表里都不该再留着这一行");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
 fn tracks_can_be_added_to_and_moved_between_playlists(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
 
@@ -358,8 +404,10 @@ fn row_menu_moves_a_track_into_another_list(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    // 菜单第三项是「添加到列表」：向右展开，子菜单里就是另一个列表。
+    // 菜单第四项是「添加到列表」（前面还有从列表移除 / 定位文件 / 从本地删除）：
+    // 向右展开，子菜单里就是另一个列表。
     cx.update_window(handle.into(), |_, window, cx| {
+        window.press("down", cx);
         window.press("down", cx);
         window.press("down", cx);
         window.press("down", cx);

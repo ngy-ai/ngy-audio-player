@@ -224,6 +224,15 @@ impl PlayerView {
                                         Some(IconName::FolderOpen),
                                         false,
                                     ))
+                                    .separator()
+                                    // 删文件不可撤销，和上面「只动列表」的两项隔开。
+                                    .item(menu_item(
+                                        &view,
+                                        MenuAction::DeleteTrackFile(index),
+                                        "从本地删除",
+                                        Some(IconName::Delete),
+                                        false,
+                                    ))
                                     .separator();
                                 let menu = playlist_submenu(
                                     menu,
