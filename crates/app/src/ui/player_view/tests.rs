@@ -10,6 +10,7 @@ mod diagnostics;
 mod edits;
 mod envelope;
 mod export;
+mod fade;
 mod file_assoc;
 mod harness;
 mod keymap;

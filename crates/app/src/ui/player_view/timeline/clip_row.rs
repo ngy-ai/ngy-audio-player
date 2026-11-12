@@ -425,12 +425,13 @@ impl PlayerView {
                     }
                 });
 
-            // 遮罩盖住两端：淡入从「不透明」渐变到「透明」，淡出反过来。
+            // 遮罩跟着淡化曲线走：曲线之上刷成背景色，露出来的就是实际衰减边。
             if fade_in_px > 0.5 {
                 element = element.child(fade_mask(
                     format!("daw-fade-in-mask:{clip_id}"),
                     FadeEdge::In,
                     fade_in_px,
+                    fade_curve,
                     background,
                 ));
             }
@@ -439,6 +440,7 @@ impl PlayerView {
                     format!("daw-fade-out-mask:{clip_id}"),
                     FadeEdge::Out,
                     fade_out_px,
+                    fade_curve,
                     background,
                 ));
             }

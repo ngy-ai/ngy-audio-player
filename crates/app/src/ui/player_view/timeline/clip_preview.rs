@@ -5,8 +5,9 @@
 
 use gpui_kit::*;
 
-use ngy_daw::project::{Clip, MAX_ENVELOPE};
+use ngy_daw::project::{Clip, FadeCurve, MAX_ENVELOPE};
 
+use super::fade::fade_cover_polygon;
 use super::types::FadeEdge;
 
 /// 把包络采样成归一化折线：x 是片段内进度 0..1，y 是画布高度比例。
@@ -56,10 +57,22 @@ pub(super) fn envelope_line(polyline: Vec<(f32, f32)>, color: Hsla) -> impl Into
     .size_full()
 }
 
-/// 淡化区里的遮罩：用主背景色盖住两端。
+/// 淡化区里的遮罩：把**曲线上方**刷成背景色，露出来的边就是实际衰减曲线。
 ///
-/// 淡入从「不透明」渐变到「透明」，淡出反过来，看起来就是一条斜边。
-pub(super) fn fade_mask(id: String, edge: FadeEdge, width: f32, color: Hsla) -> impl IntoElement {
+/// 早先用一层线性渐变代替斜边，等功率与 S 曲线都会被画成直线，看起来和听到的
+/// 衰减对不上。这里按 [`fade_cover_polygon`] 逐点围成多边形再填色，
+/// 和混音共用 `FadeCurve::gain`，界面不会再有自己的插值。
+pub(super) fn fade_mask(
+    id: String,
+    edge: FadeEdge,
+    width: f32,
+    curve: FadeCurve,
+    color: Hsla,
+) -> impl IntoElement {
+    // 每 2 像素一个采样点就足够顺滑；上限 48 点，几十像素的淡化不必几百个顶点。
+    let steps = ((width / 2.0) as usize).clamp(8, 48);
+    let polygon = fade_cover_polygon(curve, edge, steps);
+
     let mut mask = div()
         .id(id)
         // 测试窗口按 id 找这块遮罩，断言它只盖在淡化区内。
@@ -72,13 +85,32 @@ pub(super) fn fade_mask(id: String, edge: FadeEdge, width: f32, color: Hsla) -> 
         FadeEdge::In => mask.left(px(0.0)),
         FadeEdge::Out => mask.right(px(0.0)),
     };
-    let (from, to) = match edge {
-        FadeEdge::In => (1.0, 0.0),
-        FadeEdge::Out => (0.0, 1.0),
-    };
-    mask.bg(linear_gradient(
-        90.0,
-        linear_color_stop(color, from),
-        linear_color_stop(color, to),
-    ))
+    mask.child(
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let width = f32::from(bounds.size.width);
+                let height = f32::from(bounds.size.height);
+                let mut builder = PathBuilder::fill();
+                for (index, (x, y)) in polygon.iter().enumerate() {
+                    let at = point(
+                        bounds.origin.x + px(width * x),
+                        bounds.origin.y + px(height * y),
+                    );
+                    if index == 0 {
+                        builder.move_to(at);
+                    } else {
+                        builder.line_to(at);
+                    }
+                }
+                builder.close();
+                // 片段太窄时多边形可能退化，`build` 返回 Err，跳过即可。
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, color);
+                }
+            },
+        )
+        .absolute()
+        .size_full(),
+    )
 }
