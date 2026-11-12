@@ -52,7 +52,8 @@ pub(super) struct Recorder {
 
 /// 建一条录制通道：混音线程拿 [`Recorder`]，界面拿消费端与丢弃计数。
 ///
-/// `anchor` 是「值不变时的落点间隔」，按工程帧算（见 `automation::ANCHOR_SECONDS`）。
+/// `anchor` 是「值不变时的落点间隔」，按工程帧算：`run.rs` 用半个工程采样率（0.5 s），
+/// 手不动的时候也按它延伸录制区间。
 pub(super) fn channel(anchor: Frames) -> (Recorder, HeapCons<WritePoint>, Arc<AtomicU64>) {
     let dropped = Arc::new(AtomicU64::new(0));
     let (producer, consumer) = HeapRb::new(CAPACITY).split();

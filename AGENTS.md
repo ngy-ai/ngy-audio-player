@@ -21,13 +21,14 @@
 crates/app/             界面层：app、列表 / 封面 / 进度 / 传输控制 / 频谱
 crates/app/assets/      应用图标与 Windows 资源文件（build.rs 编译进 exe）
 crates/app/src/         lib + bin，crate 名仍是 ngy-audio-player
-crates/audio/           音频内核：decode、resample、output、state、engine、meta
-crates/audio/tests/     真实格式解码测试、真实设备播放测试
-crates/daw/             多轨工程内核：project、engine（混音 / 传输 / 离线渲染）、time
-crates/daw/tests/       工程离线渲染的端到端测试
+crates/audio/           音频内核：decode、resample、output、input、state、export、meta
+crates/audio/tests/     真实格式解码测试、真实设备播放 / 录音测试
+crates/daw/             多轨工程内核：project、engine（混音 / 传输 / 录音 / 离线渲染）、
+                        edit、plugin（CLAP 宿主）、segments、time
+crates/daw/tests/       工程的端到端测试：离线渲染、自动化、重定位、真机播放 / 录音
 testdata/               测试样本，音频文件不入库（见 testdata/README.md）
 scripts/shot.py         Windows 窗口截图 / 点击辅助脚本
-docs/                   截图等文档资源
+docs/                   设计说明、ADR（`docs/adr/`）与截图等文档资源
 ```
 
 根 `Cargo.toml` 是虚拟工作区清单（成员是 `crates/app`、`crates/audio`、
@@ -80,9 +81,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - 超过就按职责拆成子模块，不要继续往上堆：新增代码时如果目标文件已经接近这个上限，
   先拆再改；拆分提交和功能提交要分开 `git commit`。
-- 现状提醒：目前没有超限文件。`crates/audio/src/engine.rs`（约 640 行）已接近上限，
-  下次改动前先拆；`crates/app/src/ui/player_view/` 与 `crates/app/src/shell/` 按职责
-  分成了多个文件，新增逻辑放对应子模块，不要再往 `view.rs` 或 `plan.rs` 里堆。
+- 现状提醒：目前没有超限文件，但两个文件已贴着上限，下次改动前先拆：
+  `crates/audio/src/export.rs`（约 660 行）、
+  `crates/app/src/ui/player_view/timeline_edit.rs`（约 670 行）。
+  `crates/app/src/ui/player_view/`、`crates/app/src/shell/`、`crates/daw/src/engine/mixer/`
+  都按职责分成了多个文件，新增逻辑放对应子模块，不要再往 `view.rs`、`plan.rs`
+  或 `mixdown.rs` 里堆。
 - 拆分沿用现有布局（参考 `crates/app/src/ui/mod.rs`、`crates/audio/src/decode/mod.rs`）：
   - `foo.rs` 拆成 `foo/mod.rs` 加若干 `foo/*.rs`；子模块文件名按职责命名，
     不叫 `utils.rs` / `helpers.rs` 这类含糊名字（如 `decode/symphonia_backend.rs`）。
