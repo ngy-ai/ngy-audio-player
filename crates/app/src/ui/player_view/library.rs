@@ -1,11 +1,12 @@
-//! 播放列表持久化：只存「列表名 + 文件路径」。
+//! 歌单持久化：存「歌单名 + 文件路径 + 加入时间」。
 //!
 //! 标题、时长、封面都能从文件重新读出来，存下来反而会在换机器 / 改标签之后变成
-//! 假信息。格式是带转义的制表符文本，够简单、出问题时还能用文本编辑器看一眼。
+//! 假信息。加入时间是唯一没法从文件里读回来的东西，所以单独记一列。
+//! 格式是带转义的制表符文本，够简单、出问题时还能用文本编辑器看一眼。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::*;
 
@@ -20,6 +21,8 @@ use super::view::PlayerView;
 pub(super) struct SavedTrack {
     pub(super) path: PathBuf,
     pub(super) window: Option<TimeWindow>,
+    /// 加入歌单的时刻。老版本库文件没有这一列。
+    pub(super) added: Option<SystemTime>,
 }
 
 /// 磁盘上的一份播放列表。
@@ -67,15 +70,27 @@ fn unescape_field(text: &str) -> String {
 }
 
 pub(super) fn serialize_library(playlists: &[&Playlist], active: usize) -> String {
-    let mut text = String::from("# 声波播放列表（自动生成，手动改需要保持这个格式）\nversion 2\n");
+    let mut text = String::from("# 声波歌单（自动生成，手动改需要保持这个格式）\nversion 3\n");
     text.push_str(&format!("active {active}\n"));
     for playlist in playlists {
         text.push_str("list\t");
         text.push_str(&escape_field(&playlist.name));
         text.push('\n');
-        for track in &playlist.tracks {
+        for (index, track) in playlist.tracks.iter().enumerate() {
             text.push_str("track\t");
             text.push_str(&escape_field(&track.path.to_string_lossy()));
+            // 第 3 个字段是「加入歌单的时刻」（毫秒）。没有记录就留空，
+            // 读回时退回文件修改时间 —— 老库文件里本来就没有这一项。
+            text.push('\t');
+            if let Some(millis) = playlist
+                .added
+                .get(index)
+                .copied()
+                .flatten()
+                .and_then(millis)
+            {
+                text.push_str(&millis.to_string());
+            }
             // 整轨曲目只写路径（和 version 1 一样），分轨才追加起止毫秒。
             if let Some(window) = track.window {
                 text.push('\t');
@@ -89,9 +104,26 @@ pub(super) fn serialize_library(playlists: &[&Playlist], active: usize) -> Strin
     text
 }
 
+/// 时刻转毫秒时间戳；早于 1970 的值（时钟被调过）当作没有记录。
+fn millis(time: SystemTime) -> Option<u128> {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_millis())
+}
+
+fn from_millis(value: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(value)
+}
+
 pub(super) fn parse_library(text: &str) -> Option<SavedLibrary> {
     let mut active = 0usize;
     let mut playlists: Vec<(String, Vec<SavedTrack>)> = Vec::new();
+    // version 3 起 `track` 行多了一列「加入时间」；老文件仍按两列解析。
+    let version = text
+        .lines()
+        .find_map(|line| line.strip_prefix("version "))
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(1);
 
     for line in text.lines() {
         let line = line.trim_end_matches('\r');
@@ -108,6 +140,12 @@ pub(super) fn parse_library(text: &str) -> Option<SavedLibrary> {
             }
             let mut fields = value.split('\t');
             let path = PathBuf::from(unescape_field(fields.next().unwrap_or_default()));
+            // 无论能不能解析，这一列都要从迭代器里取走，否则起止时间会错位。
+            let added = (version >= 3)
+                .then(|| fields.next())
+                .flatten()
+                .and_then(|text| text.parse::<u64>().ok())
+                .map(from_millis);
             let start = fields.next().and_then(|text| text.parse::<u64>().ok());
             let end = fields.next().and_then(|text| text.parse::<u64>().ok());
             let window = match (start, end) {
@@ -118,7 +156,11 @@ pub(super) fn parse_library(text: &str) -> Option<SavedLibrary> {
                 _ => None,
             };
             if let Some((_, tracks)) = playlists.last_mut() {
-                tracks.push(SavedTrack { path, window });
+                tracks.push(SavedTrack {
+                    path,
+                    window,
+                    added,
+                });
             }
         }
     }
@@ -185,19 +227,16 @@ impl PlayerView {
             .playlists
             .into_iter()
             .enumerate()
-            .map(|(index, (name, entries))| Playlist {
-                id: index as u64 + 1,
-                name,
-                tracks: entries
-                    .iter()
-                    .map(|entry| {
-                        Arc::new(match entry.window {
-                            Some(window) => TrackMeta::placeholder_window(&entry.path, window),
-                            None => TrackMeta::placeholder(&entry.path),
-                        })
-                    })
-                    .collect(),
-                transient: false,
+            .map(|(index, (name, entries))| {
+                let mut playlist = Playlist::new(index as u64 + 1, name, false);
+                for entry in entries {
+                    let track = Arc::new(match entry.window {
+                        Some(window) => TrackMeta::placeholder_window(&entry.path, window),
+                        None => TrackMeta::placeholder(&entry.path),
+                    });
+                    playlist.push_at(track, entry.added);
+                }
+                playlist
             })
             .collect();
         self.next_playlist_id = self.playlists.len() as u64 + 1;

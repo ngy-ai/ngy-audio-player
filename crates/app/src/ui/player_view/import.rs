@@ -90,11 +90,9 @@ impl PlayerView {
         let list_id = self.playlists[self.active].id;
         let start = self.playlists[self.active].tracks.len();
         // 先放占位：文件名立刻出现在列表里，标签慢慢补。
-        self.playlists[self.active].tracks.extend(
-            paths
-                .iter()
-                .map(|path| Arc::new(TrackMeta::placeholder(path))),
-        );
+        for path in &paths {
+            self.playlists[self.active].push_now(Arc::new(TrackMeta::placeholder(path)));
+        }
         self.probe_tracks(
             list_id,
             paths.iter().map(|path| (path.clone(), None)).collect(),
@@ -168,7 +166,7 @@ impl PlayerView {
         let mut added = 0usize;
         for meta in metas {
             if seen.insert(track_key(&meta)) {
-                self.playlists[self.active].tracks.push(Arc::new(meta));
+                self.playlists[self.active].push_now(Arc::new(meta));
                 added += 1;
             }
         }

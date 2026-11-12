@@ -112,7 +112,7 @@ impl PlayerView {
             .child({
                 let view = cx.entity().downgrade();
                 let picker = view.clone();
-                // 列表可能很长，先把标题取出来，菜单里只按索引派发。
+                // 歌单可能很长，先把标题取出来，菜单里只按索引派发。
                 let items: Vec<(usize, String)> = self
                     .active_tracks()
                     .iter()
@@ -133,9 +133,9 @@ impl PlayerView {
                             false,
                         ));
                         if empty {
-                            return menu.item(PopupMenuItem::new("当前列表是空的").disabled(true));
+                            return menu.item(PopupMenuItem::new("当前歌单是空的").disabled(true));
                         }
-                        menu.submenu_with_icon(None, "从当前列表", window, cx, {
+                        menu.submenu_with_icon(None, "从当前歌单", window, cx, {
                             // 子菜单的 builder 要求 `'static`，只能整份带进去。
                             let items = items.clone();
                             let picker = picker.clone();

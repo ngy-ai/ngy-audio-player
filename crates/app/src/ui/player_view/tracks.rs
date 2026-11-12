@@ -1,7 +1,7 @@
-//! 列表行上的动作：移除、连文件一起删、定位文件、跨列表添加 / 移动、拖动换序。
+//! 曲目行上的动作：移除、连文件一起删、定位文件、跨歌单添加 / 移动、拖动换序。
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariant;
@@ -15,13 +15,13 @@ use crate::shell;
 use super::view::PlayerView;
 
 impl PlayerView {
-    /// 从当前列表移除一行；移掉的正是正在播的那首就停下，
+    /// 从当前歌单移除一行；移掉的正是正在播的那首就停下，
     /// 免得界面已经没这首歌、引擎还在出声。
     pub(super) fn remove_track(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(track) = self.active_tracks().get(index).cloned() else {
             return;
         };
-        self.playlists[self.active].tracks.remove(index);
+        self.playlists[self.active].remove_at(index);
         self.sync_queue();
         self.stop_if_playing(&track);
         self.save_library();
@@ -84,9 +84,9 @@ impl PlayerView {
         });
     }
 
-    /// 删掉磁盘上的文件，并把同一份素材从所有列表里清掉。
+    /// 删掉磁盘上的文件，并把同一份素材从所有歌单里清掉。
     ///
-    /// 文件都没了，别的列表里再留着只会是一行点不开的曲目；文件已经不在
+    /// 文件都没了，别的歌单里再留着只会是一行点不开的曲目；文件已经不在
     /// （比如被资源管理器删过）也算成功，一样把行清掉。
     pub(super) fn delete_track_file(&mut self, track: &Arc<TrackMeta>, cx: &mut Context<Self>) {
         match std::fs::remove_file(&track.path) {
@@ -99,7 +99,7 @@ impl PlayerView {
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 self.drop_track_everywhere(track);
-                self.notice = Some(("文件本来就不在了，已从列表移除".into(), Instant::now()));
+                self.notice = Some(("文件本来就不在了，已从歌单移除".into(), Instant::now()));
             }
             // 删不掉就保留这一行：用户还能去「定位文件」看看是被占用还是只读。
             Err(error) => {
@@ -112,10 +112,10 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// 把一份素材从所有列表里摘掉并保存。正在播的话顺手停下。
+    /// 把一份素材从所有歌单里摘掉并保存。正在播的话顺手停下。
     fn drop_track_everywhere(&mut self, track: &TrackMeta) {
         for list in &mut self.playlists {
-            list.tracks.retain(|existing| !same_track(existing, track));
+            list.retain(|existing| !same_track(existing, track));
         }
         self.sync_queue();
         self.stop_if_playing(track);
@@ -139,22 +139,28 @@ impl PlayerView {
         }
     }
 
-    /// 往另一个列表里追加一首；返回 `(列表名, 那边本来就有这首吗)`。
+    /// 往另一张歌单里追加一首；返回 `(歌单名, 那边本来就有这首吗)`。
     ///
-    /// 返回 `None` 表示列表已经不存在了（菜单弹出后才被删掉），调用方什么也不用做。
-    fn push_to_playlist(&mut self, list_id: u64, track: &Arc<TrackMeta>) -> Option<(String, bool)> {
+    /// `added` 是这首在原歌单里的加入时刻：歌单之间挪动不该把它变成一个「新加入」。
+    /// 返回 `None` 表示歌单已经不存在了（菜单弹出后才被删掉），调用方什么也不用做。
+    fn push_to_playlist(
+        &mut self,
+        list_id: u64,
+        track: &Arc<TrackMeta>,
+        added: Option<SystemTime>,
+    ) -> Option<(String, bool)> {
         let target = self.playlists.iter_mut().find(|list| list.id == list_id)?;
         let duplicated = target
             .tracks
             .iter()
             .any(|existing| same_track(existing, track));
         if !duplicated {
-            target.tracks.push(track.clone());
+            target.push_at(track.clone(), added);
         }
         Some((target.name.clone(), duplicated))
     }
 
-    /// 复制一份到别的列表。当前列表不动，所以播放队列也不用同步。
+    /// 复制一份到别的歌单。当前歌单不动，所以播放队列也不用同步。
     pub(super) fn add_track_to_playlist(
         &mut self,
         index: usize,
@@ -164,7 +170,8 @@ impl PlayerView {
         let Some(track) = self.active_tracks().get(index).cloned() else {
             return;
         };
-        let Some((name, duplicated)) = self.push_to_playlist(list_id, &track) else {
+        let added = self.playlists[self.active].added_at(index);
+        let Some((name, duplicated)) = self.push_to_playlist(list_id, &track, added) else {
             return;
         };
         if duplicated {
@@ -177,9 +184,9 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// 挪到别的列表：目标先拿到这一首，再从当前列表删掉。
+    /// 挪到别的歌单：目标先拿到这一首，再从当前歌单删掉。
     ///
-    /// 播放不跟着中断：歌只是换了张列表，正在响的这首让它播完。
+    /// 播放不跟着中断：歌只是换了张歌单，正在响的这首让它播完。
     pub(super) fn move_track_to_playlist(
         &mut self,
         index: usize,
@@ -192,10 +199,11 @@ impl PlayerView {
         let Some(track) = self.active_tracks().get(index).cloned() else {
             return;
         };
-        let Some((name, duplicated)) = self.push_to_playlist(list_id, &track) else {
+        let added = self.playlists[self.active].added_at(index);
+        let Some((name, duplicated)) = self.push_to_playlist(list_id, &track, added) else {
             return;
         };
-        self.playlists[self.active].tracks.remove(index);
+        self.playlists[self.active].remove_at(index);
         self.sync_queue();
         self.save_library();
         let text = if duplicated {
@@ -209,12 +217,10 @@ impl PlayerView {
 
     /// 把第 `from` 行搬到 `to` 的位置（拖动排序）。
     pub(super) fn move_track_to(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        let tracks = &mut self.playlists[self.active].tracks;
-        if from >= tracks.len() || to >= tracks.len() || from == to {
+        if from == to {
             return;
         }
-        let track = tracks.remove(from);
-        tracks.insert(to, track);
+        self.playlists[self.active].move_track(from, to);
         self.sync_queue();
         self.save_library();
         cx.notify();

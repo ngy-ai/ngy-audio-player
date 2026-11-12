@@ -1,15 +1,15 @@
-//! 主界面组装：顶栏、提示条、主体（列表 + 正在播放）、传输控制。
+//! 主界面组装：顶栏、提示条、主体（歌单栏 + 曲目表 / 正在播放）、传输控制。
 //!
-//! 每一块在自己的文件里：`render/header.rs`、`render/playlist_bar.rs`、
-//! `render/track_list.rs`、`render/now_playing.rs`、`render/lyrics.rs`、
+//! 每一块在自己的文件里：`render/header.rs`、`render/playlist_nav.rs`、
+//! `render/song_list.rs`、`render/now_playing.rs`、`render/lyrics.rs`、
 //! `render/footer.rs`。
 
 mod footer;
 mod header;
 mod lyrics;
 mod now_playing;
-mod playlist_bar;
-mod track_list;
+mod playlist_nav;
+mod song_list;
 
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -17,8 +17,8 @@ use gpui_kit::*;
 use super::timeline::ViewMode;
 use super::view::PlayerView;
 
-/// 左侧列表宽度。
-const SIDEBAR_WIDTH: f32 = 340.0;
+/// 左侧歌单栏宽度。
+const NAV_WIDTH: f32 = 220.0;
 
 impl Render for PlayerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -60,8 +60,8 @@ impl Render for PlayerView {
 }
 
 impl PlayerView {
-    /// 主体：播放器是「左边列表 + 右边正在播放」，时间线是整块多轨画布，
-    /// 频谱修复交给面板自己画。
+    /// 主体：播放器是「左边歌单 + 右边曲目表（或正在播放面板）」，
+    /// 时间线是整块多轨画布，频谱修复交给面板自己画。
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.mode == ViewMode::Timeline {
             return self.render_timeline(cx);
@@ -77,21 +77,26 @@ impl PlayerView {
         let border = theme.border;
         let muted = theme.muted;
 
+        let main = if self.now_playing_open {
+            self.render_now_playing(cx)
+        } else {
+            self.render_song_list(cx)
+        };
+
         h_flex()
             .flex_1()
             .min_h_0()
             .child(
                 v_flex()
-                    .w(px(SIDEBAR_WIDTH))
+                    .w(px(NAV_WIDTH))
                     .h_full()
                     .flex_none()
                     .border_r_1()
                     .border_color(border)
                     .bg(muted.opacity(0.35))
-                    .child(self.render_playlist_bar(cx))
-                    .child(self.render_track_list(cx)),
+                    .child(self.render_playlist_nav(cx)),
             )
-            .child(self.render_now_playing(cx))
+            .child(main)
             .into_any_element()
     }
 }

@@ -1,4 +1,6 @@
-//! 底部传输控制：进度条、上一首 / 播放 / 下一首、排序、播放方式、音量。
+//! 底部传输控制：进度条、当前曲目入口、上一首 / 播放 / 下一首、播放方式、音量。
+//!
+//! 左下角这一块就是「现在在听什么」：点它展开右侧的正在播放面板。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -95,11 +97,14 @@ impl PlayerView {
         let controls_row = h_flex()
             .items_center()
             .justify_between()
+            .child(self.render_now_playing_entry(cx))
+            .child(self.render_transport(cx))
             .child(
                 h_flex()
-                    .w(px(220.0))
+                    .w(px(260.0))
                     .gap_2()
                     .items_center()
+                    .justify_end()
                     .child(div().text_xs().text_color(muted_foreground).child(count))
                     // 变速时留一个角标：菜单关掉之后界面还得看得出当前不是原速。
                     .when((self.speed - 1.0).abs() > 0.001, |this| {
@@ -111,15 +116,7 @@ impl PlayerView {
                                 .text_xs()
                                 .child(format!("{:.2}×", self.speed)),
                         )
-                    }),
-            )
-            .child(self.render_transport(cx))
-            .child(
-                h_flex()
-                    .w(px(220.0))
-                    .gap_2()
-                    .items_center()
-                    .justify_end()
+                    })
                     .child(
                         Icon::new(if volume <= 0.001 {
                             IconName::VolumeX
@@ -149,10 +146,103 @@ impl PlayerView {
             .into_any_element()
     }
 
+    /// 左下角的当前曲目：小封面 + 曲名 + 歌手，点一下展开 / 收起正在播放面板。
+    fn render_now_playing_entry(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted;
+        let muted_foreground = theme.muted_foreground;
+        let border = theme.border;
+        let primary = theme.primary;
+        let open = self.now_playing_open;
+
+        let title = self
+            .playing
+            .as_ref()
+            .map(|track| track.title.clone())
+            .unwrap_or_else(|| "未在播放".into());
+        let artist = self
+            .playing
+            .as_ref()
+            .map(|track| {
+                if track.artist.is_empty() {
+                    track.album.clone()
+                } else {
+                    track.artist.clone()
+                }
+            })
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| "点这里看正在播放".into());
+
+        let cover: AnyElement = match &self.cover {
+            Some(image) => img(image.clone())
+                .size(px(40.0))
+                .flex_none()
+                .rounded_md()
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            None => div()
+                .size(px(40.0))
+                .flex_none()
+                .rounded_md()
+                .bg(muted)
+                .border_1()
+                .border_color(border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(IconName::Music)
+                        .size(px(18.0))
+                        .text_color(muted_foreground.opacity(0.65)),
+                )
+                .into_any_element(),
+        };
+
+        h_flex()
+            .id("now-playing-entry")
+            .test_support()
+            .w(px(260.0))
+            .flex_none()
+            .gap_2()
+            .items_center()
+            .px_1()
+            .py_1()
+            .rounded_md()
+            .cursor_pointer()
+            .when(open, |this| this.bg(primary.opacity(0.10)))
+            .hover(|this| this.bg(muted))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.now_playing_open = !this.now_playing_open;
+                cx.notify();
+            }))
+            .child(cover)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_sm()
+                            .truncate()
+                            .when(open, |this| this.text_color(primary))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(muted_foreground)
+                            .child(artist),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_transport(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted;
-        // 两套视图各有自己的引擎：时间线看 DAW，播放列表看播放器快照。
+        // 两套视图各有自己的引擎：时间线看 DAW，歌单看播放器快照。
         let playing = if self.mode == ViewMode::Timeline {
             self.daw.as_ref().is_some_and(|engine| engine.is_playing())
         } else {
@@ -222,24 +312,6 @@ impl PlayerView {
                     .ghost()
                     .icon(IconName::SkipForward)
                     .on_click(cx.listener(|this, _, window, cx| this.step(1, window, cx))),
-            )
-            .child(
-                // 排序是循环切换：默认（拖出来的顺序）→ 标题 → 艺人 → 时长 → 修改时间。
-                div()
-                    .id("sort")
-                    .test_support()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_xs()
-                    .hover(|this| this.bg(muted))
-                    .child(self.sort.label())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sort = this.sort.next();
-                        this.sync_queue();
-                        cx.notify();
-                    })),
             )
             .child(div().id("play-mode").test_support().child(mode_button))
             .into_any_element()

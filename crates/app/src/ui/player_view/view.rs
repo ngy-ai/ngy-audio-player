@@ -85,9 +85,13 @@ pub struct PlayerView {
 
     /// 播放方式：随机 / 列表循环 / 单曲循环 / 顺序播放，一个按钮循环切换。
     pub(super) play_mode: PlayMode,
-    /// 当前列表里可见的行：存的是 `tracks` 的下标，按显示顺序。
+    /// 当前歌单里可见的行：存的是 `tracks` 的下标，按显示顺序。
     pub(super) view: Vec<usize>,
+    /// 曲目表的排序方式与方向。表头点击时改这两个字段。
     pub(super) sort: SortKey,
+    pub(super) sort_desc: bool,
+    /// 右侧是不是正在显示「正在播放」面板。点左下角的当前曲目切换。
+    pub(super) now_playing_open: bool,
     /// 列表内搜索的关键字。空表示不过滤。
     pub(super) query: String,
     pub(super) has_ffmpeg: bool,
@@ -409,15 +413,10 @@ impl PlayerView {
             daw_recovery: false,
             device_retry_at: player_recovery.then_some(now),
             device_probe_at: now + Duration::from_secs(1),
-            playlists: vec![Playlist {
-                id: 1,
-                name: "列表 1".into(),
-                tracks: Vec::new(),
-                transient: false,
-            }],
+            playlists: vec![Playlist::new(1, "歌单 1".into(), false)],
             active: 0,
             playing: None,
-            // 编号只增不减：删掉「列表 2」再新建，不会冒出一个同名的列表。
+            // 编号只增不减：删掉「歌单 2」再新建，不会冒出一个同名的歌单。
             next_playlist_id: 2,
             snapshot: None,
             progress,
@@ -437,6 +436,8 @@ impl PlayerView {
             play_mode: PlayMode::All,
             view: Vec::new(),
             sort: SortKey::Manual,
+            sort_desc: false,
+            now_playing_open: false,
             query: String::new(),
             has_ffmpeg: ngy_audio_engine::has_ffmpeg(),
             dark,

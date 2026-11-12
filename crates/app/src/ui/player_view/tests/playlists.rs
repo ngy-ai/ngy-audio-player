@@ -1,4 +1,4 @@
-//! 播放列表：各自持曲、标签栏切换、新建与删除的对话框流程。
+//! 歌单：各自持曲、歌单栏切换、新建与删除的对话框流程。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,7 +14,7 @@ use gpui_kit::*;
 use core::prelude::v1::test;
 
 use super::super::view::PlayerView;
-use super::harness::{Harness, root_window, samples};
+use super::harness::{Harness, root_window, samples, window_with_view};
 
 #[gpui_kit::test]
 fn playlists_hold_their_own_tracks(cx: &mut TestAppContext) {
@@ -35,7 +35,7 @@ fn playlists_hold_their_own_tracks(cx: &mut TestAppContext) {
             let view = cx.new(|cx| PlayerView::new(window, cx));
             view.update(cx, |view, cx| {
                 view.add_paths(first_two, false, window, cx);
-                view.create_playlist("列表 2".into(), cx);
+                view.create_playlist("歌单 2".into(), cx);
                 view.add_paths(vec![third], false, window, cx);
             });
             *slot.borrow_mut() = Some(view.clone());
@@ -60,7 +60,7 @@ fn playlists_hold_their_own_tracks(cx: &mut TestAppContext) {
                 .collect::<Vec<_>>(),
         )
     });
-    assert_eq!(state.0, 2, "应当有两个播放列表");
+    assert_eq!(state.0, 2, "应当有两张歌单");
     assert_eq!(state.1, 1, "新建之后应当切到新列表");
     assert_eq!(state.2, vec![2, 1], "两个列表各管各的曲目");
 
@@ -76,9 +76,9 @@ fn playlists_hold_their_own_tracks(cx: &mut TestAppContext) {
             view.playlists[0].name.clone(),
         )
     });
-    assert_eq!(left.0, 1, "至少保留一个播放列表");
+    assert_eq!(left.0, 1, "至少保留一张歌单");
     assert_eq!(left.1, 0);
-    assert_eq!(left.2, "列表 2", "删掉列表 1 之后列表 2 应当还在");
+    assert_eq!(left.2, "歌单 2", "删掉歌单 1 之后歌单 2 应当还在");
 }
 
 #[gpui_kit::test]
@@ -129,7 +129,37 @@ fn playlist_bar_switches_and_adds_lists(cx: &mut TestAppContext) {
         (view.playlists.len(), view.playlists[0].name.clone())
     });
     assert_eq!(left.0, 1);
-    assert_eq!(left.1, "我的精选", "删掉列表 1 之后列表 2 应当还在");
+    assert_eq!(left.1, "我的精选", "删掉歌单 1 之后歌单 2 应当还在");
+}
+
+#[gpui_kit::test]
+fn the_current_track_entry_toggles_the_now_playing_panel(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    assert!(
+        !cx.update(|app| view.read(app).now_playing_open),
+        "默认先看歌单，正在播放面板是收着的"
+    );
+
+    // 左下角那块「现在在听什么」就是面板开关。
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("now-playing-entry", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(
+        cx.update(|app| view.read(app).now_playing_open),
+        "点当前曲目应当展开正在播放面板"
+    );
+
+    // 面板里的「返回歌单」把它收回去。
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("now-playing-back", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(!cx.update(|app| view.read(app).now_playing_open));
 }
 
 #[gpui_kit::test]
@@ -164,7 +194,7 @@ fn creating_a_playlist_asks_for_a_name(cx: &mut TestAppContext) {
         "没确认之前不该真的建列表"
     );
 
-    // 默认名已经填进输入框；直接确认就应该得到「列表 2」。
+    // 默认名已经填进输入框；直接确认就应该得到「歌单 2」。
     cx.update_window(handle.into(), |_, window, cx| {
         window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
         window.render_frame(cx);
@@ -180,7 +210,7 @@ fn creating_a_playlist_asks_for_a_name(cx: &mut TestAppContext) {
     });
     assert_eq!(
         names,
-        vec!["列表 1".to_string(), "列表 2".to_string()],
+        vec!["歌单 1".to_string(), "歌单 2".to_string()],
         "确认后应当按输入框里的名字新建列表"
     );
 }

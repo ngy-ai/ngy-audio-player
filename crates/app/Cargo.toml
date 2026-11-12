@@ -46,6 +46,10 @@ rfd = "0.15"
 # 音频内核读 cue 时已经用了同一个 crate（纯 Rust），不增加编译量。
 encoding_rs = "0.8"
 
+# 曲目表里的「添加时间」按本地时区显示。chrono 本来就在依赖树里（见 Cargo.lock），
+# 这里只是直接用它，不引入新的 crate。
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
 # 算 Windows UserChoice 的哈希：系统只在它校验通过时才认「默认程序」这条记录。
 # 纯 Rust，本来就在依赖树里（别的 crate 已经带进来了），不增加编译成本。
 md-5 = "0.10"

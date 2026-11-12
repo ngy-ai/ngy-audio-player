@@ -83,7 +83,7 @@ pub(super) fn menu_item(
     })
 }
 
-/// 把曲目送去另一个列表的两种方式：复制一份，或者挪走。
+/// 把曲目送去另一张歌单的两种方式：复制一份，或者挪走。
 #[derive(Clone, Copy)]
 pub(super) enum TrackTransfer {
     Add,
@@ -93,8 +93,8 @@ pub(super) enum TrackTransfer {
 impl TrackTransfer {
     fn label(self) -> &'static str {
         match self {
-            TrackTransfer::Add => "添加到列表",
-            TrackTransfer::Move => "移动到列表",
+            TrackTransfer::Add => "添加到歌单",
+            TrackTransfer::Move => "移动到歌单",
         }
     }
 
@@ -113,7 +113,7 @@ impl TrackTransfer {
     }
 }
 
-/// 「添加到列表 / 移动到列表」的子菜单：列出所有能接收第 `from` 首的列表。
+/// 「添加到歌单 / 移动到歌单」的子菜单：列出所有能接收第 `from` 首的歌单。
 ///
 /// 没有去处时摆一个灰项，而不是让整项消失——用户至少能看出功能在哪、为什么不能用。
 pub(super) fn playlist_submenu(

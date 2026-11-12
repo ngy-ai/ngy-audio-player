@@ -1,8 +1,11 @@
-//! 队列模型：播放列表、排序 / 循环方式，以及「哪些曲目算同一首」。
+//! 队列模型：歌单、排序 / 循环方式，以及「哪些曲目算同一首」。
 
+use std::cmp::Ordering;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
+use gpui_kit::Context;
 use gpui_kit::assets::IconName;
 
 use ngy_audio_engine::meta::TrackMeta;
@@ -10,16 +13,100 @@ use ngy_audio_engine::{QueueMode, Repeat};
 
 use super::view::PlayerView;
 
-/// 一个播放列表。
+/// 一张歌单。
 ///
-/// `id` 只做内部标识：异步探测标签回来时要靠它找回「当初加入的那个列表」，
-/// 用户中途切换 / 删除列表时不会把标签写到别的列表里。
+/// `id` 只做内部标识：异步探测标签回来时要靠它找回「当初加入的那个歌单」，
+/// 用户中途切换 / 删除歌单时不会把标签写到别的歌单里。
 pub(super) struct Playlist {
     pub(super) id: u64,
     pub(super) name: String,
     pub(super) tracks: Vec<Arc<TrackMeta>>,
+    /// 与 `tracks` 一一对应：每首曲目进入这张歌单的时刻。
+    ///
+    /// 记在歌单上而不是 `TrackMeta` 里：同一份文件可以在两张歌单里、加入时间
+    /// 各不相同，而 `crates/audio` 是引擎层，不该认识「歌单」这个概念。
+    /// 旧库文件没有这项记录，对应位置是 `None`，显示时退回文件修改时间。
+    pub(super) added: Vec<Option<SystemTime>>,
     /// 「外部打开」：由双击 / 命令行交进来，进程退出即丢，不写进库文件。
     pub(super) transient: bool,
+}
+
+impl Playlist {
+    pub(super) fn new(id: u64, name: String, transient: bool) -> Self {
+        Self {
+            id,
+            name,
+            tracks: Vec::new(),
+            added: Vec::new(),
+            transient,
+        }
+    }
+
+    /// 追加一首，加入时刻记为现在。
+    pub(super) fn push_now(&mut self, track: Arc<TrackMeta>) {
+        self.push_at(track, Some(SystemTime::now()));
+    }
+
+    /// 追加一首，并保留它原来的加入时刻（歌单之间移动曲目时用）。
+    pub(super) fn push_at(&mut self, track: Arc<TrackMeta>, added: Option<SystemTime>) {
+        // 记录比曲目短时先补齐：宁可把老曲目当成「刚加入」，也不能让时间串位。
+        self.pad_added();
+        self.tracks.push(track);
+        self.added.push(added);
+    }
+
+    pub(super) fn remove_at(&mut self, index: usize) -> Option<Arc<TrackMeta>> {
+        if index >= self.tracks.len() {
+            return None;
+        }
+        if index < self.added.len() {
+            self.added.remove(index);
+        }
+        Some(self.tracks.remove(index))
+    }
+
+    /// 按条件筛掉曲目；加入时间跟着一起走。
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(&Arc<TrackMeta>) -> bool) {
+        self.pad_added();
+        let tracks = std::mem::take(&mut self.tracks);
+        let mut added = std::mem::take(&mut self.added).into_iter();
+        for track in tracks {
+            let stamp = added.next().flatten();
+            if keep(&track) {
+                self.tracks.push(track);
+                self.added.push(stamp);
+            }
+        }
+    }
+
+    /// 拖动换序：曲目和它的加入时间一起挪。
+    pub(super) fn move_track(&mut self, from: usize, to: usize) {
+        if from >= self.tracks.len() || to >= self.tracks.len() || from == to {
+            return;
+        }
+        self.pad_added();
+        let track = self.tracks.remove(from);
+        self.tracks.insert(to, track);
+        let stamp = self.added.remove(from);
+        self.added.insert(to, stamp);
+    }
+
+    /// 第 `index` 首的加入时间。没有记录（旧库文件）时退回文件修改时间。
+    pub(super) fn added_at(&self, index: usize) -> Option<SystemTime> {
+        self.added
+            .get(index)
+            .copied()
+            .flatten()
+            .or_else(|| self.tracks.get(index)?.modified)
+    }
+
+    /// 让 `added` 与 `tracks` 等长。构造路径可能只填了曲目（旧库文件、测试），
+    /// 一旦按下标改列表就必须先补齐，否则时间会整体错位。
+    fn pad_added(&mut self) {
+        while self.added.len() < self.tracks.len() {
+            self.added.push(None);
+        }
+    }
 }
 
 /// 播放方式：随机 / 列表循环 / 单曲循环 / 顺序播放。
@@ -79,34 +166,55 @@ impl PlayMode {
     }
 }
 
-/// 列表排序方式。`Manual` 是用户拖出来的顺序。
+/// 曲目表的排序方式。`Manual` 是用户拖出来的顺序，也是表头没被点过时的默认值。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SortKey {
     Manual,
     Title,
     Artist,
     Duration,
-    Modified,
+    Added,
 }
 
 impl SortKey {
-    pub(super) fn next(self) -> Self {
+    /// 表头列（顺序即表格里的列顺序）。序号列不参与排序，所以不在这里。
+    pub(super) const COLUMNS: [SortKey; 4] = [
+        SortKey::Title,
+        SortKey::Artist,
+        SortKey::Duration,
+        SortKey::Added,
+    ];
+
+    /// 列名。同一个名字也用在「点这列排序」的提示里。
+    pub(super) fn column(self) -> &'static str {
         match self {
-            SortKey::Manual => SortKey::Title,
-            SortKey::Title => SortKey::Artist,
-            SortKey::Artist => SortKey::Duration,
-            SortKey::Duration => SortKey::Modified,
-            SortKey::Modified => SortKey::Manual,
+            SortKey::Manual => "默认",
+            SortKey::Title => "歌曲名称",
+            SortKey::Artist => "歌手",
+            SortKey::Duration => "时长",
+            SortKey::Added => "添加时间",
         }
     }
 
-    pub(super) fn label(self) -> &'static str {
+    /// 表头元素 id 的后缀：测试与主题样式都靠它认出是哪一列。
+    pub(super) fn slug(self) -> &'static str {
         match self {
-            SortKey::Manual => "排序：默认",
-            SortKey::Title => "排序：标题",
-            SortKey::Artist => "排序：艺人",
-            SortKey::Duration => "排序：时长",
-            SortKey::Modified => "排序：修改时间",
+            SortKey::Manual => "manual",
+            SortKey::Title => "title",
+            SortKey::Artist => "artist",
+            SortKey::Duration => "duration",
+            SortKey::Added => "added",
+        }
+    }
+
+    /// 点击表头：点的是当前列就翻转方向，换一列就从这列的习惯方向开始。
+    ///
+    /// 时长和添加时间习惯上「大的在前」（新的、长的先看到），其余按升序。
+    pub(super) fn toggled(self, current: SortKey, desc: bool) -> (SortKey, bool) {
+        if self == current {
+            (self, !desc)
+        } else {
+            (self, matches!(self, SortKey::Duration | SortKey::Added))
         }
     }
 }
@@ -146,26 +254,62 @@ pub(super) fn track_matches(track: &TrackMeta, needle: &str) -> bool {
         || track.album.to_lowercase().contains(needle)
 }
 
+/// 可缺失排序键的比较：没有值的一律排最后，方向只影响有值的相对顺序。
+///
+/// 直接用 `Option` 的比较会让「读不到时间」的曲目在升序时抢到最前面，
+/// 看起来像坏数据插在列表头上。
+fn order_optional<T: Ord>(left: Option<T>, right: Option<T>, desc: bool) -> Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            let order = left.cmp(&right);
+            if desc { order.reverse() } else { order }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
 impl PlayerView {
-    /// 重算可见行。列表增删、标签回填、排序方式或搜索关键字变化之后都要调一次。
+    /// 点表头排序。排序方式变了，可见行和播放队列都得跟着重算。
+    pub(super) fn sort_by_column(&mut self, key: SortKey, cx: &mut Context<Self>) {
+        let (sort, desc) = key.toggled(self.sort, self.sort_desc);
+        self.sort = sort;
+        self.sort_desc = desc;
+        self.sync_queue();
+        cx.notify();
+    }
+
+    /// 重算可见行。歌单增删、标签回填、排序方式或搜索关键字变化之后都要调一次。
     ///
     /// `view` 存的是 `tracks` 的下标：**行号（可见位置）和真实下标从此是两回事**，
     /// 渲染和播放用行号，增删改重排用真实下标。搜索是在这里做的一次过滤，
     /// 所以过滤后的列表同时也是播放队列。
     pub(super) fn refresh_view(&mut self) {
-        let tracks = &self.playlists[self.active].tracks;
+        self.view = self.compute_view();
+    }
+
+    /// 过滤 + 排序的结果。单独拆出来是因为它只读状态，
+    /// 算完再一次性赋给 `view`，避免借着一份歌单的同时又要改 `self`。
+    fn compute_view(&self) -> Vec<usize> {
+        let desc = self.sort_desc;
+        let Some(playlist) = self.playlists.get(self.active) else {
+            return Vec::new();
+        };
+        let tracks = &playlist.tracks;
         let needle = self.query.trim().to_lowercase();
         let mut view: Vec<usize> = (0..tracks.len())
             .filter(|index| track_matches(&tracks[*index], &needle))
             .collect();
+        let added = |index: usize| playlist.added_at(index);
         match self.sort {
             SortKey::Manual => {}
             SortKey::Title => view.sort_by(|a, b| {
-                tracks[*a]
+                let order = tracks[*a]
                     .title
                     .to_lowercase()
-                    .cmp(&tracks[*b].title.to_lowercase())
-                    .then(a.cmp(b))
+                    .cmp(&tracks[*b].title.to_lowercase());
+                if desc { order.reverse() } else { order }
             }),
             SortKey::Artist => view.sort_by(|a, b| {
                 let key = |index: usize| {
@@ -176,14 +320,18 @@ impl PlayerView {
                         track.title.to_lowercase(),
                     )
                 };
-                key(*a).cmp(&key(*b))
+                let order = key(*a).cmp(&key(*b));
+                if desc { order.reverse() } else { order }
             }),
-            SortKey::Duration => view.sort_by_key(|index| tracks[*index].duration),
-            // 新改过的排前面：找刚拖进来 / 刚编辑过的文件最省事。
-            // 读不到时间的（`None`）自然落到末尾；sort_by 稳定，同一时间的保持原顺序。
-            SortKey::Modified => view.sort_by(|a, b| tracks[*b].modified.cmp(&tracks[*a].modified)),
+            SortKey::Duration => {
+                view.sort_by(|a, b| order_optional(tracks[*a].duration, tracks[*b].duration, desc))
+            }
+            // 添加时间：默认新的在前，和「刚拖进来的看得到」一致。
+            SortKey::Added => {
+                view.sort_by(|a, b| order_optional(added(*a), added(*b), desc));
+            }
         }
-        self.view = view;
+        view
     }
 
     /// 按显示顺序取出可见曲目。队列就是「用户看到的这一份」。
@@ -196,9 +344,9 @@ impl PlayerView {
             .collect()
     }
 
-    /// 列表增删 / 重排 / 排序方式变化之后同步给引擎。
+    /// 歌单增删 / 重排 / 排序方式变化之后同步给引擎。
     ///
-    /// 顺手重算可见行：所有改动列表的地方本来就要调这个函数，把刷新挂在这里
+    /// 顺手重算可见行：所有改动歌单的地方本来就要调这个函数，把刷新挂在这里
     /// 就不会漏掉某一处（漏一处的表现是「列表里少了一行」这种难查的问题）。
     pub(super) fn sync_queue(&mut self) {
         self.refresh_view();

@@ -1,10 +1,10 @@
-//! 播放列表持久化：恢复、文本往返、分轨时间窗、越界下标。
+//! 歌单持久化：恢复、文本往返、分轨时间窗、加入时间、越界下标。
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use gpui_kit::TestAppContext;
 use gpui_kit::*;
@@ -32,22 +32,19 @@ fn playlists_are_restored_from_disk(cx: &mut TestAppContext) {
     let path = dir.join("library.txt");
 
     // 造一份「上次退出时」的列表，然后从一个全新的视图里恢复。
+    let playlist = |id: u64, name: &str, paths: &[&str]| {
+        let mut list = Playlist::new(id, name.into(), false);
+        for path in paths {
+            list.push_at(
+                Arc::new(TrackMeta::placeholder(Path::new(path))),
+                Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+            );
+        }
+        list
+    };
     let playlists = [
-        Playlist {
-            id: 1,
-            name: "通勤".into(),
-            tracks: vec![Arc::new(TrackMeta::placeholder(Path::new("a.mp3")))],
-            transient: false,
-        },
-        Playlist {
-            id: 2,
-            name: "夜里".into(),
-            tracks: vec![
-                Arc::new(TrackMeta::placeholder(Path::new("b.flac"))),
-                Arc::new(TrackMeta::placeholder(Path::new("c.wav"))),
-            ],
-            transient: false,
-        },
+        playlist(1, "通勤", &["a.mp3"]),
+        playlist(2, "夜里", &["b.flac", "c.wav"]),
     ];
     let lists: Vec<&Playlist> = playlists.iter().collect();
     write_library(&path, &lists, 1).expect("应当能写进临时目录");
@@ -111,19 +108,21 @@ fn playlists_are_restored_from_disk(cx: &mut TestAppContext) {
 
 #[test]
 fn library_text_round_trips_names_and_paths() {
-    let playlist = |name: &str, paths: &[&str]| Playlist {
-        id: 1,
-        name: name.into(),
-        tracks: paths
-            .iter()
-            .map(|path| Arc::new(TrackMeta::placeholder(Path::new(path))))
-            .collect(),
-        transient: false,
+    let added = UNIX_EPOCH + Duration::from_millis(1_700_000_123_456);
+    let playlist = |name: &str, paths: &[&str]| {
+        let mut list = Playlist::new(1, name.into(), false);
+        for path in paths {
+            list.push_at(
+                Arc::new(TrackMeta::placeholder(Path::new(path))),
+                Some(added),
+            );
+        }
+        list
     };
 
     // 名字里带制表符 / 换行 / 反斜杠，路径里带 Windows 盘符：都是真实会遇到的。
     let first = playlist("夜里的\t歌\n单", &[r"C:\音乐\一 - 二.flac", "/tmp/三.mp3"]);
-    let second = playlist("空列表", &[]);
+    let second = playlist("空歌单", &[]);
     let text = serialize_library(&[&first, &second], 1);
     let saved = parse_library(&text).expect("应当能解回来");
 
@@ -136,14 +135,16 @@ fn library_text_round_trips_names_and_paths() {
             SavedTrack {
                 path: PathBuf::from(r"C:\音乐\一 - 二.flac"),
                 window: None,
+                added: Some(added),
             },
             SavedTrack {
                 path: PathBuf::from("/tmp/三.mp3"),
                 window: None,
+                added: Some(added),
             }
         ]
     );
-    assert_eq!(saved.playlists[1].0, "空列表");
+    assert_eq!(saved.playlists[1].0, "空歌单");
     assert!(saved.playlists[1].1.is_empty());
 }
 
@@ -156,25 +157,38 @@ fn library_keeps_cue_time_windows() {
     let mut meta = TrackMeta::placeholder(Path::new("/tmp/album.flac"));
     meta.window = Some(window);
     meta.duration = Some(window.len());
-    let playlist = Playlist {
-        id: 1,
-        name: "整轨".into(),
-        tracks: vec![Arc::new(meta)],
-        transient: false,
-    };
+    let mut playlist = Playlist::new(1, "整轨".into(), false);
+    playlist.push_at(Arc::new(meta), None);
 
     let saved = parse_library(&serialize_library(&[&playlist], 0)).expect("应当能解回来");
     assert_eq!(saved.playlists[0].1[0].window, Some(window));
+    assert_eq!(
+        saved.playlists[0].1[0].added, None,
+        "没有记录的加入时间为空"
+    );
+}
+
+#[test]
+fn library_reads_version_2_without_added_time() {
+    // 老库文件没有「加入时间」这一列，读回后留空（显示时退回文件修改时间）。
+    let old =
+        "version 2\nactive 0\nlist\t旧歌单\ntrack\t/tmp/a.mp3\ntrack\t/tmp/b.flac\t1000\t2500\n";
+    let saved = parse_library(old).expect("老格式也要能读");
+    assert_eq!(saved.playlists[0].1.len(), 2);
+    assert_eq!(saved.playlists[0].1[0].added, None);
+    assert_eq!(saved.playlists[0].1[0].window, None);
+    assert_eq!(
+        saved.playlists[0].1[1].window,
+        Some(TimeWindow {
+            start: Duration::from_millis(1_000),
+            end: Duration::from_millis(2_500),
+        })
+    );
 }
 
 #[test]
 fn library_active_index_is_clamped() {
-    let playlist = |name: &str| Playlist {
-        id: 1,
-        name: name.into(),
-        tracks: Vec::new(),
-        transient: false,
-    };
+    let playlist = |name: &str| Playlist::new(1, name.into(), false);
     let (a, b) = (playlist("A"), playlist("B"));
     let text = serialize_library(&[&a, &b], 9);
     assert_eq!(

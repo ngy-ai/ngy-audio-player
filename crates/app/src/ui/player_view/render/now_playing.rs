@@ -203,28 +203,68 @@ impl PlayerView {
                     .child(line)
             }));
 
-        h_flex()
+        // 这一页是从左下角的当前曲目点开的，所以顶上留一个回到歌单的出口。
+        v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .items_center()
-            .justify_center()
-            .gap_8()
-            .px_8()
-            .child(cover_element)
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .max_w(px(440.0))
-                    .items_center()
+                h_flex()
+                    .flex_none()
+                    .h(px(44.0))
+                    .px_6()
                     .gap_3()
-                    .py_6()
-                    // 标题在顶部、频谱在底部，中间整块留给歌词。
-                    .child(title_block)
-                    .child(self.render_lyrics(cx))
-                    .child(spectrum_block),
+                    .items_center()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .id("now-playing-back")
+                            .test_support()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .text_xs()
+                            .cursor_pointer()
+                            .text_color(muted_foreground)
+                            .hover(|this| this.bg(muted))
+                            .child("‹ 返回歌单")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.now_playing_open = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_foreground)
+                            .child("正在播放"),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .items_center()
+                    .justify_center()
+                    .gap_8()
+                    .px_8()
+                    .child(cover_element)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .max_w(px(440.0))
+                            .items_center()
+                            .gap_3()
+                            .py_6()
+                            // 标题在顶部、频谱在底部，中间整块留给歌词。
+                            .child(title_block)
+                            .child(self.render_lyrics(cx))
+                            .child(spectrum_block),
+                    ),
             )
             .into_any_element()
     }

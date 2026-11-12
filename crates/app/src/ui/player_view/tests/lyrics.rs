@@ -61,10 +61,12 @@ fn sidecar_lyrics_follow_the_current_track(cx: &mut TestAppContext) {
 
     cx.update(|app| {
         view.update(app, |view, cx| {
-            // 测试不要碰真实的播放列表文件。
+            // 测试不要碰真实的歌单文件。
             view.library_path = None;
             view.playing = Some(track.clone());
             view.open_lyrics(&track, cx);
+            // 歌词只在右侧的正在播放面板里画，默认收着，这里先点开。
+            view.now_playing_open = true;
         });
     });
     cx.run_until_parked();
