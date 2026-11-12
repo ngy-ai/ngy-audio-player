@@ -119,6 +119,11 @@ pub struct Shared {
     loop_epoch: AtomicU64,
     loop_start_ms: AtomicU64,
     loop_end_ms: AtomicU64,
+    /// A/B 重复区间（毫秒）。播放器专用：解码线程每轮读一次，越过 B 就从 A 重来。
+    /// `start >= end` 表示没开启，读写同样用 epoch 卡半截区间。
+    ab_epoch: AtomicU64,
+    ab_start_ms: AtomicU64,
+    ab_end_ms: AtomicU64,
     /// 音量，存的是 f32 的位模式。
     pub volume_bits: AtomicU32,
     /// 播放速度（1.0 = 原速），f32 位模式。位置时钟按它缩放。
@@ -183,6 +188,9 @@ impl Shared {
             loop_epoch: AtomicU64::new(0),
             loop_start_ms: AtomicU64::new(0),
             loop_end_ms: AtomicU64::new(0),
+            ab_epoch: AtomicU64::new(0),
+            ab_start_ms: AtomicU64::new(0),
+            ab_end_ms: AtomicU64::new(0),
             volume_bits: AtomicU32::new(0.8f32.to_bits()),
             speed_bits: AtomicU32::new(1.0f32.to_bits()),
             finished_serial: AtomicU64::new(0),
@@ -376,6 +384,41 @@ impl Shared {
         self.seek_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// A/B 重复区间至少要有这么长（毫秒）。
+    ///
+    /// 太短的区间只会让解码线程不停 seek，听感是一段嗡嗡声，不如按「没开」处理。
+    const MIN_AB_LOOP_MS: u64 = 100;
+
+    /// 设置 A/B 重复区间（秒）；`None` 关闭。区间不合法时按关闭处理。
+    pub fn set_ab_loop(&self, range: Option<(f64, f64)>) {
+        let (start, end) = range.unwrap_or((0.0, 0.0));
+        let start = (start.max(0.0) * 1000.0).round() as u64;
+        let end = (end.max(0.0) * 1000.0).round() as u64;
+        let (start, end) = if end >= start + Self::MIN_AB_LOOP_MS {
+            (start, end)
+        } else {
+            (0, 0)
+        };
+        self.ab_epoch.fetch_add(1, Ordering::AcqRel);
+        self.ab_start_ms.store(start, Ordering::Relaxed);
+        self.ab_end_ms.store(end, Ordering::Relaxed);
+        self.ab_epoch.fetch_add(1, Ordering::Release);
+    }
+
+    /// 当前的 A/B 区间（秒）。解码线程每轮读一次，没有开启时返回 `None`。
+    pub fn ab_loop(&self) -> Option<(f64, f64)> {
+        let epoch = self.ab_epoch.load(Ordering::Acquire);
+        if epoch & 1 == 1 {
+            return None;
+        }
+        let start = self.ab_start_ms.load(Ordering::Relaxed);
+        let end = self.ab_end_ms.load(Ordering::Relaxed);
+        if self.ab_epoch.load(Ordering::Acquire) != epoch || start >= end {
+            return None;
+        }
+        Some((start as f64 / 1000.0, end as f64 / 1000.0))
+    }
+
     /// 只把时钟原点挪到 `seconds`，不换 epoch。
     ///
     /// 切 take 时输出回调在淡出结束的那一帧调用：旧队列已经倒掉，接下来的样本
@@ -491,6 +534,8 @@ impl Shared {
             .filter(|probed| probed.path == track.path)
             .unwrap_or(track);
         self.clear_error();
+        // A/B 点属于具体某一首：换曲之后旧区间只会把新歌切成奇怪的一段。
+        self.set_ab_loop(None);
         self.active.store(false, Ordering::Relaxed);
         self.paused.store(false, Ordering::Relaxed);
         self.ended.store(false, Ordering::Relaxed);
@@ -559,6 +604,7 @@ impl Shared {
     /// 这条路径只换「接下来往缓冲里写什么」，不该让输出停一下。
     pub(crate) fn begin_seamless_load(&self, track: std::sync::Arc<TrackMeta>) {
         self.clear_error();
+        self.set_ab_loop(None);
         self.ended.store(false, Ordering::Relaxed);
         self.set_state(1);
         if let Ok(mut slot) = self.track.lock() {
@@ -679,6 +725,25 @@ mod tests {
 
         shared.set_loop_range(None);
         assert_eq!(shared.loop_position_ms(11_000), 11_000);
+    }
+
+    #[test]
+    fn ab_loop_round_trips_and_rejects_degenerate_ranges() {
+        let shared = Shared::new("test".into());
+        assert_eq!(shared.ab_loop(), None);
+
+        shared.set_ab_loop(Some((2.5, 9.0)));
+        assert_eq!(shared.ab_loop(), Some((2.5, 9.0)));
+
+        // B 不在 A 后面（或区间太短）时按「没开」处理，免得解码线程反复 seek。
+        shared.set_ab_loop(Some((9.0, 2.5)));
+        assert_eq!(shared.ab_loop(), None);
+        shared.set_ab_loop(Some((3.0, 3.02)));
+        assert_eq!(shared.ab_loop(), None);
+
+        shared.set_ab_loop(Some((1.0, 4.0)));
+        shared.set_ab_loop(None);
+        assert_eq!(shared.ab_loop(), None);
     }
 
     #[test]

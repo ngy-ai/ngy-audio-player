@@ -237,6 +237,13 @@ impl Player {
         &self.shared.fx
     }
 
+    /// A/B 重复：把 `start..end`（秒）当循环区间，播到 B 就从 A 重来；`None` 关闭。
+    ///
+    /// 只写共享原子量，不经过解码线程：它每轮都会读一次，区间立刻生效。
+    pub fn set_ab_loop(&self, range: Option<(f64, f64)>) {
+        self.shared.set_ab_loop(range);
+    }
+
     /// 变速播放。改变的是重采样比例，音调会跟着变（不是时间伸缩）。
     pub fn set_speed(&self, speed: f32) {
         let _ = self.command_tx.send(Command::SetSpeed(speed));

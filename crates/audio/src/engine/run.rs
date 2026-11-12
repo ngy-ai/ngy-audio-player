@@ -34,6 +34,36 @@ fn flush_and_wait(shared: &Shared) {
     }
 }
 
+/// 把解码游标挪到 `seconds`，并丢掉缓冲里压着的旧位置音频。
+///
+/// 手动 seek 与 A/B 重复共用这一条路径：缓冲里压着最多两秒的旧数据，不丢掉的话
+/// 跳回去以后还要先听完它们，听起来像「按下去了没反应」。
+fn seek_session(shared: &Shared, session: &mut Session, seconds: f64) -> bool {
+    let seconds = seconds.max(0.0);
+    match session.decoder.seek(Duration::from_secs_f64(seconds)) {
+        Ok(()) => {
+            if let Some(resampler) = session.resampler.as_mut() {
+                resampler.reset();
+            }
+            if let Some(stretch) = session.stretch.as_mut() {
+                stretch.reset();
+            }
+            session.finished = false;
+            session.drain_deadline = None;
+            session.pending.clear();
+            shared.clear_error();
+            shared.seek_to(seconds);
+            flush_and_wait(shared);
+            true
+        }
+        Err(error) => {
+            // seek 失败不该静默地继续：用户听到的是「位置没动」，得知道为什么。
+            shared.set_error(format!("跳转失败：{error:#}"));
+            false
+        }
+    }
+}
+
 pub(super) fn decode_loop(
     shared: Arc<Shared>,
     commands: Receiver<Command>,
@@ -176,29 +206,7 @@ pub(super) fn decode_loop(
                         session = start_session(&shared, track, target_rate, speed);
                     }
                     if let Some(session) = session.as_mut() {
-                        let to = Duration::from_secs_f64(seconds);
-                        match session.decoder.seek(to) {
-                            Ok(()) => {
-                                if let Some(resampler) = session.resampler.as_mut() {
-                                    resampler.reset();
-                                }
-                                if let Some(stretch) = session.stretch.as_mut() {
-                                    stretch.reset();
-                                }
-                                session.finished = false;
-                                session.drain_deadline = None;
-                                session.pending.clear();
-                                // seek 之前缓冲里还压着最多两秒的「旧位置」音频，
-                                // 不丢掉的话，松手以后要过一会儿才听到新位置的声音。
-                                shared.clear_error();
-                                shared.seek_to(seconds);
-                                flush_and_wait(&shared);
-                            }
-                            Err(error) => {
-                                // seek 失败不该停掉播放：继续从当前位置放，但要让用户知道。
-                                shared.set_error(format!("跳转失败：{error:#}"));
-                            }
-                        }
+                        seek_session(&shared, session, seconds);
                     }
                 }
                 Command::RestartOutput {
@@ -281,6 +289,19 @@ pub(super) fn decode_loop(
         if shared.paused.load(std::sync::atomic::Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(12));
             continue;
+        }
+
+        // —— 2.5 A/B 重复：播到 B 就回到 A ——
+        //
+        // 在这里判而不是靠界面的定时器：解码线程几毫秒一轮，越过 B 的那点溢出
+        // 听不出来，换成 80 ms 的界面刷新则会明显多放一截。缓冲里越过去的样本
+        // 由 `seek_session` 的 flush 丢掉，所以听到的仍然是 A..B。
+        if let Some((start, end)) = shared.ab_loop()
+            && shared.position_seconds() >= end
+            && !seek_session(&shared, active, start)
+        {
+            // 跳不回去就别再试：每轮都 seek 一次只会把错误刷屏。
+            shared.set_ab_loop(None);
         }
 
         // —— 3. 解码完毕：缓冲里还压着尾巴，趁这段时间把下一首读好 ——
