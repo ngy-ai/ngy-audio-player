@@ -1,4 +1,6 @@
 /target
+# 内置 ffmpeg 的二进制体积太大，按需下载，不进版本库（见 scripts/fetch-ffmpeg.ps1）。
+/vendor/ffmpeg/
 /testdata/*.wav
 /testdata/*.mp3
 /testdata/*.flac

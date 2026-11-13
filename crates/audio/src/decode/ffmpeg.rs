@@ -36,6 +36,14 @@ pub fn ffmpeg_path() -> Option<&'static Path> {
             if let Some(explicit) = std::env::var_os("NGY_AUDIO_FFMPEG") {
                 candidates.push(PathBuf::from(explicit));
             }
+            // 内置那份排在最前：发布包承诺「装完即可播放」，不该让用户机器上
+            // 碰巧装过的旧 ffmpeg（甚至一个残缺的构建）决定我们能不能播。
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(dir) = exe.parent()
+            {
+                candidates.extend(bundled_candidates(dir));
+            }
+            // 以下都是**兜底**，只为开发期 `cargo run`（没有内置二进制）能用。
             // PATH 里的每一个目录。
             if let Some(path) = std::env::var_os("PATH") {
                 for dir in std::env::split_paths(&path) {
@@ -121,6 +129,19 @@ fn exe_name() -> &'static str {
     } else {
         "ffmpeg"
     }
+}
+
+/// 和主程序放在一起的 ffmpeg —— 发布包里内置的那份。
+///
+/// 三种布局都认：exe 同目录（`cargo build --release` 的复制目标）、`ffmpeg/`
+/// 子目录（安装器把二进制和资源分开时常见）、macOS `.app` 的 `Contents/Resources`。
+fn bundled_candidates(exe_dir: &Path) -> Vec<PathBuf> {
+    let name = exe_name();
+    let mut candidates = vec![exe_dir.join(name), exe_dir.join("ffmpeg").join(name)];
+    if cfg!(target_os = "macos") {
+        candidates.push(exe_dir.join("../Resources").join(name));
+    }
+    candidates
 }
 
 /// 真跑一次 `-version`：同名文件不代表能执行（权限、架构不符、AppLocker 都会挡）。
@@ -391,4 +412,24 @@ pub(crate) fn ffprobe_path() -> Option<PathBuf> {
     };
     let probe = ffmpeg.with_file_name(name);
     probe.is_file().then_some(probe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 内置那份排在兜底路径最前面：发布包不该被用户机器上的旧 ffmpeg 抢先。
+    #[test]
+    fn bundled_binary_is_looked_up_next_to_the_executable() {
+        let dir = Path::new("C:/app");
+        let candidates = bundled_candidates(dir);
+        assert_eq!(candidates[0], dir.join(exe_name()));
+        for candidate in &candidates {
+            assert_eq!(
+                candidate.file_name().and_then(|name| name.to_str()),
+                Some(exe_name()),
+                "{candidate:?}"
+            );
+        }
+    }
 }

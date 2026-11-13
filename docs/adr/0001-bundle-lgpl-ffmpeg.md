@@ -23,3 +23,18 @@ AC-3、DTS、AMR 全部依赖系统 ffmpeg。项目要公开分发，承诺装�
 - 子进程的异常退出成为「播对」的一部分：现有 seek 就是杀进程重启，
   内置化之后 ffmpeg 崩溃会变成用户可见的 bug，需要按 bug 而不是按边缘情况对待。
 - 用户自带的 ffmpeg 仍然优先（环境变量 `NGY_AUDIO_FFMPEG`、PATH），内置那份只是兜底。
+
+## 2026-11 修订：内置优先
+
+「用户自带的优先」在实践中是错的：用户机器上可能躺着一个缺 dll、版本过旧或
+不带 libmodplug 的 ffmpeg，于是同一个文件在别人的机器上能播、在这台不能播。
+现在查找顺序改为 `NGY_AUDIO_FFMPEG` → **exe 同目录的内置那份** → PATH 与常见
+目录。PATH 只在没有内置时兜底，也就是开发期 `cargo run`。
+
+落地方式：
+
+- `scripts/fetch-ffmpeg.ps1` 下载 LGPL 静态构建（静态很重要：dll 版复制到别处
+  就跑不起来）到 `vendor/ffmpeg/<平台>/`，该目录不入库。
+- `crates/app/build.rs` 在 release 构建时把里面的 `ffmpeg`（有 `ffprobe` 就一并）
+  与许可文本复制到 `target/release/`，缺失只警告不中断。
+- 发布时把 `target/release/` 整个打包即可，用户不需要装 ffmpeg。

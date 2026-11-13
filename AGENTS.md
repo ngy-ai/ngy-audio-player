@@ -28,6 +28,7 @@ crates/daw/             多轨工程内核：project、engine（混音 / 传输 
 crates/daw/tests/       工程的端到端测试：离线渲染、自动化、重定位、真机播放 / 录音
 testdata/               测试样本，音频文件不入库（见 testdata/README.md）
 scripts/shot.py         Windows 窗口截图 / 点击辅助脚本
+scripts/fetch-ffmpeg.ps1 把内置 ffmpeg 下到 vendor/ffmpeg/（发布构建用）
 docs/                   设计说明、ADR（`docs/adr/`）与截图等文档资源
 ```
 
@@ -39,7 +40,7 @@ docs/                   设计说明、ADR（`docs/adr/`）与截图等文档资
 ```bash
 cargo run --release                  # 空界面，拖文件进去（等价 -p ngy-audio-player）
 cargo run --release -- a.mp3 b.flac  # 直接播放
-cargo build --release
+cargo build --release                # 会把 vendor/ffmpeg 里的 ffmpeg 复制到 target/release
 cargo test --workspace
 cargo test -p ngy-audio-player
 cargo test -p ngy-audio-engine
