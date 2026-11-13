@@ -1,11 +1,12 @@
-//! 主视图：播放列表、正在播放、传输控制。
+//! 主视图：歌单、播放列表、正在播放、传输控制。
 //!
 //! 拆成「状态 → 动作 → 渲染」三层：
 //!
 //! - `view` 持有 [`PlayerView`] 的字段与定时刷新；
-//! - `queue` / `playback` / `import` / `tracks` / `playlists` / `dialogs` /
-//!   `library` / `file_picker` / `file_assoc` / `lyrics` / `menu` /
-//!   `automation_write` 各自管一类动作；`automation` 管曲线子轨道的绘制与编辑；
+//! - `queue` / `playqueue` / `playback` / `import` / `tracks` / `batch` /
+//!   `playlists` / `dialogs` / `library` / `file_picker` / `file_assoc` /
+//!   `lyrics` / `menu` / `automation_write` 各自管一类动作；
+//!   `automation` 管曲线子轨道的绘制与编辑；
 //!   `timeline_markers` 管标记带的绘制、命中与增删改；
 //! - `render` 只负责把状态画出来，不修改状态；
 //! - `seek` / `settings` 是没有视图依赖的纯工具。
@@ -13,6 +14,7 @@
 mod ab_loop;
 mod automation;
 mod automation_write;
+mod batch;
 mod collect;
 mod convert;
 mod device_recovery;
@@ -30,6 +32,7 @@ mod menu;
 mod mixer;
 mod playback;
 mod playlists;
+mod playqueue;
 mod plugin_scan;
 mod project_recovery;
 mod queue;

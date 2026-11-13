@@ -259,6 +259,6 @@ impl PlayerView {
         for (list_id, entries) in probes {
             self.probe_tracks(list_id, entries, cx);
         }
-        self.sync_queue();
+        self.refresh_view();
     }
 }

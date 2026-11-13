@@ -62,7 +62,7 @@ fn long_playlist_only_renders_visible_rows(cx: &mut TestAppContext) {
                     })
                     .collect();
                 view.refresh_view();
-                view.sync_queue();
+                view.refresh_view();
                 cx.notify();
             });
             *slot.borrow_mut() = Some(view.clone());
@@ -289,10 +289,10 @@ fn deleting_a_track_file_clears_it_from_every_list(cx: &mut TestAppContext) {
             view.update(cx, |view, cx| {
                 let track = Arc::new(TrackMeta::placeholder(&path));
                 view.playlists[0].tracks = vec![track.clone()];
-                view.sync_queue();
+                view.refresh_view();
                 view.create_playlist("另一张".into(), cx);
                 view.playlists[1].tracks = vec![track];
-                view.sync_queue();
+                view.refresh_view();
                 view.switch_playlist(0, cx);
             });
             *slot.borrow_mut() = Some(view.clone());
@@ -330,7 +330,7 @@ fn tracks_can_be_added_to_and_moved_between_playlists(cx: &mut TestAppContext) {
                     tagged("a.mp3", "晴天", "周杰伦", ""),
                     tagged("b.mp3", "Lemon", "米津玄師", ""),
                 ];
-                view.sync_queue();
+                view.refresh_view();
                 view.create_playlist("第二张".into(), cx);
                 view.switch_playlist(0, cx);
             });
@@ -387,7 +387,7 @@ fn row_menu_moves_a_track_into_another_list(cx: &mut TestAppContext) {
                     tagged("a.mp3", "晴天", "周杰伦", ""),
                     tagged("b.mp3", "Lemon", "米津玄師", ""),
                 ];
-                view.sync_queue();
+                view.refresh_view();
                 view.create_playlist("第二张".into(), cx);
                 view.switch_playlist(0, cx);
             });
@@ -457,7 +457,7 @@ fn searching_filters_rows_and_clearing_restores_them(cx: &mut TestAppContext) {
                     tagged("b.flac", "Lemon", "米津玄師", "STRAY SHEEP"),
                     tagged("c.wav", "夜曲", "周杰伦", "十一月的萧邦"),
                 ];
-                view.sync_queue();
+                view.refresh_view();
             });
             *slot.borrow_mut() = Some(view.clone());
             Harness { view }
@@ -475,7 +475,7 @@ fn searching_filters_rows_and_clearing_restores_them(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         view.update(cx, |view, cx| {
             view.query = "周杰伦".into();
-            view.sync_queue();
+            view.refresh_view();
             cx.notify();
         });
         window.render_frame(cx);
@@ -548,7 +548,7 @@ fn added_time_sort_puts_the_newest_first(cx: &mut TestAppContext) {
             list.push_at(Arc::new(TrackMeta::placeholder(Path::new("e.mp3"))), None);
             view.sort = SortKey::Added;
             view.sort_desc = true;
-            view.sync_queue();
+            view.refresh_view();
             view.visible_tracks()
                 .iter()
                 .map(|track| track.title.clone())
@@ -574,7 +574,7 @@ fn clicking_a_column_header_sorts_and_flips_direction(cx: &mut TestAppContext) {
                 tagged("b.mp3", "Lemon", "米津玄師", ""),
                 tagged("c.mp3", "晴天", "周杰伦", ""),
             ];
-            view.sync_queue();
+            view.refresh_view();
         });
     });
 

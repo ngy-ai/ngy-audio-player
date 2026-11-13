@@ -1,14 +1,16 @@
-//! 左侧歌单栏：切歌单、新建、改名、删除。
+//! 左侧歌单栏：切歌单、新建，改名 / 删除收进右键菜单。
 //!
 //! 一列到底，选中项高亮；曲目数贴在名字右边，省掉第二行文字。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::dialogs::NameTarget;
+use super::super::menu::{MenuAction, menu_item};
 use super::super::view::PlayerView;
 
 impl PlayerView {
@@ -18,24 +20,6 @@ impl PlayerView {
         let muted = theme.muted;
         let muted_foreground = theme.muted_foreground;
         let primary = theme.primary;
-        let danger = theme.danger;
-
-        // 名字旁边的小按钮：点击区比图标大一圈，顺手拦住冒泡，别触发切歌单。
-        let row_action = |id: String, icon: IconName, warning: bool| {
-            div()
-                .id(id)
-                .test_support()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(16.0))
-                .rounded_full()
-                .cursor_pointer()
-                .opacity(0.45)
-                .hover(|this| this.opacity(1.0))
-                .when(warning, |this| this.text_color(danger))
-                .child(Icon::new(icon).size(px(12.0)))
-        };
 
         // 「外部打开」不是歌单：它只能被清空，不能被改名、也不参与「至少留一张」的计数。
         let persistent_lists = self.playlists.iter().filter(|list| !list.transient).count();
@@ -51,8 +35,8 @@ impl PlayerView {
             let selected = index == self.active;
             let transient = playlist.transient;
             let removable = transient || persistent_lists > 1;
-            let editable = playlist.id;
             let count = playlist.tracks.len();
+            let view = cx.entity().downgrade();
             rows = rows.child(
                 h_flex()
                     .id(format!("playlist-tab:{index}"))
@@ -70,6 +54,45 @@ impl PlayerView {
                     .when(!selected, |this| this.text_color(theme.foreground))
                     .hover(|this| this.bg(muted))
                     .on_click(cx.listener(move |this, _, _, cx| this.switch_playlist(index, cx)))
+                    // 改名 / 删除都收进右键：常驻的小图标会把歌单名挤短，
+                    // 而这两个操作本来就不常用。
+                    .context_menu(move |menu, _, _| {
+                        let mut menu = menu;
+                        if !transient {
+                            menu = menu.item(menu_item(
+                                &view,
+                                MenuAction::RenamePlaylist(index),
+                                "重命名歌单",
+                                Some(IconName::PencilLine),
+                                false,
+                            ));
+                        }
+                        if transient {
+                            menu.item(menu_item(
+                                &view,
+                                MenuAction::DeletePlaylist(index),
+                                "清空列表",
+                                Some(IconName::Trash),
+                                false,
+                            ))
+                        } else if removable {
+                            menu.item(menu_item(
+                                &view,
+                                MenuAction::DeletePlaylist(index),
+                                "删除歌单",
+                                Some(IconName::Trash),
+                                false,
+                            ))
+                        } else {
+                            // 只剩一张时不给删，但把菜单项留着并置灰：
+                            // 用户至少能看出这个功能在哪、为什么点不了。
+                            menu.item(
+                                PopupMenuItem::new("删除歌单")
+                                    .icon(IconName::Trash)
+                                    .disabled(true),
+                            )
+                        }
+                    })
                     .child(
                         Icon::new(if transient {
                             IconName::FilePlus
@@ -101,37 +124,7 @@ impl PlayerView {
                             } else {
                                 count.to_string()
                             }),
-                    )
-                    .when(!transient, |this| {
-                        this.child(
-                            row_action(
-                                format!("playlist-rename:{index}"),
-                                IconName::PencilLine,
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_name_dialog(NameTarget::Rename(editable), window, cx);
-                                },
-                            )),
-                        )
-                    })
-                    .when(removable, |this| {
-                        this.child(
-                            row_action(format!("playlist-remove:{index}"), IconName::X, true)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    // 不拦下来的话，点 × 会先把这个歌单切到前台再弹确认。
-                                    cx.stop_propagation();
-                                    if transient {
-                                        // 文件还在磁盘上，清空不需要确认。
-                                        this.clear_external_list(cx);
-                                    } else {
-                                        this.confirm_remove_playlist(index, window, cx);
-                                    }
-                                })),
-                        )
-                    }),
+                    ),
             );
         }
 

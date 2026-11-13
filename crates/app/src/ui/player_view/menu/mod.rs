@@ -339,6 +339,10 @@ impl PlayerView {
             MenuAction::DeleteTrackFile(index) => self.confirm_delete_track_file(index, window, cx),
             MenuAction::AddTrackTo { from, list } => self.add_track_to_playlist(from, list, cx),
             MenuAction::MoveTrackTo { from, list } => self.move_track_to_playlist(from, list, cx),
+            MenuAction::RenamePlaylist(index) => self.rename_playlist_at(index, window, cx),
+            MenuAction::DeletePlaylist(index) => self.delete_playlist_at(index, window, cx),
+            MenuAction::StartBatch => self.start_batch(cx),
+            MenuAction::AddAllToQueue => self.add_all_to_queue(window, cx),
             MenuAction::Quit => window.remove_window(),
         }
     }

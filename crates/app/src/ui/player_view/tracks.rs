@@ -22,14 +22,30 @@ impl PlayerView {
             return;
         };
         self.playlists[self.active].remove_at(index);
-        self.sync_queue();
-        self.stop_if_playing(&track);
+        self.refresh_view();
+        self.forget_track(&track);
         self.save_library();
         cx.notify();
     }
 
+    /// 一首从歌单里删掉之后的收尾。
+    ///
+    /// 只在它正是当前曲目时动手：连同播放列表一起摘掉再停，否则「停下来」之后
+    /// 按播放又会把那首已经不显示的曲子放出来。
+    pub(super) fn forget_track(&mut self, track: &TrackMeta) {
+        if self
+            .playing
+            .as_ref()
+            .is_some_and(|playing| same_track(playing, track))
+        {
+            self.queue.retain(|queued| !same_track(queued, track));
+            self.sync_engine_queue();
+            self.stop_if_playing(track);
+        }
+    }
+
     /// 曲目从界面消失时中止播放，否则界面已经没这首歌、引擎还在响。
-    fn stop_if_playing(&mut self, track: &TrackMeta) {
+    pub(super) fn stop_if_playing(&mut self, track: &TrackMeta) {
         if self
             .playing
             .as_ref()
@@ -112,12 +128,16 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// 把一份素材从所有歌单里摘掉并保存。正在播的话顺手停下。
+    /// 把一份素材从所有歌单和播放列表里摘掉并保存。正在播的话顺手停下。
+    ///
+    /// 播放列表也得清：文件都没了，留着只会让引擎播到一半报错。
     fn drop_track_everywhere(&mut self, track: &TrackMeta) {
         for list in &mut self.playlists {
             list.retain(|existing| !same_track(existing, track));
         }
-        self.sync_queue();
+        self.queue.retain(|queued| !same_track(queued, track));
+        self.refresh_view();
+        self.sync_engine_queue();
         self.stop_if_playing(track);
         self.save_library();
     }
@@ -204,7 +224,7 @@ impl PlayerView {
             return;
         };
         self.playlists[self.active].remove_at(index);
-        self.sync_queue();
+        self.refresh_view();
         self.save_library();
         let text = if duplicated {
             format!("已移到「{name}」；那边本来就有这首，没有重复添加")
@@ -221,7 +241,7 @@ impl PlayerView {
             return;
         }
         self.playlists[self.active].move_track(from, to);
-        self.sync_queue();
+        self.refresh_view();
         self.save_library();
         cx.notify();
     }

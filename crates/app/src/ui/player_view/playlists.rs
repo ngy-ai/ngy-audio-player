@@ -6,6 +6,7 @@ use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
+use super::dialogs::NameTarget;
 use super::queue::Playlist;
 use super::view::PlayerView;
 
@@ -26,8 +27,9 @@ impl PlayerView {
         };
         self.playlists.push(Playlist::new(id, name.clone(), false));
         self.active = self.playlists.len() - 1;
+        self.batch = None;
         self.notice = Some((format!("已新建「{name}」"), Instant::now()));
-        self.sync_queue();
+        self.refresh_view();
         self.save_library();
         cx.notify();
     }
@@ -49,6 +51,54 @@ impl PlayerView {
         self.notice = Some((format!("已重命名为「{name}」"), Instant::now()));
         self.save_library();
         cx.notify();
+    }
+
+    /// 歌单名旁边的编辑按钮：改当前这张歌单的名字。
+    pub(super) fn rename_current_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = self.playlists.get(self.active) else {
+            return;
+        };
+        // 「外部打开」没有名字可改：它由系统交进来的文件堆出来。
+        if list.transient {
+            return;
+        }
+        let id = list.id;
+        self.open_name_dialog(NameTarget::Rename(id), window, cx);
+    }
+
+    /// 歌单栏右键「重命名」：按行号找回 id 再弹命名框。
+    pub(super) fn rename_playlist_at(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(list) = self.playlists.get(index) else {
+            return;
+        };
+        if list.transient {
+            return;
+        }
+        let id = list.id;
+        self.open_name_dialog(NameTarget::Rename(id), window, cx);
+    }
+
+    /// 歌单栏右键「删除」：「外部打开」只是清记录，真歌单要确认。
+    pub(super) fn delete_playlist_at(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(transient) = self.playlists.get(index).map(|list| list.transient) else {
+            return;
+        };
+        if transient {
+            // 文件还在磁盘上，清空不需要确认。
+            self.clear_external_list(cx);
+        } else {
+            self.confirm_remove_playlist(index, window, cx);
+        }
     }
 
     /// 右键菜单「添加到歌单 / 移动到歌单」的去处。
@@ -75,8 +125,10 @@ impl PlayerView {
             return;
         }
         self.active = index;
+        // 换了一张表，多选里的下标就没有意义了。
+        self.batch = None;
         self.notice = None;
-        self.sync_queue();
+        self.refresh_view();
         self.save_library();
         cx.notify();
     }
@@ -95,7 +147,8 @@ impl PlayerView {
         } else if index < self.active {
             self.active -= 1;
         }
-        self.sync_queue();
+        self.batch = None;
+        self.refresh_view();
         self.save_library();
         cx.notify();
     }
@@ -164,7 +217,7 @@ impl PlayerView {
         // 外部文件进来就要看曲目，正在播放面板先收起来。
         self.now_playing_open = false;
         // 切了列表就得重算可见行，否则渲染还会拿上一张表的行号取曲目。
-        self.sync_queue();
+        self.refresh_view();
     }
 
     /// 系统 / 命令行交进来的文件：接在「外部打开」末尾，并立刻播新来的第一首。
@@ -190,7 +243,7 @@ impl PlayerView {
         if self.active >= self.playlists.len() {
             self.active = self.playlists.len().saturating_sub(1);
         }
-        self.sync_queue();
+        self.refresh_view();
         cx.notify();
     }
 }

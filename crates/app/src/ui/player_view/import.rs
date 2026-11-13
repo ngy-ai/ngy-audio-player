@@ -98,13 +98,18 @@ impl PlayerView {
             paths.iter().map(|path| (path.clone(), None)).collect(),
             cx,
         );
-        self.sync_queue();
+        self.refresh_view();
         // 路径已经定了，标签只是展示信息：先落盘，「退出后列表还在」不依赖探测。
         self.save_library();
 
         let added = paths.len();
+        // 外部音频一律接在播放列表末尾：打开一堆文件不该把正在听的那首挤掉。
+        let fresh = self.playlists[self.active].tracks[start..].to_vec();
+        let queued = self.enqueue_fresh(&fresh);
         if play_first || self.playing.is_none() {
-            self.play_index(start, window, cx);
+            if let Some(position) = queued {
+                self.start_playing(position, window, cx);
+            }
         } else {
             let text = if duplicates > 0 {
                 format!("已加入 {added} 首，跳过 {duplicates} 首重复")
@@ -114,6 +119,19 @@ impl PlayerView {
             self.notice = Some((text, Instant::now()));
             cx.notify();
         }
+    }
+
+    /// 把刚收进来的曲目接到播放列表末尾，返回它们在新队列里的起点。
+    ///
+    /// 已经在播放列表里的（比如这首之前从别的歌单播过）不去重成「什么都没发生」：
+    /// 用户「打开」它就是想听，于是退回去找它在队列里的位置。
+    fn enqueue_fresh(&mut self, fresh: &[Arc<TrackMeta>]) -> Option<usize> {
+        let first = fresh.first()?;
+        self.append_to_queue(fresh.to_vec()).or_else(|| {
+            self.queue
+                .iter()
+                .position(|queued| same_track(queued, first))
+        })
     }
 
     /// 展开 cue 分轨表。要读一次整轨标签（最后一首的终点靠它），放后台跑。
@@ -176,10 +194,14 @@ impl PlayerView {
             return;
         }
 
-        self.sync_queue();
+        self.refresh_view();
         self.save_library();
+        let fresh = self.playlists[self.active].tracks[start..].to_vec();
+        let queued = self.enqueue_fresh(&fresh);
         if play_first || self.playing.is_none() {
-            self.play_index(start, window, cx);
+            if let Some(position) = queued {
+                self.start_playing(position, window, cx);
+            }
         } else {
             self.notice = Some((format!("已加入 {added} 首分轨"), Instant::now()));
             cx.notify();
@@ -219,15 +241,13 @@ impl PlayerView {
                     .iter_mut()
                     .find(|list| list.id == list_id)
                     .and_then(|list| {
-                        for meta in metas {
+                        for meta in &metas {
                             // 分轨曲目的路径相同，必须连时间窗一起比，否则整张碟
                             // 会被同一个标签覆盖成同名曲目。
-                            if let Some(slot) = list
-                                .tracks
-                                .iter_mut()
-                                .find(|track| same_track(track, &meta))
+                            if let Some(slot) =
+                                list.tracks.iter_mut().find(|track| same_track(track, meta))
                             {
-                                *slot = meta;
+                                *slot = meta.clone();
                             }
                         }
                         let playing = playing?;
@@ -236,6 +256,18 @@ impl PlayerView {
                             .find(|track| same_track(track, &playing))
                             .cloned()
                     });
+
+                // 播放列表里存的是加入时的快照：标签回来之后要一起换掉，
+                // 否则播放列表里还是「文件名 + 0:00」那一版。
+                for meta in &metas {
+                    if let Some(slot) = this
+                        .queue
+                        .iter_mut()
+                        .find(|queued| same_track(queued, meta))
+                    {
+                        *slot = meta.clone();
+                    }
+                }
 
                 // 标签回来之后重新看一次封面：`play_track` 当时拿到的还是占位曲目，
                 // 它没有封面，`cover_for` 却已经把路径记下了——不把这条记录清掉，
@@ -257,8 +289,9 @@ impl PlayerView {
                     this.playing = Some(track.clone());
                     this.load_cover(&track, cx);
                 }
-                // 标签回来了：按标题/艺人排序的列表要跟着重排。
-                this.sync_queue();
+                // 标签回来了：按标题/艺人排序的列表要跟着重排，引擎里的队列也换成新元数据。
+                this.refresh_view();
+                this.sync_engine_queue();
                 cx.notify();
             });
         })

@@ -1,4 +1,6 @@
-//! 队列模型：歌单、排序 / 循环方式，以及「哪些曲目算同一首」。
+//! 歌单模型：一张张歌单、曲目表的排序 / 循环方式，以及「哪些曲目算同一首」。
+//!
+//! 歌单只是曲库。真正送去引擎的那一份叫「播放列表」，见 `playqueue.rs`。
 
 use std::cmp::Ordering;
 use std::path::Path;
@@ -271,33 +273,59 @@ fn order_optional<T: Ord>(left: Option<T>, right: Option<T>, desc: bool) -> Orde
 }
 
 impl PlayerView {
-    /// 点表头排序。排序方式变了，可见行和播放队列都得跟着重算。
+    /// 点表头排序。排序方式一变，可见行也要跟着重算。
     pub(super) fn sort_by_column(&mut self, key: SortKey, cx: &mut Context<Self>) {
         let (sort, desc) = key.toggled(self.sort, self.sort_desc);
         self.sort = sort;
         self.sort_desc = desc;
-        self.sync_queue();
+        // 批量选择存的是真实下标，排序后还指得准，但用户的选择语境变了：
+        // 干脆退出多选，避免「不知道自己在选哪几首」。
+        self.batch = None;
+        self.refresh_view();
         cx.notify();
     }
 
     /// 重算可见行。歌单增删、标签回填、排序方式或搜索关键字变化之后都要调一次。
     ///
     /// `view` 存的是 `tracks` 的下标：**行号（可见位置）和真实下标从此是两回事**，
-    /// 渲染和播放用行号，增删改重排用真实下标。搜索是在这里做的一次过滤，
-    /// 所以过滤后的列表同时也是播放队列。
+    /// 渲染用行号，增删改重排用真实下标。
+    ///
+    /// 注意这里**不再**顺手改引擎的队列：歌单是曲库，播放列表是另一份东西，
+    /// 翻歌单不该把正在听的队列换掉。
     pub(super) fn refresh_view(&mut self) {
-        self.view = self.compute_view();
+        self.view = self.compute_view(true);
+    }
+
+    /// 全部曲目的显示顺序：排序生效、搜索不生效。
+    ///
+    /// 「播放全部」用它——用户说的是这张歌单的全部曲子，不是「搜索剩下的那几首」。
+    pub(super) fn all_indices(&self) -> Vec<usize> {
+        self.compute_view(false)
+    }
+
+    /// 按下标取曲目，越界的跳过。
+    pub(super) fn tracks_at(&self, indices: &[usize]) -> Vec<Arc<TrackMeta>> {
+        let tracks = self.active_tracks();
+        indices
+            .iter()
+            .filter_map(|index| tracks.get(*index))
+            .cloned()
+            .collect()
     }
 
     /// 过滤 + 排序的结果。单独拆出来是因为它只读状态，
     /// 算完再一次性赋给 `view`，避免借着一份歌单的同时又要改 `self`。
-    fn compute_view(&self) -> Vec<usize> {
+    fn compute_view(&self, filtered: bool) -> Vec<usize> {
         let desc = self.sort_desc;
         let Some(playlist) = self.playlists.get(self.active) else {
             return Vec::new();
         };
         let tracks = &playlist.tracks;
-        let needle = self.query.trim().to_lowercase();
+        let needle = if filtered {
+            self.query.trim().to_lowercase()
+        } else {
+            String::new()
+        };
         let mut view: Vec<usize> = (0..tracks.len())
             .filter(|index| track_matches(&tracks[*index], &needle))
             .collect();
@@ -334,7 +362,11 @@ impl PlayerView {
         view
     }
 
-    /// 按显示顺序取出可见曲目。队列就是「用户看到的这一份」。
+    /// 按显示顺序取出可见曲目。
+    ///
+    /// 播放走的是独立的那条播放列表，视图层不再需要这个投影；
+    /// 留着给测试断言排序 / 过滤的结果。
+    #[cfg(test)]
     pub(super) fn visible_tracks(&self) -> Vec<Arc<TrackMeta>> {
         let tracks = self.active_tracks();
         self.view
@@ -342,17 +374,6 @@ impl PlayerView {
             .filter_map(|index| tracks.get(*index))
             .cloned()
             .collect()
-    }
-
-    /// 歌单增删 / 重排 / 排序方式变化之后同步给引擎。
-    ///
-    /// 顺手重算可见行：所有改动歌单的地方本来就要调这个函数，把刷新挂在这里
-    /// 就不会漏掉某一处（漏一处的表现是「列表里少了一行」这种难查的问题）。
-    pub(super) fn sync_queue(&mut self) {
-        self.refresh_view();
-        if let Some(player) = &self.player {
-            player.set_queue(self.visible_tracks());
-        }
     }
 
     pub(super) fn mode(&self) -> QueueMode {

@@ -14,32 +14,24 @@ use super::view::PlayerView;
 
 impl PlayerView {
     /// 播第 `position` 行（可见顺序）。
+    ///
+    /// 点歌单里的一行 = 拿这张歌单当播放列表：队列换成整张歌单（按当前排序，
+    /// 不受搜索过滤影响），从这首开始播。
     pub(super) fn play_position(
         &mut self,
         position: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let items = self.visible_tracks();
-        let Some(track) = items.get(position).cloned() else {
+        let Some(index) = self.view.get(position).copied() else {
             return;
         };
-        // 从这一行重新开播就当换曲：旧的 A/B 点不再算数（引擎侧也会清）。
-        self.reset_ab_loop();
-        self.playing = Some(track.clone());
-        self.scrubbing = false;
-        self.seek_pending = None;
-        if let Some(player) = &self.player {
-            player.play(items, position);
-        }
-        self.load_cover(&track, cx);
-        // 与封面对齐：切歌的第一帧就把歌词换过来，不等引擎回报。
-        self.open_lyrics(&track, cx);
-        self.notice = None;
-        self.progress.update(cx, |state, cx| {
-            state.set_value(0.0, window, cx);
-        });
-        cx.notify();
+        let order = self.all_indices();
+        let Some(start) = order.iter().position(|item| *item == index) else {
+            return;
+        };
+        let tracks = self.tracks_at(&order);
+        self.replace_queue(tracks, start, window, cx);
     }
 
     /// 播「真实下标」为 `index` 的那首（命令行、拖放、cue 导入用）。
@@ -50,14 +42,14 @@ impl PlayerView {
     }
 
     pub(super) fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.view.len();
-        if count == 0 {
-            return;
-        }
         // 还没开始播时按「下一首」就是从头开始，按「上一首」从末尾开始。
+        // 播放列表空的话先拿当前歌单装一份，否则按了没反应。
         if self.playing.is_none() {
-            let position = if delta < 0 { count - 1 } else { 0 };
-            self.play_position(position, window, cx);
+            if !self.fill_queue() {
+                return;
+            }
+            let position = if delta < 0 { self.queue.len() - 1 } else { 0 };
+            self.start_playing(position, window, cx);
             return;
         }
         let Some(player) = &self.player else {
@@ -76,11 +68,19 @@ impl PlayerView {
     /// 播放 / 暂停。
     ///
     /// 还没有当前曲目时（刚打开、或者正在播的那首刚被删掉），引擎里只有队列、
-    /// 没有装载任何东西，`toggle_pause` 会静默地什么都不做；这时从当前列表的
+    /// 没有装载任何东西，`toggle_pause` 会静默地什么都不做；这时从播放列表的
     /// 第一首开始，点播放才有反应。
     pub(super) fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.playing.is_none() {
-            self.play_position(0, window, cx);
+            if !self.fill_queue() {
+                self.notice = Some((
+                    "播放列表还是空的：先在歌单里点一首，或者按「播放全部」".into(),
+                    Instant::now(),
+                ));
+                cx.notify();
+                return;
+            }
+            self.play_queue_from_start(window, cx);
             return;
         }
         if let Some(player) = &self.player {

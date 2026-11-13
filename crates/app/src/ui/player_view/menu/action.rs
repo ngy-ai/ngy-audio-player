@@ -176,4 +176,12 @@ pub(in crate::ui::player_view) enum MenuAction {
         from: usize,
         list: u64,
     },
+    /// 歌单栏右键：重命名第 N 张歌单。
+    RenamePlaylist(usize),
+    /// 歌单栏右键：删除第 N 张歌单（「外部打开」是清空记录）。
+    DeletePlaylist(usize),
+    /// 歌单页三点菜单：进入多选，之后可以批量移除 / 加入播放列表。
+    StartBatch,
+    /// 歌单页三点菜单：把这张歌单的全部曲目追加到播放列表。
+    AddAllToQueue,
 }

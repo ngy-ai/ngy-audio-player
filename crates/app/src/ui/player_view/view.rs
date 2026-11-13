@@ -1,7 +1,7 @@
 //! 视图的状态与生命周期：构造一次，之后靠 [`PlayerView::tick`] 跟着引擎走。
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -85,8 +85,15 @@ pub struct PlayerView {
 
     /// 播放方式：随机 / 列表循环 / 单曲循环 / 顺序播放，一个按钮循环切换。
     pub(super) play_mode: PlayMode,
+    /// 全局播放列表：真正送进引擎的就是这一份，和当前歌单解耦。
+    ///
+    /// 歌单是曲库，翻歌单不该换掉正在听的东西；只有「播放全部」、点某一行、
+    /// 「添加全部至播放列表」和打开外部音频会动它。
+    pub(super) queue: Vec<Arc<TrackMeta>>,
     /// 当前歌单里可见的行：存的是 `tracks` 的下标，按显示顺序。
     pub(super) view: Vec<usize>,
+    /// 批量操作时选中的真实下标；`None` 表示没在多选模式里。
+    pub(super) batch: Option<BTreeSet<usize>>,
     /// 曲目表的排序方式与方向。表头点击时改这两个字段。
     pub(super) sort: SortKey,
     pub(super) sort_desc: bool,
@@ -437,7 +444,9 @@ impl PlayerView {
             lyrics_scroll: ScrollHandle::new(),
             lyrics_seq: 0,
             play_mode: PlayMode::All,
+            queue: Vec::new(),
             view: Vec::new(),
+            batch: None,
             sort: SortKey::Manual,
             sort_desc: false,
             now_playing_open: false,

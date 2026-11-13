@@ -1,0 +1,239 @@
+//! 播放列表：播放全部换队列、添加全部追加、外部打开追加、批量操作。
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::*;
+
+// `use gpui_kit::*` 把 gpui 的 `test` 带进了作用域；这一行把 std 的 `#[test]` 拿回来。
+use core::prelude::v1::test;
+
+use super::super::view::PlayerView;
+use super::harness::{samples, tagged, window_with_view};
+
+/// 队列里的曲名，按顺序。断言用它比直接比元数据好读。
+fn queue_titles(view: &PlayerView) -> Vec<String> {
+    view.queue.iter().map(|track| track.title.clone()).collect()
+}
+
+#[gpui_kit::test]
+fn play_all_replaces_the_play_queue(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.playlists[0].tracks =
+                vec![tagged("a.mp3", "a", "x", ""), tagged("b.mp3", "b", "x", "")];
+            view.refresh_view();
+            view.create_playlist("第二张".into(), cx);
+            view.playlists[1].tracks = vec![tagged("c.mp3", "c", "x", "")];
+            view.refresh_view();
+            // 模拟「之前从第一张播过」：队列里还留着旧曲目。
+            view.queue = vec![tagged("a.mp3", "a", "x", ""), tagged("b.mp3", "b", "x", "")];
+            view.play_all(window, cx);
+        })
+    })
+    .unwrap();
+
+    let (titles, current) = cx.update(|app| {
+        let view = view.read(app);
+        (
+            queue_titles(view),
+            view.playing.as_ref().map(|t| t.title.clone()),
+        )
+    });
+    assert_eq!(
+        titles,
+        vec!["c"],
+        "播放全部要清掉旧队列，只留这张歌单的曲目"
+    );
+    assert_eq!(current.as_deref(), Some("c"), "播放全部从第一首开始播");
+}
+
+#[gpui_kit::test]
+fn add_all_to_queue_appends_and_skips_duplicates(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.playlists[0].tracks =
+                vec![tagged("a.mp3", "a", "x", ""), tagged("b.mp3", "b", "x", "")];
+            view.refresh_view();
+            view.play_all(window, cx);
+            view.create_playlist("第二张".into(), cx);
+            view.playlists[1].tracks =
+                vec![tagged("b.mp3", "b", "x", ""), tagged("c.mp3", "c", "x", "")];
+            view.refresh_view();
+            // 第二张与播放列表有一首重合（b），只该补进 c。
+            view.add_all_to_queue(window, cx);
+        })
+    })
+    .unwrap();
+
+    assert_eq!(
+        cx.update(|app| queue_titles(view.read(app))),
+        vec!["a", "b", "c"],
+        "添加全部是追加，并且跳过已在播放列表里的曲目"
+    );
+
+    // 再加一次：全都在了，队列不能变长。
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| view.add_all_to_queue(window, cx))
+    })
+    .unwrap();
+    assert_eq!(
+        cx.update(|app| queue_titles(view.read(app))),
+        vec!["a", "b", "c"],
+        "重复点「添加全部」不该灌进重复曲目"
+    );
+}
+
+#[gpui_kit::test]
+fn opening_external_audio_appends_to_the_queue(cx: &mut TestAppContext) {
+    let paths = samples();
+    if paths.len() < 2 {
+        return;
+    }
+    let (handle, view) = window_with_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            // 测试不要碰真实的歌单文件。
+            view.library_path = None;
+            view.open_external(vec![paths[0].clone()], window, cx);
+        })
+    })
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.open_external(vec![paths[1].clone()], window, cx);
+        })
+    })
+    .unwrap();
+
+    let (queued, listed) = cx.update(|app| {
+        let view = view.read(app);
+        (view.queue.len(), view.active_tracks().len())
+    });
+    assert_eq!(queued, 2, "再打开一个外部文件应当追加到播放列表");
+    assert_eq!(listed, 2, "「外部打开」这张表本身也照旧收着这两个文件");
+}
+
+#[gpui_kit::test]
+fn the_more_menu_starts_batch_mode(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    cx.update(|app| {
+        view.update(app, |view, _cx| {
+            view.playlists[0].tracks = vec![
+                tagged("a.mp3", "a", "x", ""),
+                tagged("b.mp3", "b", "x", ""),
+                tagged("c.mp3", "c", "x", ""),
+            ];
+            view.refresh_view();
+        })
+    });
+
+    // 三点按钮 → 菜单第一项「批量操作」。
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("playlist-more-button", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(
+        cx.update_window(handle.into(), |_, window, _| window
+            .try_find("popup-menu")
+            .is_some())
+            .unwrap(),
+        "三点按钮应当弹出菜单"
+    );
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(
+        cx.update(|app| view.read(app).batch.is_some()),
+        "选「批量操作」应当进入多选模式"
+    );
+    assert!(
+        cx.update_window(handle.into(), |_, window, _| window
+            .try_find("batch-remove")
+            .is_some())
+            .unwrap(),
+        "多选模式下要出现批量工具条"
+    );
+}
+
+#[gpui_kit::test]
+fn batch_remove_drops_the_selected_tracks(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    cx.update(|app| {
+        view.update(app, |view, _cx| {
+            view.playlists[0].tracks = vec![
+                tagged("a.mp3", "a", "x", ""),
+                tagged("b.mp3", "b", "x", ""),
+                tagged("c.mp3", "c", "x", ""),
+            ];
+            view.refresh_view();
+            view.batch = Some(Default::default());
+        })
+    });
+
+    // 多选模式下点行只改选择，不播放。
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("track:0", cx);
+        window.click("track:2", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(cx.update(|app| view.read(app).batch_len()), 2);
+    assert!(
+        cx.update(|app| view.read(app).playing.is_none()),
+        "多选时点行不该开始播放"
+    );
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("batch-remove", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let (titles, batch) = cx.update(|app| {
+        let view = view.read(app);
+        (
+            view.active_tracks()
+                .iter()
+                .map(|track| track.title.clone())
+                .collect::<Vec<_>>(),
+            view.batch.is_some(),
+        )
+    });
+    assert_eq!(titles, vec!["b"], "只留下没被选中的那首");
+    assert!(!batch, "批量操作完成后退出多选");
+}
+
+#[gpui_kit::test]
+fn the_head_pencil_renames_the_current_playlist(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<PlayerView>>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let handle = super::harness::root_window(cx, slot.clone());
+    let view = slot.borrow().clone().expect("视图没有建出来");
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("rename-playlist", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(
+        cx.update_window(handle.into(), |_, window, cx| window.has_active_dialog(cx))
+            .unwrap(),
+        "点歌单名旁边的铅笔应当弹出改名框"
+    );
+
+    let _ = view;
+}

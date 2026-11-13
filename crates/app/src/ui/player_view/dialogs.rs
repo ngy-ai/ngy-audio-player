@@ -47,7 +47,7 @@ impl PlayerView {
                         if let Some(view) = view.upgrade() {
                             view.update(cx, |this, cx| {
                                 this.query = query.trim().to_string();
-                                this.sync_queue();
+                                this.refresh_view();
                                 cx.notify();
                             });
                         }

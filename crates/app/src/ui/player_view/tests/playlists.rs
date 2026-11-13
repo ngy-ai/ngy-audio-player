@@ -242,16 +242,30 @@ fn deleting_a_playlist_asks_for_confirmation(cx: &mut TestAppContext) {
     });
     assert_eq!(names.borrow().len(), 2);
 
-    // 点 ×：先出确认框，列表还在。
+    // 右键第一张歌单：菜单第一项是「重命名歌单」，第二项是「删除歌单」。
     cx.update_window(handle.into(), |_, window, cx| {
-        window.click("playlist-remove:0", cx);
+        window.right_click("playlist-tab:0", cx);
+    })
+    .unwrap();
+    assert!(
+        cx.update_window(handle.into(), |_, window, _| {
+            window.try_find("popup-menu").is_some()
+        })
+        .unwrap(),
+        "右键歌单应当弹出上下文菜单"
+    );
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
         window.render_frame(cx);
     })
     .unwrap();
     assert!(
         cx.update_window(handle.into(), |_, window, cx| window.has_active_dialog(cx))
             .unwrap(),
-        "删除播放列表应当先确认"
+        "删除歌单应当先确认"
     );
     assert_eq!(
         cx.update(|app| view.read(app).playlists.len()),
@@ -269,8 +283,18 @@ fn deleting_a_playlist_asks_for_confirmation(cx: &mut TestAppContext) {
 
     // 再来一次并确认：只删掉被点的那一张。
     cx.update_window(handle.into(), |_, window, cx| {
-        window.click("playlist-remove:0", cx);
+        window.right_click("playlist-tab:0", cx);
         window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
         window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
         window.render_frame(cx);
     })
@@ -284,4 +308,31 @@ fn deleting_a_playlist_asks_for_confirmation(cx: &mut TestAppContext) {
             .collect::<Vec<_>>()
     });
     assert_eq!(left, vec!["第二张".to_string()], "只该删掉被点的那一张");
+}
+
+#[gpui_kit::test]
+fn the_playlist_row_menu_renames(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
+    let handle = root_window(cx, slot.clone());
+    let _view = slot.borrow().clone().expect("视图没有建出来");
+
+    // 改名不再有常驻按钮，入口在歌单行的右键菜单第一项。
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click("playlist-tab:0", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(
+        cx.update_window(handle.into(), |_, window, cx| window.has_active_dialog(cx))
+            .unwrap(),
+        "右键菜单第一项应当是「重命名歌单」"
+    );
 }
