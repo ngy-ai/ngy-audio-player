@@ -18,12 +18,16 @@ use super::meter::ChannelMeters;
 use super::pdc::DelayLine;
 
 /// 一条发送在运行时的样子：目标已经换成下标，增益已经换成线性系数。
-#[derive(Clone, Copy)]
+///
+/// 每条发送自带一条延迟线：它与主路由汇到不同的总线，两边的插入链不一定
+/// 一样长，所以补偿量要各算各的（见 `pdc` 的模块文档）。
 pub(super) struct SendTap {
     /// 目标轨的下标。
     pub(super) target: usize,
     pub(super) gain: f32,
     pub(super) pre_fader: bool,
+    /// 这条支路的补偿量。只占空缓冲时为 0，`process` 直接跳过。
+    pub(super) delay: DelayLine,
 }
 
 pub(super) struct TrackStream {
@@ -60,8 +64,8 @@ pub(super) struct TrackStream {
     /// 推子前 / 后的两只表。默认自带一份没人读的表：离线渲染与单元测试
     /// 不需要为了「有没有表」多写一个 `Option` 分支，实时路径上换成共享句柄。
     pub(super) meters: Arc<ChannelMeters>,
-    /// 延迟补偿。内置效果全是 0 延迟，这里的缓冲是空的，`process` 直接跳过。
-    delay: DelayLine,
+    /// 主路由的延迟补偿。内置效果全是 0 延迟，这里的缓冲是空的，`process` 直接跳过。
+    main_delay: DelayLine,
 }
 
 impl TrackStream {
@@ -116,8 +120,8 @@ impl TrackStream {
             // 按整块预留：`mix` 里只 resize 到这个长度，不再向系统要内存。
             buffer: Vec::with_capacity(BLOCK_FRAMES * 2),
             meters: Arc::new(ChannelMeters::default()),
-            // 补偿量由 `Mixer` 建好拓扑之后再填，见 `set_delay`。
-            delay: DelayLine::new(0),
+            // 补偿量由 `Mixer` 建好拓扑之后再填，见 `set_main_delay`。
+            main_delay: DelayLine::new(0),
         };
         stream.refresh_gains(audible);
         stream
@@ -235,17 +239,38 @@ impl TrackStream {
         self.slots.iter().find_map(|slot| slot.sidechain())
     }
 
-    /// 设置延迟补偿量。只在建混音器时调一次：这里会分配，`mix` 里不能调。
-    pub(super) fn set_delay(&mut self, frames: usize) {
-        if self.delay.frames() != frames {
-            self.delay = DelayLine::new(frames);
+    /// 设置主路由的补偿量。只在建混音器时调一次：这里会分配，`mix` 里不能调。
+    pub(super) fn set_main_delay(&mut self, frames: usize) {
+        if self.main_delay.frames() != frames {
+            self.main_delay = DelayLine::new(frames);
         }
     }
 
-    /// 把这一轨的信号推后补偿量那么多帧。插入链之后、表与发送之前调用：
-    /// 发送与主路径拿到的是同一份已对齐的信号。
-    pub(super) fn apply_delay(&mut self) {
-        self.delay.process(&mut self.buffer);
+    /// 主路由的补偿量。
+    pub(super) fn main_delay(&self) -> usize {
+        self.main_delay.frames()
+    }
+
+    /// 把本轨缓冲乘 `gain` 拷进 `into`，再按主路由的补偿量推后。
+    ///
+    /// 补偿按连接做，所以是「拷一份再推后」，而不是把轨道缓冲本体现推后再分发：
+    /// 主路由与各条发送的目标总线的插入链长短不一，推后整块只能对得齐其中一条。
+    pub(super) fn main_tap_into(&mut self, gain: f32, into: &mut Vec<f32>) {
+        into.clear();
+        into.extend(self.buffer.iter().map(|sample| sample * gain));
+        self.main_delay.process(into);
+    }
+
+    /// 一条发送支路的补偿量。
+    pub(super) fn send_delay(&self, tap: usize) -> usize {
+        self.sends[tap].delay.frames()
+    }
+
+    /// 把本轨缓冲乘 `gain` 拷进 `into`，再按这条发送的补偿量推后。
+    pub(super) fn send_tap_into(&mut self, tap: usize, gain: f32, into: &mut Vec<f32>) {
+        into.clear();
+        into.extend(self.buffer.iter().map(|sample| sample * gain));
+        self.sends[tap].delay.process(into);
     }
 
     /// 推子前的表：插入链跑完、还没乘推子系数。

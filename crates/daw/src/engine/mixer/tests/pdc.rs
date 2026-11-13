@@ -1,4 +1,5 @@
-//! 延迟补偿：短路径被推后，长路径不用等；渲染长度与尾音都不受影响。
+//! 延迟补偿：短路径被推后，长路径不用等；发送支路与主路径各算各的；
+//! 渲染长度与尾音都不受影响。
 
 use std::sync::atomic::AtomicBool;
 
@@ -153,6 +154,106 @@ fn without_the_declaration_the_two_tracks_are_offset() {
     let b_only = only(&project, a, frames);
     assert!(a_only[..head].iter().all(|sample| sample.abs() < 1e-6));
     assert!(b_only[..head].iter().any(|sample| sample.abs() > 0.01));
+}
+
+/// 在某条轨上挂一个「自报 `latency` 帧」的槽。
+///
+/// 测试里没有真会拖延时的效果器：声明的数字只写进模型，于是下面的用例能观察到
+/// 的正是**补偿量**本身。真实链路里那段差值由插件自己的延迟填上，两条支路就
+/// 在同一帧相加；这里看到它们错开多少，就等于补偿量补了多少。
+fn declare_latency(project: &mut Project, track: u64, latency: u32) {
+    let slot = project.add_effect(track, EffectKind::Gain).unwrap();
+    let slot = project
+        .track_mut(track)
+        .unwrap()
+        .effects
+        .iter_mut()
+        .find(|item| item.id == slot)
+        .unwrap();
+    slot.latency_frames = latency;
+}
+
+/// 发送到「比主路由更长的辅助总线」：这条支路不能再被推后一次，
+/// 否则它会比主路径更晚。
+///
+/// 旧实现把补偿量加在轨道缓冲上，主路径与发送共用同一个量：这里两条支路
+/// 会被推同样多，差值成了 0——插件真拖延时就是「辅助声整整晚 512 帧」。
+#[test]
+fn a_send_to_a_longer_bus_is_not_delayed_twice() {
+    let source = write_sine("pdc-send-long", RATE, 1_000.0, 0.06, 0.3);
+    let mut project = Project::new("发送补偿", RATE);
+    let track = project.add_track("干");
+    project.add_clip(track, Clip::new(source, 0, CLIP));
+    let aux = project.add_bus("辅助");
+    project.add_send(track, aux, Some(0.0), false).unwrap();
+    declare_latency(&mut project, aux, LATENCY);
+    assert_eq!(
+        mixer(&project, 0).latency(),
+        LATENCY as u64,
+        "发送支路也决定总延迟"
+    );
+
+    let frames = 4_096;
+    // 只听干声：辅助总线静音，它的插入链照样算进规划里。
+    let mut dry = project.clone();
+    dry.track_mut(aux).unwrap().mute = true;
+    let dry = render_frames(&dry, frames);
+
+    // 只听发送：推子到底，用 pre-fader 发送把信号送出去。
+    let mut wet = project.clone();
+    wet.track_mut(track).unwrap().gain_db = MIN_GAIN_DB;
+    wet.track_mut(track).unwrap().sends[0].pre_fader = true;
+    let wet = render_frames(&wet, frames);
+
+    // 干声要等辅助总线的插入链，发送支路不用：两者正好差一个 `LATENCY`。
+    let head = LATENCY as usize * 2;
+    assert!(dry[..head].iter().all(|sample| sample.abs() < 1e-6));
+    assert!(wet[..head].iter().any(|sample| sample.abs() > 0.01));
+    for index in head..frames * 2 {
+        assert!(
+            (dry[index] - wet[index - head]).abs() < 1e-6,
+            "第 {index} 个样本对不上：发送支路应当正好少等 {LATENCY} 帧"
+        );
+    }
+}
+
+/// 反过来：主路由穿过长总线、发送去一条短辅助总线时，被推后的是发送支路。
+///
+/// 这一条钉住的是「补偿量按连接各算各的」：同一个轨道缓冲要同时满足两条
+/// 长短不同的支路，按轨算一个量做不到。
+#[test]
+fn a_send_to_a_shorter_bus_waits_for_the_long_main_route() {
+    let source = write_sine("pdc-send-short", RATE, 1_000.0, 0.06, 0.3);
+    let mut project = Project::new("发送补偿", RATE);
+    let track = project.add_track("干");
+    project.add_clip(track, Clip::new(source, 0, CLIP));
+    let long = project.add_bus("长总线");
+    project.set_track_output(track, Some(long)).unwrap();
+    declare_latency(&mut project, long, LATENCY);
+    let short = project.add_bus("短辅助");
+    project.add_send(track, short, Some(0.0), false).unwrap();
+    assert_eq!(mixer(&project, 0).latency(), LATENCY as u64);
+
+    let frames = 4_096;
+    // 只听主路由：静音短辅助总线。
+    let mut dry = project.clone();
+    dry.track_mut(short).unwrap().mute = true;
+    let dry = render_frames(&dry, frames);
+
+    // 只听发送：静音长总线，主路由就没了出口。
+    let mut wet = project.clone();
+    wet.track_mut(long).unwrap().mute = true;
+    let wet = render_frames(&wet, frames);
+
+    let head = LATENCY as usize * 2;
+    assert!(wet[..head].iter().all(|sample| sample.abs() < 1e-6));
+    assert!(dry[..head].iter().any(|sample| sample.abs() > 0.01));
+    for index in head..frames * 2 {
+        assert!(
+            (wet[index] - dry[index - head]).abs() < 1e-6,
+            "第 {index} 个样本对不上：发送支路应当等主路由那条长链"
+        );
+    }
 }
 
 /// 渲染：长度按工程走，不被补偿拖长；开头的空档被跳过，末尾的素材不丢。

@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use ngy_audio_engine::decode;
 use ngy_audio_engine::export::ExportFormat;
-use ngy_daw::engine::{RenderOptions, render, render_wav};
+use ngy_daw::engine::{RenderOptions, render, render_samples, render_wav};
 use ngy_daw::project::{Clip, EffectKind, EnvelopePoint, Project, segment_ranges};
 
 const RATE: u32 = 48_000;
@@ -430,4 +430,44 @@ fn opus_export_can_be_decoded_back() {
     );
 
     let _ = std::fs::remove_file(&output);
+}
+
+/// 发送支路也决定整条混音的固定延迟：辅助总线的插入链自报 512 帧延迟时，
+/// 渲染要多空跑这 512 帧，结尾一帧都不能少。
+#[test]
+fn a_latency_declaring_send_bus_does_not_shorten_the_render() {
+    let Some(tone) = sample("tone.wav") else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+
+    let mut project = Project::new("发送补偿", RATE);
+    let track = project.add_track("干");
+    project.add_clip(track, Clip::new(tone, 0, RATE as u64));
+    let aux = project.add_bus("辅助");
+    project.add_send(track, aux, Some(-6.0), false).unwrap();
+    // 真正的延迟由插件自己产生，测试里只把声明的数字写进模型：补偿量照样生效。
+    let slot = project.add_effect(aux, EffectKind::Gain).unwrap();
+    let slot = project
+        .track_mut(aux)
+        .unwrap()
+        .effects
+        .iter_mut()
+        .find(|item| item.id == slot)
+        .unwrap();
+    slot.latency_frames = 512;
+
+    let samples = render_samples(&project, None, &AtomicBool::new(false)).unwrap();
+    assert_eq!(
+        samples.len() as u64,
+        project.length() * 2,
+        "渲染长度按工程走，不能被补偿量撑长或截短"
+    );
+    // 干声从第 0 帧开始：预跑已经把补偿量抵掉了。
+    assert!(samples[..200].iter().any(|sample| sample.abs() > 0.01));
+    let tail = (project.length() as usize - 200) * 2;
+    assert!(
+        samples[tail..].iter().any(|sample| sample.abs() > 0.01),
+        "素材尾部被补偿吃掉了一截"
+    );
 }

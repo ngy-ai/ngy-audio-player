@@ -217,6 +217,14 @@ impl SlotStream {
         self.plugin.is_some() || self.kind.plugin().is_some()
     }
 
+    /// 这一槽真正加进路径的延迟。旁通的槽整段直通，不算延迟。
+    ///
+    /// 看的是槽自己的开关，不是自动化覆盖值：补偿量在建混音器时就排好了，
+    /// 曲线临时打开一个槽不该在 `mix` 里改延迟线长度。
+    pub(super) fn effective_latency(&self) -> u32 {
+        if self.enabled { self.latency_frames } else { 0 }
+    }
+
     /// 导出这个槽的状态块（槽 id → base64），供存盘时写回工程。
     ///
     /// 只导出标脏的槽：插件没变过就不去打扰它（有些插件的 `save` 很重）。

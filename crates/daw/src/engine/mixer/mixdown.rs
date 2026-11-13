@@ -2,8 +2,12 @@
 //!
 //! 处理顺序是固定的，后续加功能只能往里插，不能调换：
 //!
-//! `片段解码 → 片段增益 → 淡入淡出 / 交叉淡化 → 轨道插入链 → 延迟补偿 → 推子
-//!  → 总线汇总（父总线的插入链 → 它自己的推子）→ 主总线`
+//! `片段解码 → 片段增益 → 淡入淡出 / 交叉淡化 → 轨道插入链 → 推子
+//!  → 按连接补偿并汇总（父总线的插入链 → 它自己的推子）→ 主总线`
+//!
+//! 延迟补偿在汇总这一步按连接做：主路由与每条发送各拷一份、各推后自己的
+//! 补偿量再相加。补偿量不能加在轨道缓冲本身上，否则并行支路只能对得齐一条
+//! （原因见 `pdc` 的模块文档）。
 //!
 //! 总线按拓扑序求值：子轨先算完并汇入父总线的缓冲，父总线才跑自己的链与
 //! 推子，因此同一条总线一块只处理一次，不是每条子轨各处理一次。
@@ -11,13 +15,14 @@
 use std::sync::Arc;
 
 use crate::automation::{self, PARAM_GAIN, PARAM_PAN};
+use crate::engine::BLOCK_FRAMES;
 use crate::engine::params::{MASTER_OWNER, ParamKind, ParamSnapshot};
 use crate::project::{AutomationLane, AutomationMode, Project, send_factor};
 use crate::time::Frames;
 
 use super::master::MasterStream;
 use super::meter::MeterBank;
-use super::pdc;
+use super::pdc::{self, DelayLine};
 use super::track::{SendTap, TrackStream};
 
 pub(crate) struct Mixer {
@@ -26,8 +31,8 @@ pub(crate) struct Mixer {
     master: MasterStream,
     /// 下一块要从工程的哪一帧开始。
     position: Frames,
-    /// 整个混音的固定延迟（各路径里最长的那个）。离线渲染要按它先空跑一段，
-    /// 否则开头的素材会晚到、末尾又来不及出来。
+    /// 整个混音的固定延迟（各路径里最长的那个，含发送支路与主链）。离线渲染
+    /// 要按它先空跑一段，否则开头的素材会晚到、末尾又来不及出来。
     latency: Frames,
     /// 连续量参数。结构变化不走这里。
     params: Arc<ParamSnapshot>,
@@ -41,6 +46,9 @@ pub(crate) struct Mixer {
     destinations: Vec<Option<usize>>,
     /// 侧链检测信号的搬运缓冲。一次分配、每块复用：混音线程里不新申请内存。
     side_scratch: Vec<f32>,
+    /// 需要补偿的连接在汇总前先把信号拷到这里再推后。同样一次分配、每块复用；
+    /// 全程零延迟的工程根本不会用到它。
+    route_scratch: Vec<f32>,
     /// 自动化曲线。整份快照下发，混音线程不逐块向 UI 要数据。
     lanes: Vec<AutomationLane>,
     /// 有没有需要每块求值的曲线。没有就整段跳过，空工程不为它付钱。
@@ -59,7 +67,7 @@ impl Mixer {
 
         let audible = project.audible();
         let (order, destinations) = build_routing(project);
-        let (delays, latency) = pdc::plan(project, &destinations);
+        let plan = pdc::plan(project, &order, &destinations);
         let mut tracks: Vec<TrackStream> = project
             .tracks
             .iter()
@@ -70,8 +78,8 @@ impl Mixer {
             })
             .collect();
         // 延迟线在这里一次分配好，`mix` 里只做搬运。
-        for (stream, delay) in tracks.iter_mut().zip(&delays) {
-            stream.set_delay(*delay);
+        for (stream, delay) in tracks.iter_mut().zip(&plan.main) {
+            stream.set_main_delay(*delay);
         }
         let lanes: Vec<AutomationLane> = project.automation.clone();
         let automation_active = lanes.iter().any(active_lane);
@@ -79,19 +87,20 @@ impl Mixer {
             tracks,
             master: MasterStream::new(&project.master, project.sample_rate),
             position: from,
-            latency: latency as Frames,
+            latency: plan.total as Frames,
             params,
             params_version: None,
             audible,
             order,
             destinations,
             side_scratch: Vec::new(),
+            route_scratch: Vec::with_capacity(BLOCK_FRAMES * 2),
             lanes,
             automation_active,
             write_armed: Vec::new(),
             restore_curve_ramp: false,
         };
-        mixer.fill_sends(project);
+        mixer.fill_sends(project, &plan.sends);
         mixer.fill_sidechains(project);
         mixer
     }
@@ -149,20 +158,30 @@ impl Mixer {
         }
     }
 
-    /// 把工程里的发送换成「目标下标 + 线性增益」。目标不存在或不是总线的发送
+    /// 把工程里的发送换成「目标下标 + 线性增益 + 补偿量」。目标不存在的发送
     /// 直接丢掉：这种工程加载时就会被校验拦下，能走到这里说明是编辑中途。
-    fn fill_sends(&mut self, project: &Project) {
+    ///
+    /// `delays` 与工程里的 `sends` 同序（`pdc::plan` 的产出），过滤掉悬空发送
+    /// 之后就按同样的下标取。
+    fn fill_sends(&mut self, project: &Project, delays: &[Vec<usize>]) {
         let index_of = |id: u64| project.tracks.iter().position(|track| track.id == id);
         for (index, track) in project.tracks.iter().enumerate() {
             let sends = track
                 .sends
                 .iter()
-                .filter_map(|send| {
+                .enumerate()
+                .filter_map(|(order, send)| {
                     let target = index_of(send.target)?;
+                    let delay = delays
+                        .get(index)
+                        .and_then(|list| list.get(order))
+                        .copied()
+                        .unwrap_or(0);
                     Some(SendTap {
                         target,
                         gain: send_factor(send.gain_db),
                         pre_fader: send.pre_fader,
+                        delay: DelayLine::new(delay),
                     })
                 })
                 .collect();
@@ -310,7 +329,13 @@ impl Mixer {
                 return false;
             }
             for (slot_stream, slot) in stream.slots.iter_mut().zip(&track.effects) {
+                let latency = slot_stream.effective_latency();
                 if !slot_stream.update_from(slot) {
+                    return false;
+                }
+                // 旁通开关会改变这条链的延迟；延迟一变，各连接的补偿量就得重排，
+                // 延迟线长度不是「纯系数」，不能就地糊过去。
+                if slot_stream.effective_latency() != latency {
                     return false;
                 }
                 // 侧链源可以就地换：它只是「读哪条轨的缓冲」，重建解码器没必要。
@@ -391,7 +416,6 @@ impl Mixer {
 
         for step in 0..self.order.len() {
             let index = self.order[step];
-            let destination = self.destinations[index];
             // 静音轨连解码都省了：独奏别的轨时这里最省。表也要跟着归零，
             // 否则界面会停在最后一次读数上，看起来像还在响。
             if self.tracks[index].is_silent() {
@@ -419,9 +443,6 @@ impl Mixer {
                     track.render_clips(block_start, frames)?;
                 }
                 track.run_slots(sidechain.map(|_| scratch.as_slice()));
-                // 延迟补偿紧跟在插入链之后：后面无论是表、发送还是汇总，
-                // 拿到的都是已经对齐好的同一份信号。
-                track.apply_delay();
                 // 推子前的表在这里：插入链跑完、推子还没乘。
                 track.observe_pre_meter();
             }
@@ -433,16 +454,8 @@ impl Mixer {
             self.tracks[index].observe_post_meter();
             // post-fader 发送取推子之后的同一份信号。
             self.route_sends(index, false);
-
-            match destination {
-                Some(target) => self.accumulate(index, target, 1.0),
-                None => {
-                    let buffer = &self.tracks[index].buffer;
-                    for (sample, value) in out.iter_mut().zip(buffer.iter()) {
-                        *sample += value;
-                    }
-                }
-            }
+            // 主路由：补偿量按这条连接单独算，与发送支路互不影响。
+            self.route_main(index, out);
         }
 
         // 汇总之后才进主总线：主链 → 主推子 → 软限幅。
@@ -453,6 +466,9 @@ impl Mixer {
     }
 
     /// 把 `from` 的缓冲乘上 `gain` 后加到 `to` 的缓冲上（父总线累加子轨）。
+    ///
+    /// 只给「不需要补偿」的连接走：补偿量为 0 时连拷贝都省掉，
+    /// 全程零延迟的工程与旧实现逐样本一致。
     fn accumulate(&mut self, from: usize, to: usize, gain: f32) {
         if from == to || gain == 0.0 {
             return;
@@ -469,20 +485,74 @@ impl Mixer {
         }
     }
 
+    /// 把主路由送到下游：`None` 就是主总线出口。
+    ///
+    /// 有补偿量时先拷一份再推后，不能直接读轨道缓冲——同一个缓冲还要按
+    /// 各自的补偿量发给几条发送支路。
+    fn route_main(&mut self, index: usize, out: &mut [f32]) {
+        let target = self.destinations[index];
+        if self.tracks[index].main_delay() == 0 {
+            match target {
+                Some(target) => self.accumulate(index, target, 1.0),
+                None => {
+                    let buffer = &self.tracks[index].buffer;
+                    for (sample, value) in out.iter_mut().zip(buffer.iter()) {
+                        *sample += value;
+                    }
+                }
+            }
+            return;
+        }
+
+        let Self {
+            tracks,
+            route_scratch,
+            ..
+        } = self;
+        tracks[index].main_tap_into(1.0, route_scratch);
+        match target {
+            Some(target) => add_to_track(tracks, target, route_scratch),
+            None => {
+                for (sample, value) in out.iter_mut().zip(route_scratch.iter()) {
+                    *sample += value;
+                }
+            }
+        }
+    }
+
     /// 把这一轨的当前缓冲按发送量送到各条支路的目标总线。
     ///
     /// `pre_fader` 决定取推子前还是推子后的信号：调用点在 `apply_fader`
     /// 前后各一次。目标总线的缓冲是累加器，因此同一目标有多条发送时
     /// 也只是多加几次，不会让目标总线重复处理。
     fn route_sends(&mut self, from: usize, pre_fader: bool) {
-        let count = self.tracks[from].sends.len();
-        for tap_index in 0..count {
-            let tap: SendTap = self.tracks[from].sends[tap_index];
-            if tap.pre_fader != pre_fader {
+        for tap in 0..self.tracks[from].sends.len() {
+            if self.tracks[from].sends[tap].pre_fader != pre_fader {
                 continue;
             }
-            self.accumulate(from, tap.target, tap.gain);
+            self.route_send(from, tap);
         }
+    }
+
+    /// 送一条发送：目标总线的缓冲是累加器，补偿量按这条支路自己的算。
+    fn route_send(&mut self, from: usize, tap: usize) {
+        let target = self.tracks[from].sends[tap].target;
+        let gain = self.tracks[from].sends[tap].gain;
+        if target == from || gain == 0.0 {
+            return;
+        }
+        if self.tracks[from].send_delay(tap) == 0 {
+            self.accumulate(from, target, gain);
+            return;
+        }
+
+        let Self {
+            tracks,
+            route_scratch,
+            ..
+        } = self;
+        tracks[from].send_tap_into(tap, gain, route_scratch);
+        add_to_track(tracks, target, route_scratch);
     }
 
     /// 把参数快照里的连续量搬到轨道与效果槽上。版本没变就跳过。
@@ -614,6 +684,13 @@ impl Mixer {
                 track.start_gain_ramp(before);
             }
         }
+    }
+}
+
+/// 把一段已经按补偿量推后的信号加到某条轨的缓冲上。
+fn add_to_track(tracks: &mut [TrackStream], to: usize, source: &[f32]) {
+    for (target, value) in tracks[to].buffer.iter_mut().zip(source.iter()) {
+        *target += value;
     }
 }
 
