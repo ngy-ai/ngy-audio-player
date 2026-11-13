@@ -502,7 +502,11 @@ impl PlayerView {
                             this.move_track_to(drag.from, index, cx);
                         }))
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    // 右键只弹菜单：别顺手把这一首播了，也别改动多选。
+                    if event.is_right_click() {
+                        return;
+                    }
                     if this.batch.is_some() {
                         this.toggle_batch(index, cx);
                     } else {

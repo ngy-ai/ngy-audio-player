@@ -134,6 +134,15 @@ impl PlayerView {
             .collect()
     }
 
+    /// 所有能被写入的歌单（去掉「外部打开」）。「收藏全部」用它。
+    pub(super) fn real_playlists(&self) -> Vec<(u64, String)> {
+        self.playlists
+            .iter()
+            .filter(|list| !list.transient)
+            .map(|list| (list.id, list.name.clone()))
+            .collect()
+    }
+
     pub(super) fn switch_playlist(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.playlists.len() {
             return;

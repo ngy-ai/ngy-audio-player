@@ -149,10 +149,37 @@ impl PlayerView {
                         .text_color(muted_foreground),
                     )
                     .child(
+                        // 音量条让出一点宽度给右边的队列按钮，右侧总宽不变，
+                        // 播放键才还落在正中。
                         div()
-                            .w(px(110.0))
+                            .w(px(80.0))
                             .child(Slider::new(&self.volume).horizontal()),
-                    ),
+                    )
+                    // 播放列表抽屉的开关，位置照着网易云放最右边。
+                    .when(!timeline, |this| {
+                        this.child(
+                            div()
+                                .id("queue-toggle")
+                                .test_support()
+                                .rounded_md()
+                                .when(self.queue_open, |this| this.bg(muted))
+                                .child(
+                                    Button::new("queue-toggle-button")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::ListMusic)
+                                        .tooltip(if self.queue_open {
+                                            "收起播放列表"
+                                        } else {
+                                            "播放列表"
+                                        }),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.queue_open = !this.queue_open;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             );
 
         v_flex()

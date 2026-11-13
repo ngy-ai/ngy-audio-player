@@ -94,6 +94,8 @@ pub struct PlayerView {
     pub(super) view: Vec<usize>,
     /// 批量操作时选中的真实下标；`None` 表示没在多选模式里。
     pub(super) batch: Option<BTreeSet<usize>>,
+    /// 右侧的播放列表抽屉开着没有。底部那排的队列按钮切换它。
+    pub(super) queue_open: bool,
     /// 曲目表的排序方式与方向。表头点击时改这两个字段。
     pub(super) sort: SortKey,
     pub(super) sort_desc: bool,
@@ -447,6 +449,7 @@ impl PlayerView {
             queue: Vec::new(),
             view: Vec::new(),
             batch: None,
+            queue_open: false,
             sort: SortKey::Manual,
             sort_desc: false,
             now_playing_open: false,

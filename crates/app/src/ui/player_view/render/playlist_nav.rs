@@ -53,7 +53,14 @@ impl PlayerView {
                     })
                     .when(!selected, |this| this.text_color(theme.foreground))
                     .hover(|this| this.bg(muted))
-                    .on_click(cx.listener(move |this, _, _, cx| this.switch_playlist(index, cx)))
+                    // 右键只开菜单，不动当前选中的歌单：查看 / 播放 / 下一首播放
+                    // 各有各的语义，不该顺带切走用户正在看的那张表。
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        if event.is_right_click() {
+                            return;
+                        }
+                        this.switch_playlist(index, cx);
+                    }))
                     // 改名 / 删除都收进右键：常驻的小图标会把歌单名挤短，
                     // 而这两个操作本来就不常用。
                     .context_menu(move |menu, _, _| {

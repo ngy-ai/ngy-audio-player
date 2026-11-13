@@ -1,4 +1,4 @@
-//! 播放列表：播放全部换队列、添加全部追加、外部打开追加、批量操作。
+//! 播放列表：播放全部换队列、添加全部追加、外部打开追加、批量操作、抽屉面板。
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
@@ -307,4 +307,136 @@ fn the_head_pencil_renames_the_current_playlist(cx: &mut TestAppContext) {
     );
 
     let _ = view;
+}
+
+/// 摆一个两首曲目的播放列表，并把它填进队列（不开始播，免得依赖音频设备）。
+fn queue_of_two(
+    cx: &mut TestAppContext,
+) -> (
+    gpui_kit::WindowHandle<super::harness::Harness>,
+    Entity<PlayerView>,
+) {
+    let (handle, view) = window_with_view(cx);
+    cx.update(|app| {
+        view.update(app, |view, _cx| {
+            view.queue = vec![tagged("a.mp3", "a", "x", ""), tagged("b.mp3", "b", "x", "")];
+        })
+    });
+    (handle, view)
+}
+
+#[gpui_kit::test]
+fn the_queue_panel_lists_the_play_queue(cx: &mut TestAppContext) {
+    let (handle, view) = queue_of_two(cx);
+
+    // 默认收着：抽屉按钮点一下才出来。
+    assert!(!cx.update(|app| view.read(app).queue_open));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("queue-toggle", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    assert!(
+        cx.update(|app| view.read(app).queue_open),
+        "点队列按钮应当拉开抽屉"
+    );
+    assert!(
+        cx.update_window(handle.into(), |_, window, _| window
+            .try_find("queue-row:0")
+            .is_some())
+            .unwrap(),
+        "抽屉里应当列出播放列表的每一首"
+    );
+}
+
+#[gpui_kit::test]
+fn clicking_a_queue_row_plays_that_track(cx: &mut TestAppContext) {
+    let (handle, view) = queue_of_two(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, _cx| view.queue_open = true);
+        window.render_frame(cx);
+        window.click("queue-row:1", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let current = cx.update(|app| {
+        view.read(app)
+            .playing
+            .as_ref()
+            .map(|track| track.title.clone())
+    });
+    assert_eq!(current.as_deref(), Some("b"), "点哪一首就放哪一首");
+}
+
+#[gpui_kit::test]
+fn clearing_the_queue_empties_it(cx: &mut TestAppContext) {
+    let (handle, view) = queue_of_two(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, _cx| view.queue_open = true);
+        window.render_frame(cx);
+        window.click("queue-clear", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let (len, current) = cx.update(|app| {
+        let view = view.read(app);
+        (view.queue.len(), view.playing.is_some())
+    });
+    assert_eq!(len, 0, "清空之后队列里不该还有曲目");
+    assert!(!current, "清空之后也不该还显示在播");
+}
+
+#[gpui_kit::test]
+fn collecting_the_queue_into_a_playlist_skips_duplicates(cx: &mut TestAppContext) {
+    let (_handle, view) = queue_of_two(cx);
+    let first = cx.update(|app| view.read(app).playlists[0].id);
+    // 歌单里已经有 a 了，收藏应当只补进 b。
+    cx.update(|app| {
+        view.update(app, |view, _cx| {
+            view.playlists[0].tracks = vec![tagged("a.mp3", "a", "x", "")];
+            view.refresh_view();
+        })
+    });
+
+    cx.update(|app| view.update(app, |view, cx| view.collect_queue_to(first, cx)));
+
+    let titles = cx.update(|app| {
+        view.read(app)
+            .active_tracks()
+            .iter()
+            .map(|track| track.title.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(titles, vec!["a", "b"], "已有的 a 不重复收，只补进 b");
+}
+
+#[gpui_kit::test]
+fn right_clicking_a_playlist_row_keeps_the_current_one(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    cx.update(|app| {
+        view.update(app, |view, cx| {
+            view.create_playlist("第二张".into(), cx);
+            // 回到第一张，再对第二张右键。
+            view.switch_playlist(0, cx);
+        })
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click("playlist-tab:1", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    assert_eq!(
+        cx.update(|app| view.read(app).active),
+        0,
+        "右键只弹菜单，不该把当前选中的歌单换掉"
+    );
 }

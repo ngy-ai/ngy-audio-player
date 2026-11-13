@@ -190,4 +190,8 @@ pub(in crate::ui::player_view) enum MenuAction {
     StartBatch,
     /// 歌单页三点菜单：把这张歌单的全部曲目追加到播放列表。
     AddAllToQueue,
+    /// 播放列表抽屉：把第 N 首从队列里摘掉。
+    RemoveFromQueue(usize),
+    /// 播放列表抽屉「收藏全部」：把整条队列收进这张歌单。
+    CollectQueueTo(u64),
 }

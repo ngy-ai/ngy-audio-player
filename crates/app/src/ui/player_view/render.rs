@@ -10,9 +10,11 @@ mod lyrics;
 mod marquee;
 mod now_playing;
 mod playlist_nav;
+mod queue_panel;
 mod song_list;
 
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::timeline::ViewMode;
@@ -84,20 +86,41 @@ impl PlayerView {
             self.render_song_list(cx)
         };
 
-        h_flex()
+        // 播放列表面板浮在内容之上，而不是并排挤进去：曲目表本来就吃宽度，
+        // 再让出一列 340px 会只剩几条能看的字。
+        let panel = self.queue_open.then(|| self.render_queue_panel(cx));
+
+        v_flex()
+            .relative()
             .flex_1()
             .min_h_0()
             .child(
-                v_flex()
-                    .w(px(NAV_WIDTH))
-                    .h_full()
-                    .flex_none()
-                    .border_r_1()
-                    .border_color(border)
-                    .bg(muted.opacity(0.35))
-                    .child(self.render_playlist_nav(cx)),
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        v_flex()
+                            .w(px(NAV_WIDTH))
+                            .h_full()
+                            .flex_none()
+                            .border_r_1()
+                            .border_color(border)
+                            .bg(muted.opacity(0.35))
+                            .child(self.render_playlist_nav(cx)),
+                    )
+                    .child(main),
             )
-            .child(main)
+            .when_some(panel, |this, panel| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .bottom_0()
+                        .shadow_lg()
+                        .child(panel),
+                )
+            })
             .into_any_element()
     }
 }

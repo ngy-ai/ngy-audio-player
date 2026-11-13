@@ -180,6 +180,107 @@ impl PlayerView {
         }
     }
 
+    /// 播放列表里第 `position` 首的位置；没在放东西时是 `None`。
+    pub(super) fn queue_position(&self) -> Option<usize> {
+        let playing = self.playing.as_ref()?;
+        self.queue
+            .iter()
+            .position(|queued| same_track(queued, playing))
+    }
+
+    /// 点播放列表里的一行：直接切到那一首，队列本身不动。
+    pub(super) fn play_queue_at(
+        &mut self,
+        position: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if position >= self.queue.len() {
+            return;
+        }
+        self.start_playing(position, window, cx);
+    }
+
+    /// 清空播放列表：连引擎一起停，界面不留「什么都没在放但队列还在」的错觉。
+    pub(super) fn clear_queue(&mut self, cx: &mut Context<Self>) {
+        if self.queue.is_empty() {
+            return;
+        }
+        let count = self.queue.len();
+        self.queue.clear();
+        self.playing = None;
+        if let Some(player) = &self.player {
+            player.stop();
+            player.set_queue(Vec::new());
+        }
+        self.notice = Some((format!("已清空播放列表（{count} 首）"), Instant::now()));
+        cx.notify();
+    }
+
+    /// 从播放列表里摘掉第 `position` 首。正在放的那首被摘掉时就停下。
+    pub(super) fn remove_from_queue(&mut self, position: usize, cx: &mut Context<Self>) {
+        if position >= self.queue.len() {
+            return;
+        }
+        let track = self.queue.remove(position);
+        if self
+            .playing
+            .as_ref()
+            .is_some_and(|playing| same_track(playing, &track))
+        {
+            self.playing = None;
+            if let Some(player) = &self.player {
+                player.stop();
+            }
+        }
+        self.sync_engine_queue();
+        cx.notify();
+    }
+
+    /// 「收藏全部」：把播放列表里的曲目整份收进第 `list` 张歌单，跳过已有的。
+    pub(super) fn collect_queue_to(&mut self, list: u64, cx: &mut Context<Self>) {
+        let Some(name) = self
+            .playlists
+            .iter()
+            .find(|playlist| playlist.id == list)
+            .map(|playlist| playlist.name.clone())
+        else {
+            return;
+        };
+        let queue = self.queue.clone();
+        let Some(target) = self
+            .playlists
+            .iter_mut()
+            .find(|playlist| playlist.id == list)
+        else {
+            return;
+        };
+        let mut added = 0;
+        for track in queue {
+            // 同一首曲目在歌单里只留一份：收藏是「收进来」，不是「再叠一遍」。
+            if target
+                .tracks
+                .iter()
+                .any(|existing| same_track(existing, &track))
+            {
+                continue;
+            }
+            target.push_now(track);
+            added += 1;
+        }
+        self.refresh_view();
+        self.save_library();
+        self.notice = Some((
+            if added == 0 {
+                format!("播放列表的曲目都已经在「{name}」里了")
+            } else {
+                format!("已把 {added} 首收藏到「{name}」")
+            },
+            Instant::now(),
+        ));
+        cx.notify();
+    }
+
     /// 当前歌单的全部曲目，按表格现在的排序（搜索过滤不算）。
     fn playlist_tracks(&self) -> Vec<Arc<TrackMeta>> {
         self.tracks_at(&self.all_indices())
