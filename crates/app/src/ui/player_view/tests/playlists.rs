@@ -215,55 +215,53 @@ fn creating_a_playlist_asks_for_a_name(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
-fn deleting_a_playlist_asks_for_confirmation(cx: &mut TestAppContext) {
+/// 打开歌单行的右键菜单，用方向键走到「删除歌单」再回车。
+///
+/// 菜单项没有 id，只能靠方向键；`SelectDown` 在末项之后会绕回第一项，
+/// 所以要数准：查看 / 播放 / 下一首播放 / 重命名歌单 / 删除歌单 = 按五次。
+fn open_row_menu_and_pick_delete(handle: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click("playlist-tab:0", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..5 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+}
+
+/// 造两张歌单：第一张带一首曲目（这样菜单里五项都可点），第二张空。
+fn two_playlists(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<PlayerView>) {
     cx.update(gpui_kit::init);
-
     let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
-    let handle = root_window(cx, slot.clone());
-
+    let handle = root_window(cx, slot.clone()).into();
     let view = slot.borrow().clone().expect("视图没有建出来");
-    let names = Rc::new(RefCell::new(Vec::<String>::new()));
-
-    let view_for_setup = view.clone();
-    cx.update_window(handle.into(), |_, window, cx| {
-        view_for_setup.update(cx, |view, cx| {
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.playlists[0].tracks = vec![super::harness::tagged("a.mp3", "a", "x", "")];
+            view.refresh_view();
             view.create_playlist("第二张".into(), cx);
         });
         window.render_frame(cx);
     })
     .unwrap();
-    *names.borrow_mut() = cx.update(|app| {
-        view.read(app)
-            .playlists
-            .iter()
-            .map(|playlist| playlist.name.clone())
-            .collect()
-    });
-    assert_eq!(names.borrow().len(), 2);
+    (handle, view)
+}
 
-    // 右键第一张歌单：菜单第一项是「重命名歌单」，第二项是「删除歌单」。
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.right_click("playlist-tab:0", cx);
-    })
-    .unwrap();
-    assert!(
-        cx.update_window(handle.into(), |_, window, _| {
-            window.try_find("popup-menu").is_some()
-        })
-        .unwrap(),
-        "右键歌单应当弹出上下文菜单"
-    );
+#[gpui_kit::test]
+fn deleting_a_playlist_asks_for_confirmation(cx: &mut TestAppContext) {
+    let (handle, view) = two_playlists(cx);
+    assert_eq!(cx.update(|app| view.read(app).playlists.len()), 2);
 
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.press("down", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
+    open_row_menu_and_pick_delete(handle, cx);
     assert!(
-        cx.update_window(handle.into(), |_, window, cx| window.has_active_dialog(cx))
+        cx.update_window(handle, |_, window, cx| window.has_active_dialog(cx))
             .unwrap(),
         "删除歌单应当先确认"
     );
@@ -274,27 +272,21 @@ fn deleting_a_playlist_asks_for_confirmation(cx: &mut TestAppContext) {
     );
 
     // 取消：列表原样保留。
-    cx.update_window(handle.into(), |_, window, cx| {
+    cx.update_window(handle, |_, window, cx| {
         window.dispatch_action(Box::new(Cancel), cx);
         window.render_frame(cx);
     })
     .unwrap();
     assert_eq!(cx.update(|app| view.read(app).playlists.len()), 2);
+}
 
-    // 再来一次并确认：只删掉被点的那一张。
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.right_click("playlist-tab:0", cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.press("down", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-    cx.update_window(handle.into(), |_, window, cx| {
+#[gpui_kit::test]
+fn confirming_the_delete_drops_that_playlist(cx: &mut TestAppContext) {
+    let (handle, view) = two_playlists(cx);
+
+    // 新开一个窗口走完整流程：一次菜单、一次确认，不依赖「取消之后能否再开菜单」。
+    open_row_menu_and_pick_delete(handle, cx);
+    cx.update_window(handle, |_, window, cx| {
         window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
         window.render_frame(cx);
     })
@@ -312,27 +304,108 @@ fn deleting_a_playlist_asks_for_confirmation(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_playlist_row_menu_renames(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
-    let handle = root_window(cx, slot.clone());
-    let _view = slot.borrow().clone().expect("视图没有建出来");
+    let (handle, _view) = two_playlists(cx);
 
-    // 改名不再有常驻按钮，入口在歌单行的右键菜单第一项。
-    cx.update_window(handle.into(), |_, window, cx| {
+    // 改名不再有常驻按钮，入口在歌单右键菜单里：
+    // 查看 / 播放 / 下一首播放 / 重命名歌单 —— 按四次方向键停在第四项。
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.right_click("playlist-tab:0", cx);
         window.render_frame(cx);
     })
     .unwrap();
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.press("down", cx);
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..4 {
+            window.press("down", cx);
+        }
         window.press("enter", cx);
         window.render_frame(cx);
     })
     .unwrap();
     assert!(
-        cx.update_window(handle.into(), |_, window, cx| window.has_active_dialog(cx))
+        cx.update_window(handle, |_, window, cx| window.has_active_dialog(cx))
             .unwrap(),
-        "右键菜单第一项应当是「重命名歌单」"
+        "右键菜单里的「重命名歌单」应当弹出改名框"
     );
+}
+
+/// 右键第 1 张歌单，按 `downs` 次方向键再回车，等于点中菜单里的第 `downs` 项。
+fn pick_row_menu_item(handle: AnyWindowHandle, tab: usize, downs: usize, cx: &mut TestAppContext) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(format!("playlist-tab:{tab}"), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..downs {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_row_menu_plays_the_clicked_playlist(cx: &mut TestAppContext) {
+    let (handle, view) = two_playlists(cx);
+    cx.update(|app| {
+        view.update(app, |view, _cx| {
+            view.playlists[1].tracks = vec![
+                super::harness::tagged("x.mp3", "x", "x", ""),
+                super::harness::tagged("y.mp3", "y", "x", ""),
+            ];
+        })
+    });
+
+    // 第二项是「播放」：切到这张歌单并换掉播放列表。
+    pick_row_menu_item(handle, 1, 2, cx);
+
+    let (active, titles, current) = cx.update(|app| {
+        let view = view.read(app);
+        (
+            view.active,
+            view.queue
+                .iter()
+                .map(|track| track.title.clone())
+                .collect::<Vec<_>>(),
+            view.playing.as_ref().map(|track| track.title.clone()),
+        )
+    });
+    assert_eq!(active, 1, "「播放」应当先切到被点的那张歌单");
+    assert_eq!(titles, vec!["x", "y"]);
+    assert_eq!(current.as_deref(), Some("x"));
+}
+
+#[gpui_kit::test]
+fn the_row_menu_queues_the_playlist_next(cx: &mut TestAppContext) {
+    let (handle, view) = two_playlists(cx);
+    cx.update(|app| {
+        view.update(app, |view, _cx| {
+            view.playlists[1].tracks = vec![
+                super::harness::tagged("x.mp3", "x", "x", ""),
+                super::harness::tagged("y.mp3", "y", "x", ""),
+            ];
+            // 预先摆好「正在放 a、队列是 a」：插进来的两首应当排在 a 后面，
+            // 而不是把队列换掉（那是「播放」的行为）。
+            view.queue = view.playlists[0].tracks.clone();
+            view.playing = view.queue.first().cloned();
+        })
+    });
+
+    pick_row_menu_item(handle, 1, 3, cx);
+
+    let (titles, current) = cx.update(|app| {
+        let view = view.read(app);
+        (
+            view.queue
+                .iter()
+                .map(|track| track.title.clone())
+                .collect::<Vec<_>>(),
+            view.playing.as_ref().map(|track| track.title.clone()),
+        )
+    });
+    assert_eq!(titles, vec!["a", "x", "y"], "整张歌单插到当前曲目后面");
+    assert_eq!(current.as_deref(), Some("a"), "正在响的那首不能被换掉");
 }

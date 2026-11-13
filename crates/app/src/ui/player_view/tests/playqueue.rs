@@ -88,6 +88,77 @@ fn add_all_to_queue_appends_and_skips_duplicates(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn play_next_inserts_the_playlist_after_the_current_track(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            // 当前歌单：a、b；播放列表正在放 a。
+            view.playlists[0].tracks =
+                vec![tagged("a.mp3", "a", "x", ""), tagged("b.mp3", "b", "x", "")];
+            view.refresh_view();
+            view.create_playlist("待播".into(), cx);
+            view.playlists[1].tracks =
+                vec![tagged("x.mp3", "x", "x", ""), tagged("y.mp3", "y", "x", "")];
+            view.refresh_view();
+            view.queue = view.playlists[0].tracks.clone();
+            view.playing = view.queue.first().cloned();
+            view.queue_playlist_next(1, window, cx);
+        })
+    })
+    .unwrap();
+
+    let (titles, current) = cx.update(|app| {
+        let view = view.read(app);
+        (
+            queue_titles(view),
+            view.playing.as_ref().map(|t| t.title.clone()),
+        )
+    });
+    assert_eq!(
+        titles,
+        vec!["a", "x", "y", "b"],
+        "整张歌单应当插到当前曲目后面，其余顺序不变"
+    );
+    assert_eq!(current.as_deref(), Some("a"), "当前这首不能被换掉");
+
+    // 再点一次：允许重复，用户就是想马上再听一遍这张表。
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| view.queue_playlist_next(1, window, cx))
+    })
+    .unwrap();
+    assert_eq!(
+        cx.update(|app| queue_titles(view.read(app))),
+        vec!["a", "x", "y", "x", "y", "b"],
+        "「下一首播放」不去重"
+    );
+}
+
+#[gpui_kit::test]
+fn play_next_with_an_empty_queue_starts_playing(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.playlists[0].tracks = vec![tagged("x.mp3", "x", "x", "")];
+            view.refresh_view();
+            view.queue_playlist_next(0, window, cx);
+        })
+    })
+    .unwrap();
+
+    let (titles, current) = cx.update(|app| {
+        let view = view.read(app);
+        (
+            queue_titles(view),
+            view.playing.as_ref().map(|t| t.title.clone()),
+        )
+    });
+    assert_eq!(titles, vec!["x"], "空队列时「下一首播放」就等于开始播");
+    assert_eq!(current.as_deref(), Some("x"));
+}
+
+#[gpui_kit::test]
 fn opening_external_audio_appends_to_the_queue(cx: &mut TestAppContext) {
     let paths = samples();
     if paths.len() < 2 {

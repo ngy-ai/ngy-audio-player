@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use gpui_kit::*;
 
+use ngy_audio_engine::engine::same_track;
 use ngy_audio_engine::meta::TrackMeta;
 
 use super::queue::track_key;
@@ -74,6 +75,57 @@ impl PlayerView {
             None => {
                 self.notice = Some(("这张歌单的曲目都已经在播放列表里了".into(), Instant::now()));
             }
+        }
+        cx.notify();
+    }
+
+    /// 「下一首播放」：把第 `index` 张歌单的曲目整段插到当前曲目后面。
+    ///
+    /// 和「添加到播放列表」不一样，这里允许重复——用户点「下一首播放」就是要
+    /// 马上再听一遍这张表，去重会让他少听几首。歌单本身不动，也不切过去。
+    pub(super) fn queue_playlist_next(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(list) = self.playlists.get(index) else {
+            return;
+        };
+        let name = list.name.clone();
+        let tracks = list.tracks.clone();
+        if tracks.is_empty() {
+            self.notice = Some(("这张歌单还没有曲目".into(), Instant::now()));
+            cx.notify();
+            return;
+        }
+        let count = tracks.len();
+        // 插在当前曲目后面；没在播就接到末尾。
+        let at = self
+            .playing
+            .as_ref()
+            .and_then(|playing| {
+                self.queue
+                    .iter()
+                    .position(|queued| same_track(queued, playing))
+            })
+            .map_or(self.queue.len(), |position| position + 1);
+        self.queue.splice(at..at, tracks);
+
+        if self.playing.is_none() {
+            // 播放列表本来没在响：插完直接从头开始，否则按了像没反应。
+            self.start_playing(at, window, cx);
+            self.notice = Some((
+                format!("播放列表：已加入「{name}」{count} 首并开始播放"),
+                Instant::now(),
+            ));
+        } else {
+            // 引擎只换队列、不动当前曲目，所以正在响的这首不会被这一下打断。
+            self.sync_engine_queue();
+            self.notice = Some((
+                format!("已把「{name}」的 {count} 首排到当前曲目之后"),
+                Instant::now(),
+            ));
         }
         cx.notify();
     }

@@ -66,6 +66,26 @@ impl PlayerView {
         self.open_name_dialog(NameTarget::Rename(id), window, cx);
     }
 
+    /// 歌单栏右键「查看」：就是点开它，不动播放列表。
+    pub(super) fn view_playlist_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.switch_playlist(index, cx);
+    }
+
+    /// 歌单栏右键「播放」：切过去，再用它换掉播放列表从第一首开始。
+    pub(super) fn play_playlist_at(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index >= self.playlists.len() {
+            return;
+        }
+        // 先切过去：用户得看得见现在播的是哪张表。
+        self.switch_playlist(index, cx);
+        self.play_all(window, cx);
+    }
+
     /// 歌单栏右键「重命名」：按行号找回 id 再弹命名框。
     pub(super) fn rename_playlist_at(
         &mut self,

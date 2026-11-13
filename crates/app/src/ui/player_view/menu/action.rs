@@ -176,6 +176,12 @@ pub(in crate::ui::player_view) enum MenuAction {
         from: usize,
         list: u64,
     },
+    /// 歌单栏右键：切换到第 N 张歌单看一眼，不动播放。
+    ViewPlaylist(usize),
+    /// 歌单栏右键：用第 N 张歌单换掉播放列表，从第一首开始播。
+    PlayPlaylist(usize),
+    /// 歌单栏右键：把第 N 张歌单的曲目插到当前曲目后面。
+    PlayPlaylistNext(usize),
     /// 歌单栏右键：重命名第 N 张歌单。
     RenamePlaylist(usize),
     /// 歌单栏右键：删除第 N 张歌单（「外部打开」是清空记录）。

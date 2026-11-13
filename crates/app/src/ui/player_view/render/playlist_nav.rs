@@ -57,7 +57,43 @@ impl PlayerView {
                     // 改名 / 删除都收进右键：常驻的小图标会把歌单名挤短，
                     // 而这两个操作本来就不常用。
                     .context_menu(move |menu, _, _| {
-                        let mut menu = menu;
+                        let mut menu = menu
+                            .item(menu_item(
+                                &view,
+                                MenuAction::ViewPlaylist(index),
+                                "查看",
+                                Some(IconName::Eye),
+                                false,
+                            ))
+                            // 空歌单没有可播的东西：菜单项留着并置灰，
+                            // 用户至少能看出这个功能在哪、为什么点不了。
+                            .item(if count == 0 {
+                                PopupMenuItem::new("播放")
+                                    .icon(IconName::Play)
+                                    .disabled(true)
+                            } else {
+                                menu_item(
+                                    &view,
+                                    MenuAction::PlayPlaylist(index),
+                                    "播放",
+                                    Some(IconName::Play),
+                                    false,
+                                )
+                            })
+                            .item(if count == 0 {
+                                PopupMenuItem::new("下一首播放")
+                                    .icon(IconName::CornerDownRight)
+                                    .disabled(true)
+                            } else {
+                                menu_item(
+                                    &view,
+                                    MenuAction::PlayPlaylistNext(index),
+                                    "下一首播放",
+                                    Some(IconName::CornerDownRight),
+                                    false,
+                                )
+                            })
+                            .separator();
                         if !transient {
                             menu = menu.item(menu_item(
                                 &view,
