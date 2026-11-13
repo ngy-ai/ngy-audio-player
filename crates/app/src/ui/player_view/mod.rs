@@ -35,6 +35,7 @@ mod playback;
 mod playlists;
 mod playqueue;
 mod plugin_scan;
+mod project_history;
 mod project_recovery;
 mod queue;
 mod record;

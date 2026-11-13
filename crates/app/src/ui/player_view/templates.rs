@@ -10,6 +10,7 @@ use gpui_kit::*;
 
 use ngy_daw::project::{self, Project};
 
+use super::project_history::HistoryKind;
 use super::settings::library_path;
 use super::view::PlayerView;
 
@@ -59,35 +60,11 @@ impl PlayerView {
         }
     }
 
-    /// 「文件 → 从模板新建…」：选一个模板文件，装成还没保存的新工程。
+    /// 「文件 → 从模板新建…」：模板摊成列表，选中再确认。
+    ///
+    /// 模板文件里存着工程名，列表显示的就是它，不必让用户在时间戳文件名里猜。
     pub(super) fn new_from_template_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog_open.is_some() {
-            return;
-        }
-        self.dialog_open = Some("从模板新建");
-        let start_dir = template_dir();
-        cx.spawn_in(window, async move |this, cx| {
-            let picked = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut dialog = rfd::FileDialog::new()
-                        .set_title("选择工程模板")
-                        .add_filter("声波模板", &["ngyproj"]);
-                    if let Some(dir) = start_dir.filter(|dir| dir.is_dir()) {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    dialog.pick_file()
-                })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.dialog_open = None;
-                let Some(path) = picked else {
-                    return;
-                };
-                this.new_from_template(&path, window, cx);
-            });
-        })
-        .detach();
+        self.open_project_history(HistoryKind::Template, window, cx);
     }
 
     /// 模板装成新工程：**不**继承模板文件的路径，否则第一次「保存」会覆盖模板本身。

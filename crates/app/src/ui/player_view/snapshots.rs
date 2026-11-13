@@ -11,6 +11,7 @@ use gpui_kit::*;
 
 use ngy_daw::project::{self, Project};
 
+use super::project_history::HistoryKind;
 use super::settings::library_path;
 use super::view::PlayerView;
 
@@ -98,35 +99,12 @@ impl PlayerView {
         }
     }
 
-    /// 选一个快照文件恢复。损坏 / 不是工程文件时只提示，不动当前工程。
+    /// 「文件 → 恢复快照」：把盘上的快照摊成一份列表，选中再确认。
+    ///
+    /// 不再走系统文件框：快照是这个程序自己写的，用户没有理由去翻文件名里的
+    /// 时间戳，列表里直接给工程名、轨道数、大小与时间。
     pub(super) fn restore_snapshot_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog_open.is_some() {
-            return;
-        }
-        self.dialog_open = Some("恢复快照");
-        let start_dir = snapshot_dir();
-        cx.spawn_in(window, async move |this, cx| {
-            let picked = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut dialog = rfd::FileDialog::new()
-                        .set_title("选择要恢复的快照")
-                        .add_filter("声波工程", &["ngyproj"]);
-                    if let Some(dir) = start_dir.filter(|dir| dir.is_dir()) {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    dialog.pick_file()
-                })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.dialog_open = None;
-                let Some(path) = picked else {
-                    return;
-                };
-                this.restore_snapshot(&path, window, cx);
-            });
-        })
-        .detach();
+        self.open_project_history(HistoryKind::Snapshot, window, cx);
     }
 
     /// 把快照内容装进当前工程。快照只是「另一个工程文件」，工程路径保持不动，
