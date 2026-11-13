@@ -1,4 +1,4 @@
-//! 主界面组装：顶栏、提示条、主体（歌单栏 + 曲目表 / 正在播放）、传输控制。
+//! 主界面组装：顶栏、主体（歌单栏 + 曲目表 / 正在播放）、提示条、传输控制。
 //!
 //! 每一块在自己的文件里：`render/header.rs`、`render/playlist_nav.rs`、
 //! `render/song_list.rs`、`render/now_playing.rs`、`render/lyrics.rs`、
@@ -53,10 +53,12 @@ impl Render for PlayerView {
             }));
 
         root = root.child(self.render_header(cx));
+        root = root.child(self.render_body(cx));
+
+        // 状态栏贴着控制栏，离播放进度最近，也不挤占头部空间。
         if let Some(status) = self.render_status_bar(cx) {
             root = root.child(status);
         }
-        root = root.child(self.render_body(cx));
 
         root.child(self.render_footer(window, cx))
     }

@@ -133,7 +133,7 @@ impl PlayerView {
                     .gap_2()
                     .items_start()
                     .bg(danger.opacity(0.08))
-                    .border_b_1()
+                    .border_t_1()
                     .border_color(danger.opacity(0.25))
                     .child(
                         Icon::new(IconName::TriangleAlert)
