@@ -29,8 +29,10 @@
 
 ### ffmpeg 内置打包
 
-Symphonia 内置解码失败后才落到系统 ffmpeg。未安装时仍有界面提示，但用户目前需要自行安装。
-要内置分发，必须随包带上对应平台二进制，并满足 GPL / LGPL 及许可证随附要求。
+Windows 已能内置：`scripts/fetch-ffmpeg.ps1` 准备一份 LGPL 静态构建到 `vendor/ffmpeg/`，
+`cargo build --release` 把它复制到产物目录，运行时优先用这一份（见
+[dev/build.md](dev/build.md)）。未完成的是 Linux / macOS 的获取脚本，以及把二进制装进
+安装器而不是散在目录里。内置的必须是 LGPL 构建，随包附许可文本与源码获取方式。
 
 ### 三平台安装包
 

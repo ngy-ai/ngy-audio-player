@@ -13,10 +13,10 @@ Symphonia + 系统 ffmpeg 双层解码。
 | 层 | 实现 | 覆盖 |
 | --- | --- | --- |
 | 内置 | Symphonia（纯 Rust，无 C 依赖） | MP3 / MP2 / MP1、AAC（ADTS / M4A / MP4）、ALAC、FLAC、WAV、AIFF、CAF、Vorbis（OGG）、Matroska / WebM 里的音轨 |
-| 兜底 | 系统 `ffmpeg` 子进程 | Opus、Speex、WMA、APE、WavPack、TTA、TAK、Musepack、DSD（DSF / DFF）、AMR、AC-3 / E-AC-3、DTS、RealAudio、AU、VOC、Wave64、tracker 模块，以及视频容器里的音轨 |
+| 兜底 | `ffmpeg` 子进程 | Opus、Speex、WMA、APE、WavPack、TTA、TAK、Musepack、DSD（DSF / DFF）、AMR、AC-3 / E-AC-3、DTS、RealAudio、AU、VOC、Wave64、tracker 模块、MIDI（取决于 ffmpeg 构建），以及视频容器里的音轨 |
 
-选择策略**不看扩展名**：先试内置解码器，它解不出来才落到 ffmpeg。原因是 `.ogg`
-里既可能是 Vorbis 也可能是 Opus，按扩展名判会判错。
+选择策略**不按扩展名下结论**：格式表里「内置能不能解」只决定先试哪条路，失败了就换
+另一条。`.ogg` 里既可能是 Vorbis 也可能是 Opus，按扩展名判会判错。
 
 两条路径都会在打开时**试解第一块**才算成功 —— 只探测到容器头不代表能出声，
 否则错误会被推迟到播放到一半才冒出来。
@@ -143,19 +143,26 @@ Atmos 对象音频、AAF 交换、自动音准仍未做；普通 5.1 / 7.1 已�
 - 导出完成后，时间线工具条会出现「试听导出」：把成品加回播放列表并直接播放，
   同时切回播放列表视图，方便和工程里的混音对照。
 
-## ffmpeg 是可选的
+## ffmpeg 哪来的
 
-没装 ffmpeg 时，内置那批格式照常播，界面顶部会明说「未装 ffmpeg，部分格式不可用」。
-装法：
+发布包自带一份 ffmpeg（LGPL 静态构建），解压即用，用户不需要自己装。程序按这个顺序
+找：环境变量 `NGY_AUDIO_FFMPEG` → **exe 同目录的内置那份** → `PATH` → 各平台常见安装
+目录；找到之后会真跑一次 `ffmpeg -version` 验证，同名但不可执行的文件不算。
+
+从源码构建、又没准备内置二进制时，才轮到系统 ffmpeg：那时内置那批格式照常播，界面
+顶部会明说「未装 ffmpeg，部分格式不可用」。装法：
 
 - Windows：`winget install Gyan.FFmpeg`，或把 ffmpeg 解压到 `C:\ffmpeg\bin`
 - macOS：`brew install ffmpeg`
 - Ubuntu/Debian：`sudo apt install ffmpeg`
 
-程序按这个顺序找：环境变量 `NGY_AUDIO_FFMPEG` → `PATH` → 各平台常见安装目录。
-找到之后会真跑一次 `ffmpeg -version` 验证，同名但不可执行的文件不算。
+内置的那份是怎么准备的、为什么必须是 LGPL / 静态构建、体积多少，见
+[docs/dev/build.md](docs/dev/build.md)。
 
 ## 构建与运行
+
+从干净仓库构建、准备内置 ffmpeg、打包发布产物的完整流程见
+[docs/dev/build.md](docs/dev/build.md)。日常开发：
 
 ```bash
 cargo run --release                 # 空界面，拖文件进去
@@ -169,9 +176,9 @@ cargo run --release -- a.mp3 b.flac # 直接播
 `libasound2-dev`（cpal 的 ALSA 后端）。
 
 Windows 产物静态链接 MSVC 运行时（`.cargo/config.toml` 里的 `+crt-static`），
-所以 `target\release\ngy-audio-player.exe` 不依赖 VC++ 运行库，单个 exe 直接拷到
-干净机器或 Windows Sandbox 里都能启动，代价是体积略大。沙箱里一般没有 ffmpeg，
-只有内置 Symphonia 那批格式能播。
+所以 `target\release\ngy-audio-player.exe` 不依赖 VC++ 运行库，直接拷到干净机器或
+Windows Sandbox 里都能启动，代价是体积略大。注意发布产物还要带上同目录的
+`ffmpeg.exe`（`cargo build --release` 会自动复制过去），只拷 exe 会退回只能播内置格式。
 
 ## 设为默认播放器（仅 Windows）
 
@@ -269,5 +276,7 @@ crates/daw/              多轨工程内核（不依赖 GPUI，可单独测试�
 - 不做位精确输出（独占模式、DSD 原生），始终走系统默认设备与系统混音。
 - 没有曲库视图：不扫描文件夹建索引。
 - 歌词只认旁挂 `.lrc` / `.srt`，不读内嵌歌词；不支持标签写回与批量编辑。
-- MIDI 需要音源合成，ffmpeg 也放不出来，不在支持范围。
+- MIDI（`.mid` / `.midi`）能拖进来，但内置那份 LGPL ffmpeg 不含 libmodplug，默认解
+  不出来；把 `NGY_AUDIO_FFMPEG` 指向带 libmodplug 的构建（如 gyan.dev 的 full build）
+  才能播。RIFF 包装的 `.rmi` 不支持。
 - 以上哪些会在 v1 内修掉、哪些明确不做，见 [docs/v1-scope.md](docs/v1-scope.md)。
