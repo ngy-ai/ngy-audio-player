@@ -15,9 +15,18 @@ use ngy_daw::time::frames_to_seconds;
 use super::super::seek::{format_time, snapshot_can_seek};
 use super::super::timeline::ViewMode;
 use super::super::view::PlayerView;
+use super::marquee::marquee_line;
+
+/// 左下角当前曲目卡片的宽度。控制行左右两侧等宽，播放键才能落在正中。
+const ENTRY_WIDTH: f32 = 260.0;
+/// 卡片里的小封面边长。
+const ENTRY_COVER: f32 = 40.0;
+/// 卡片内边距（`px_1`）与封面到文字的间距（`gap_2`）。
+const ENTRY_PAD: f32 = 4.0;
+const ENTRY_GAP: f32 = 8.0;
 
 impl PlayerView {
-    pub(super) fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_footer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -97,11 +106,11 @@ impl PlayerView {
         let controls_row = h_flex()
             .items_center()
             .justify_between()
-            .child(self.render_now_playing_entry(cx))
+            .child(self.render_now_playing_entry(window, cx))
             .child(self.render_transport(cx))
             .child(
                 h_flex()
-                    .w(px(260.0))
+                    .w(px(ENTRY_WIDTH))
                     .gap_2()
                     .items_center()
                     .justify_end()
@@ -160,13 +169,19 @@ impl PlayerView {
     }
 
     /// 左下角的当前曲目：小封面 + 曲名 + 歌手，点一下展开 / 收起正在播放面板。
-    fn render_now_playing_entry(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_now_playing_entry(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted;
         let muted_foreground = theme.muted_foreground;
         let border = theme.border;
         let primary = theme.primary;
         let open = self.now_playing_open;
+
+        // 文字列的可视宽度：卡片宽度减掉内边距、封面和间距（`flex_1` + `min_w_0` 之后就这么宽）。
+        let text_width = ENTRY_WIDTH - ENTRY_PAD * 2.0 - ENTRY_COVER - ENTRY_GAP;
+        // 量宽度用的字号必须和下面的 `text_sm` / `text_xs` 对得上：rem = 主题字号。
+        let title_size = theme.font_size * 0.875;
+        let artist_size = theme.font_size * 0.75;
 
         let title = self
             .playing
@@ -188,13 +203,13 @@ impl PlayerView {
 
         let cover: AnyElement = match &self.cover {
             Some(image) => img(image.clone())
-                .size(px(40.0))
+                .size(px(ENTRY_COVER))
                 .flex_none()
                 .rounded_md()
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
             None => div()
-                .size(px(40.0))
+                .size(px(ENTRY_COVER))
                 .flex_none()
                 .rounded_md()
                 .bg(muted)
@@ -214,7 +229,7 @@ impl PlayerView {
         h_flex()
             .id("now-playing-entry")
             .test_support()
-            .w(px(260.0))
+            .w(px(ENTRY_WIDTH))
             .flex_none()
             .gap_2()
             .items_center()
@@ -234,20 +249,28 @@ impl PlayerView {
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
-                    .child(
-                        div()
-                            .text_sm()
-                            .truncate()
-                            .when(open, |this| this.text_color(primary))
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .truncate()
-                            .text_color(muted_foreground)
-                            .child(artist),
-                    ),
+                    // 曲名和歌手都可能很长：放不下就滚起来，别把卡片撑破。
+                    .child(marquee_line(
+                        window,
+                        "now-playing-title",
+                        title,
+                        px(text_width),
+                        title_size,
+                        move |text| {
+                            div()
+                                .text_sm()
+                                .when(open, |this| this.text_color(primary))
+                                .child(text)
+                        },
+                    ))
+                    .child(marquee_line(
+                        window,
+                        "now-playing-artist",
+                        artist,
+                        px(text_width),
+                        artist_size,
+                        move |text| div().text_xs().text_color(muted_foreground).child(text),
+                    )),
             )
             .into_any_element()
     }

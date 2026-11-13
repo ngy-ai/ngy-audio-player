@@ -2,11 +2,12 @@
 //!
 //! 每一块在自己的文件里：`render/header.rs`、`render/playlist_nav.rs`、
 //! `render/song_list.rs`、`render/now_playing.rs`、`render/lyrics.rs`、
-//! `render/footer.rs`。
+//! `render/footer.rs`；`render/marquee.rs` 是文字放不下时的滚动。
 
 mod footer;
 mod header;
 mod lyrics;
+mod marquee;
 mod now_playing;
 mod playlist_nav;
 mod song_list;
@@ -21,7 +22,7 @@ use super::view::PlayerView;
 const NAV_WIDTH: f32 = 220.0;
 
 impl Render for PlayerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 颜色先抄成值：下面要建很多闭包，借 `cx` 会冲突。
         let theme = cx.theme();
         let background = theme.background;
@@ -55,7 +56,7 @@ impl Render for PlayerView {
         }
         root = root.child(self.render_body(cx));
 
-        root.child(self.render_footer(cx))
+        root.child(self.render_footer(window, cx))
     }
 }
 
