@@ -1,4 +1,4 @@
-//! 播放列表：播放全部换队列、添加全部追加、外部打开追加、批量操作、抽屉面板。
+//! 播放列表：播放全部换队列、添加全部追加、外部打开只进队列、批量操作、抽屉面板。
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
@@ -181,12 +181,17 @@ fn opening_external_audio_appends_to_the_queue(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    let (queued, listed) = cx.update(|app| {
+    let (queued, listed, lists) = cx.update(|app| {
         let view = view.read(app);
-        (view.queue.len(), view.active_tracks().len())
+        (
+            view.queue.len(),
+            view.active_tracks().len(),
+            view.playlists.len(),
+        )
     });
     assert_eq!(queued, 2, "再打开一个外部文件应当追加到播放列表");
-    assert_eq!(listed, 2, "「外部打开」这张表本身也照旧收着这两个文件");
+    assert_eq!(listed, 0, "外部文件只进播放列表，不进歌单");
+    assert_eq!(lists, 1, "打开外部文件不该在「我的歌单」里多出一张表");
 }
 
 #[gpui_kit::test]
@@ -349,6 +354,50 @@ fn the_queue_panel_lists_the_play_queue(cx: &mut TestAppContext) {
             .unwrap(),
         "抽屉里应当列出播放列表的每一首"
     );
+}
+
+/// 队列几百首时抽屉要能滚：滚动条是后加的一层覆盖，别把列表的滚动吞掉。
+#[gpui_kit::test]
+fn a_long_queue_still_scrolls_in_the_panel(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    cx.update(|app| {
+        view.update(app, |view, _cx| {
+            view.queue = (0..200)
+                .map(|index| tagged(&format!("{index}.mp3"), &format!("曲目 {index}"), "x", ""))
+                .collect();
+            view.queue_open = true;
+        })
+    });
+
+    // 滚三行之后第 0 行会被移出可见区间，所以盯第 1 行的位置。
+    let second_row_top = |cx: &mut TestAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.find("queue-row:1").bounds().origin.y
+        })
+        .unwrap()
+    };
+    let before = second_row_top(cx);
+
+    // 滚动条是一层绝对定位的覆盖：它得铺满列表高度，否则那根条根本没地方画。
+    let scrollbar = cx
+        .update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.find("queue-scrollbar").bounds()
+        })
+        .unwrap();
+    assert!(
+        scrollbar.size.height > px(100.0),
+        "滚动条要铺满整个列表，实际只有 {:?}",
+        scrollbar.size
+    );
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.scroll("queue-row:0", ScrollDelta::Lines(point(0.0, -3.0)), cx);
+    })
+    .unwrap();
+
+    assert!(second_row_top(cx) < before, "装不下的队列要能靠滚轮往下滚");
 }
 
 #[gpui_kit::test]

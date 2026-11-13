@@ -1,4 +1,6 @@
-//! 歌单的增删改与切换，以及「外部打开」这张临时歌单。
+//! 歌单的增删改与切换。
+//!
+//! 「外部打开」的系统文件不走这里：它们只进播放列表，见 `external.rs`。
 
 use std::time::Instant;
 
@@ -9,10 +11,6 @@ use gpui_kit::*;
 use super::dialogs::NameTarget;
 use super::queue::Playlist;
 use super::view::PlayerView;
-
-/// 「外部打开」歌单的名字：系统 / 命令行交进来的文件先落在这里。
-/// 它不写盘、不许改名 —— 见 `CONTEXT.md` 里「外部打开」词条。
-pub(super) const EXTERNAL_LIST: &str = "外部打开";
 
 impl PlayerView {
     /// 新建一张歌单。名字来自命名对话框，留空时退回「歌单 N」。
@@ -25,7 +23,7 @@ impl PlayerView {
         } else {
             name.to_string()
         };
-        self.playlists.push(Playlist::new(id, name.clone(), false));
+        self.playlists.push(Playlist::new(id, name.clone()));
         self.active = self.playlists.len() - 1;
         self.batch = None;
         self.notice = Some((format!("已新建「{name}」"), Instant::now()));
@@ -58,10 +56,6 @@ impl PlayerView {
         let Some(list) = self.playlists.get(self.active) else {
             return;
         };
-        // 「外部打开」没有名字可改：它由系统交进来的文件堆出来。
-        if list.transient {
-            return;
-        }
         let id = list.id;
         self.open_name_dialog(NameTarget::Rename(id), window, cx);
     }
@@ -96,49 +90,26 @@ impl PlayerView {
         let Some(list) = self.playlists.get(index) else {
             return;
         };
-        if list.transient {
-            return;
-        }
         let id = list.id;
         self.open_name_dialog(NameTarget::Rename(id), window, cx);
     }
 
-    /// 歌单栏右键「删除」：「外部打开」只是清记录，真歌单要确认。
-    pub(super) fn delete_playlist_at(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(transient) = self.playlists.get(index).map(|list| list.transient) else {
-            return;
-        };
-        if transient {
-            // 文件还在磁盘上，清空不需要确认。
-            self.clear_external_list(cx);
-        } else {
-            self.confirm_remove_playlist(index, window, cx);
-        }
-    }
-
     /// 右键菜单「添加到歌单 / 移动到歌单」的去处。
     ///
-    /// 排除当前歌单（原地挪动没有意义）和「外部打开」：那张表退出即丢，
-    /// 往里加歌等于把曲目扔进一个会被扔掉的地方。
+    /// 排除当前歌单：原地挪动没有意义。
     pub(super) fn other_playlists(&self) -> Vec<(u64, String)> {
         let current = self.playlists.get(self.active).map(|list| list.id);
         self.playlists
             .iter()
-            .filter(|list| !list.transient && Some(list.id) != current)
+            .filter(|list| Some(list.id) != current)
             .map(|list| (list.id, list.name.clone()))
             .collect()
     }
 
-    /// 所有能被写入的歌单（去掉「外部打开」）。「收藏全部」用它。
+    /// 所有能被写入的歌单。「收藏全部」用它。
     pub(super) fn real_playlists(&self) -> Vec<(u64, String)> {
         self.playlists
             .iter()
-            .filter(|list| !list.transient)
             .map(|list| (list.id, list.name.clone()))
             .collect()
     }
@@ -165,9 +136,7 @@ impl PlayerView {
     /// 删除一张歌单：至少保留一张；删掉正在看的那个就落到相邻的歌单。
     /// 播放不因此中断——正在响的曲目哪怕来自被删的歌单，也会一直播完。
     pub(super) fn remove_playlist(&mut self, index: usize, cx: &mut Context<Self>) {
-        // 「外部打开」不算歌单：判断「能不能删」时要把它排除。
-        let persistent = self.playlists.iter().filter(|list| !list.transient).count();
-        if persistent <= 1 || index >= self.playlists.len() || self.playlists[index].transient {
+        if self.playlists.len() <= 1 || index >= self.playlists.len() {
             return;
         }
         self.playlists.remove(index);
@@ -228,51 +197,5 @@ impl PlayerView {
                     }
                 })
         });
-    }
-
-    /// 准备好「外部打开」歌单：已经存在就切过去，没有就插到歌单栏最前面。
-    ///
-    /// 不清空内容：每次交进来的文件都接在已有记录后面，之前打开过的要留着。
-    pub(super) fn ensure_external_list(&mut self) {
-        if let Some(index) = self.playlists.iter().position(|list| list.transient) {
-            self.active = index;
-        } else {
-            let id = self.next_playlist_id;
-            self.next_playlist_id += 1;
-            self.playlists
-                .insert(0, Playlist::new(id, EXTERNAL_LIST.into(), true));
-            self.active = 0;
-        }
-        // 外部文件进来就要看曲目，正在播放面板先收起来。
-        self.now_playing_open = false;
-        // 切了列表就得重算可见行，否则渲染还会拿上一张表的行号取曲目。
-        self.refresh_view();
-    }
-
-    /// 系统 / 命令行交进来的文件：接在「外部打开」末尾，并立刻播新来的第一首。
-    pub(super) fn open_external(
-        &mut self,
-        paths: Vec<std::path::PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.ensure_external_list();
-        self.add_paths(paths, true, window, cx);
-    }
-
-    /// 关掉「外部打开」：只清内容，磁盘上的文件一个都不动。
-    pub(super) fn clear_external_list(&mut self, cx: &mut Context<Self>) {
-        let Some(index) = self.playlists.iter().position(|list| list.transient) else {
-            return;
-        };
-        self.playlists.remove(index);
-        if index < self.active {
-            self.active -= 1;
-        }
-        if self.active >= self.playlists.len() {
-            self.active = self.playlists.len().saturating_sub(1);
-        }
-        self.refresh_view();
-        cx.notify();
     }
 }

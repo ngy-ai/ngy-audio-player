@@ -5,6 +5,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -134,13 +135,24 @@ impl PlayerView {
                 .collect::<Vec<_>>()
         });
         container
+            .relative()
             .child(
                 uniform_list("queue-rows", self.queue.len(), move |range, window, cx| {
                     rows(range, window, cx)
                 })
                 .flex_1()
                 .min_h_0()
-                .py_1(),
+                .py_1()
+                .track_scroll(&self.queue_scroll),
+            )
+            // `uniform_list` 只负责滚动，不画滚动条：队列几百首时看不出还有多少在下面。
+            .child(
+                div()
+                    .id("queue-scrollbar")
+                    .test_support()
+                    .absolute()
+                    .inset_0()
+                    .child(Scrollbar::vertical(&self.queue_scroll).viewport_from_layout()),
             )
             .into_any_element()
     }
@@ -206,8 +218,10 @@ impl PlayerView {
                 })
                 .child(
                     div()
-                        .w(px(20.0))
+                        // 队列常有几百首，三位数在 20px 里放不下会折成两行。
+                        .w(px(28.0))
                         .flex_none()
+                        .whitespace_nowrap()
                         .text_xs()
                         .text_color(if is_current {
                             primary

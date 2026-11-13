@@ -33,7 +33,7 @@ fn playlists_are_restored_from_disk(cx: &mut TestAppContext) {
 
     // 造一份「上次退出时」的列表，然后从一个全新的视图里恢复。
     let playlist = |id: u64, name: &str, paths: &[&str]| {
-        let mut list = Playlist::new(id, name.into(), false);
+        let mut list = Playlist::new(id, name.into());
         for path in paths {
             list.push_at(
                 Arc::new(TrackMeta::placeholder(Path::new(path))),
@@ -110,7 +110,7 @@ fn playlists_are_restored_from_disk(cx: &mut TestAppContext) {
 fn library_text_round_trips_names_and_paths() {
     let added = UNIX_EPOCH + Duration::from_millis(1_700_000_123_456);
     let playlist = |name: &str, paths: &[&str]| {
-        let mut list = Playlist::new(1, name.into(), false);
+        let mut list = Playlist::new(1, name.into());
         for path in paths {
             list.push_at(
                 Arc::new(TrackMeta::placeholder(Path::new(path))),
@@ -157,7 +157,7 @@ fn library_keeps_cue_time_windows() {
     let mut meta = TrackMeta::placeholder(Path::new("/tmp/album.flac"));
     meta.window = Some(window);
     meta.duration = Some(window.len());
-    let mut playlist = Playlist::new(1, "整轨".into(), false);
+    let mut playlist = Playlist::new(1, "整轨".into());
     playlist.push_at(Arc::new(meta), None);
 
     let saved = parse_library(&serialize_library(&[&playlist], 0)).expect("应当能解回来");
@@ -188,7 +188,7 @@ fn library_reads_version_2_without_added_time() {
 
 #[test]
 fn library_active_index_is_clamped() {
-    let playlist = |name: &str| Playlist::new(1, name.into(), false);
+    let playlist = |name: &str| Playlist::new(1, name.into());
     let (a, b) = (playlist("A"), playlist("B"));
     let text = serialize_library(&[&a, &b], 9);
     assert_eq!(

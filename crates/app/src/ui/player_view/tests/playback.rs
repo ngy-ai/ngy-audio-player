@@ -158,7 +158,7 @@ fn opening_a_file_switches_to_it_immediately(cx: &mut TestAppContext) {
     );
 }
 
-/// 外部打开是累积的：第二次打开的文件接在第一次后面，前面的记录不能被冲掉。
+/// 外部打开是累积的：第二次打开的文件接在第一次后面，前面的曲目不能被冲掉。
 #[gpui_kit::test]
 fn opening_another_file_keeps_the_earlier_ones(cx: &mut TestAppContext) {
     let paths = samples();
@@ -196,18 +196,20 @@ fn opening_another_file_keeps_the_earlier_ones(cx: &mut TestAppContext) {
         .unwrap();
     }
 
-    let (tracks, current) = cx.update(|app| {
+    let (tracks, current, listed) = cx.update(|app| {
         let view = view.read(app);
         (
-            view.active_tracks()
+            view.queue
                 .iter()
                 .map(|track| track.path.clone())
                 .collect::<Vec<_>>(),
-            view.current_index(),
+            view.queue_position(),
+            view.active_tracks().len(),
         )
     });
-    assert_eq!(tracks, opened, "之前打开过的文件都要留在列表里");
+    assert_eq!(tracks, opened, "之前打开过的文件都要留在播放列表里");
     assert_eq!(current, Some(2), "每次打开都要切到新来的那一首");
+    assert_eq!(listed, 0, "外部打开的文件不该进歌单");
 }
 
 #[gpui_kit::test]

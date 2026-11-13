@@ -125,7 +125,7 @@ impl PlayerView {
     ///
     /// 已经在播放列表里的（比如这首之前从别的歌单播过）不去重成「什么都没发生」：
     /// 用户「打开」它就是想听，于是退回去找它在队列里的位置。
-    fn enqueue_fresh(&mut self, fresh: &[Arc<TrackMeta>]) -> Option<usize> {
+    pub(super) fn enqueue_fresh(&mut self, fresh: &[Arc<TrackMeta>]) -> Option<usize> {
         let first = fresh.first()?;
         self.append_to_queue(fresh.to_vec()).or_else(|| {
             self.queue
@@ -142,6 +142,19 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.expand_cues_then(cues, window, cx, move |this, tracks, window, cx| {
+            this.insert_tracks(tracks, play_first, window, cx);
+        });
+    }
+
+    /// 后台展开 CUE 分轨表，回来交给 `then`（拿到的曲目已带时间窗）。
+    pub(super) fn expand_cues_then(
+        &self,
+        cues: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Vec<TrackMeta>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let task = cx.background_executor().spawn(async move {
             let mut tracks = Vec::new();
             for cue in cues {
@@ -154,9 +167,7 @@ impl PlayerView {
         });
         cx.spawn_in(window, async move |this, cx| {
             let tracks = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.insert_tracks(tracks, play_first, window, cx);
-            });
+            let _ = this.update_in(cx, |this, window, cx| then(this, tracks, window, cx));
         })
         .detach();
     }
@@ -218,6 +229,20 @@ impl PlayerView {
         entries: Vec<ProbeEntry>,
         cx: &mut Context<Self>,
     ) {
+        self.probe_entries(entries, Some(list_id), cx);
+    }
+
+    /// 只进了播放列表、没有歌单可回填的曲目（「外部打开」）：标签回来后只换队列。
+    pub(super) fn probe_queue(&mut self, entries: Vec<ProbeEntry>, cx: &mut Context<Self>) {
+        self.probe_entries(entries, None, cx);
+    }
+
+    fn probe_entries(
+        &mut self,
+        entries: Vec<ProbeEntry>,
+        list_id: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         if entries.is_empty() {
             return;
         }
@@ -234,67 +259,66 @@ impl PlayerView {
         });
         cx.spawn(async move |this, cx| {
             let metas = task.await;
-            let _ = this.update(cx, |this, cx| {
-                let playing = this.playing.clone();
-                let updated = this
-                    .playlists
-                    .iter_mut()
-                    .find(|list| list.id == list_id)
-                    .and_then(|list| {
-                        for meta in &metas {
-                            // 分轨曲目的路径相同，必须连时间窗一起比，否则整张碟
-                            // 会被同一个标签覆盖成同名曲目。
-                            if let Some(slot) =
-                                list.tracks.iter_mut().find(|track| same_track(track, meta))
-                            {
-                                *slot = meta.clone();
-                            }
-                        }
-                        let playing = playing?;
-                        list.tracks
-                            .iter()
-                            .find(|track| same_track(track, &playing))
-                            .cloned()
-                    });
-
-                // 播放列表里存的是加入时的快照：标签回来之后要一起换掉，
-                // 否则播放列表里还是「文件名 + 0:00」那一版。
-                for meta in &metas {
-                    if let Some(slot) = this
-                        .queue
-                        .iter_mut()
-                        .find(|queued| same_track(queued, meta))
-                    {
-                        *slot = meta.clone();
-                    }
-                }
-
-                // 标签回来之后重新看一次封面：`play_track` 当时拿到的还是占位曲目，
-                // 它没有封面，`cover_for` 却已经把路径记下了——不把这条记录清掉，
-                // `load_cover` 会以为「这首看过、就是没封面」，封面永远不上屏。
-                if let Some(track) = updated
-                    && this
-                        .playing
-                        .as_ref()
-                        .is_some_and(|playing| same_track(playing, &track))
-                {
-                    // 引擎里存的可能还是占位曲目（没有时长），把真实标签补进去，
-                    // 否则进度条算不出比例、总时长显示 0:00。
-                    if let Some(player) = &this.player {
-                        player.refresh_metadata(track.clone());
-                    }
-                    if this.cover.is_none() && this.cover_for.as_ref() == Some(&track.path) {
-                        this.cover_for = None;
-                    }
-                    this.playing = Some(track.clone());
-                    this.load_cover(&track, cx);
-                }
-                // 标签回来了：按标题/艺人排序的列表要跟着重排，引擎里的队列也换成新元数据。
-                this.refresh_view();
-                this.sync_engine_queue();
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.apply_probed_metas(&metas, list_id, cx));
         })
         .detach();
+    }
+
+    /// 探测结果回来了：把占位曲目换成真标签。`list_id` 为 `None` 表示这批曲目只活在队列里。
+    fn apply_probed_metas(
+        &mut self,
+        metas: &[Arc<TrackMeta>],
+        list_id: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(list) =
+            list_id.and_then(|id| self.playlists.iter_mut().find(|list| list.id == id))
+        {
+            for meta in metas {
+                // 分轨曲目的路径相同，必须连时间窗一起比，否则整张碟
+                // 会被同一个标签覆盖成同名曲目。
+                if let Some(slot) = list.tracks.iter_mut().find(|track| same_track(track, meta)) {
+                    *slot = meta.clone();
+                }
+            }
+        }
+
+        // 播放列表里存的是加入时的快照：标签回来之后要一起换掉，
+        // 否则播放列表里还是「文件名 + 0:00」那一版。
+        for meta in metas {
+            if let Some(slot) = self
+                .queue
+                .iter_mut()
+                .find(|queued| same_track(queued, meta))
+            {
+                *slot = meta.clone();
+            }
+        }
+
+        // 正在响的那首可能还是占位曲目：换成探测结果。
+        //
+        // 标签回来之后重新看一次封面：`start_playing` 当时拿到的还是占位曲目，
+        // 它没有封面，`cover_for` 却已经把路径记下了——不把这条记录清掉，
+        // `load_cover` 会以为「这首看过、就是没封面」，封面永远不上屏。
+        let updated = self
+            .playing
+            .as_ref()
+            .and_then(|playing| metas.iter().find(|meta| same_track(meta, playing)).cloned());
+        if let Some(track) = updated {
+            // 引擎里存的可能还是占位曲目（没有时长），把真实标签补进去，
+            // 否则进度条算不出比例、总时长显示 0:00。
+            if let Some(player) = &self.player {
+                player.refresh_metadata(track.clone());
+            }
+            if self.cover.is_none() && self.cover_for.as_ref() == Some(&track.path) {
+                self.cover_for = None;
+            }
+            self.playing = Some(track.clone());
+            self.load_cover(&track, cx);
+        }
+        // 标签回来了：按标题/艺人排序的列表要跟着重排，引擎里的队列也换成新元数据。
+        self.refresh_view();
+        self.sync_engine_queue();
+        cx.notify();
     }
 }

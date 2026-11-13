@@ -79,8 +79,6 @@ impl PlayerView {
         };
         let name = playlist.name.clone();
         let count = playlist.tracks.len();
-        // 「外部打开」的名字是系统交进来的文件堆出来的，没有改的余地。
-        let editable = !playlist.transient;
 
         let cover = div()
             .size(px(96.0))
@@ -110,23 +108,21 @@ impl PlayerView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             )
-            .when(editable, |this| {
-                this.child(
-                    div()
-                        .id("rename-playlist")
-                        .test_support()
-                        .child(
-                            Button::new("rename-playlist-button")
-                                .ghost()
-                                .small()
-                                .icon(IconName::PencilLine)
-                                .tooltip("重命名歌单"),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.rename_current_playlist(window, cx)
-                        })),
-                )
-            });
+            .child(
+                div()
+                    .id("rename-playlist")
+                    .test_support()
+                    .child(
+                        Button::new("rename-playlist-button")
+                            .ghost()
+                            .small()
+                            .icon(IconName::PencilLine)
+                            .tooltip("重命名歌单"),
+                    )
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.rename_current_playlist(window, cx)),
+                    ),
+            );
 
         let tools = if self.batch.is_some() {
             self.render_batch_bar(cx)

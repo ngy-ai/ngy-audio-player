@@ -343,7 +343,7 @@ impl PlayerView {
             MenuAction::PlayPlaylist(index) => self.play_playlist_at(index, window, cx),
             MenuAction::PlayPlaylistNext(index) => self.queue_playlist_next(index, window, cx),
             MenuAction::RenamePlaylist(index) => self.rename_playlist_at(index, window, cx),
-            MenuAction::DeletePlaylist(index) => self.delete_playlist_at(index, window, cx),
+            MenuAction::DeletePlaylist(index) => self.confirm_remove_playlist(index, window, cx),
             MenuAction::StartBatch => self.start_batch(cx),
             MenuAction::AddAllToQueue => self.add_all_to_queue(window, cx),
             MenuAction::RemoveFromQueue(position) => self.remove_from_queue(position, cx),

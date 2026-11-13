@@ -195,17 +195,8 @@ impl PlayerView {
         let Some(path) = &self.library_path else {
             return;
         };
-        // 「外部打开」不落盘，所以写盘用的下标要在一份过滤过的视图里重新算。
-        let lists: Vec<&Playlist> = self
-            .playlists
-            .iter()
-            .filter(|list| !list.transient)
-            .collect();
-        let active = self
-            .playlists
-            .get(self.active)
-            .and_then(|current| lists.iter().position(|list| std::ptr::eq(*list, current)))
-            .unwrap_or(0);
+        let lists: Vec<&Playlist> = self.playlists.iter().collect();
+        let active = self.active.min(self.playlists.len().saturating_sub(1));
         if let Err(error) = write_library(path, &lists, active) {
             eprintln!("[library] 保存播放列表失败: {error}");
         }
@@ -228,7 +219,7 @@ impl PlayerView {
             .into_iter()
             .enumerate()
             .map(|(index, (name, entries))| {
-                let mut playlist = Playlist::new(index as u64 + 1, name, false);
+                let mut playlist = Playlist::new(index as u64 + 1, name);
                 for entry in entries {
                     let track = Arc::new(match entry.window {
                         Some(window) => TrackMeta::placeholder_window(&entry.path, window),

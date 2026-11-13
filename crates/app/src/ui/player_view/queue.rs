@@ -29,18 +29,15 @@ pub(super) struct Playlist {
     /// 各不相同，而 `crates/audio` 是引擎层，不该认识「歌单」这个概念。
     /// 旧库文件没有这项记录，对应位置是 `None`，显示时退回文件修改时间。
     pub(super) added: Vec<Option<SystemTime>>,
-    /// 「外部打开」：由双击 / 命令行交进来，进程退出即丢，不写进库文件。
-    pub(super) transient: bool,
 }
 
 impl Playlist {
-    pub(super) fn new(id: u64, name: String, transient: bool) -> Self {
+    pub(super) fn new(id: u64, name: String) -> Self {
         Self {
             id,
             name,
             tracks: Vec::new(),
             added: Vec::new(),
-            transient,
         }
     }
 

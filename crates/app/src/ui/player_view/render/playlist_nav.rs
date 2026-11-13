@@ -21,8 +21,8 @@ impl PlayerView {
         let muted_foreground = theme.muted_foreground;
         let primary = theme.primary;
 
-        // 「外部打开」不是歌单：它只能被清空，不能被改名、也不参与「至少留一张」的计数。
-        let persistent_lists = self.playlists.iter().filter(|list| !list.transient).count();
+        // 只剩一张时不给删：至少要留一张表给用户放曲目。
+        let removable = self.playlists.len() > 1;
         let mut rows = v_flex()
             .id("playlist-nav")
             .flex_1()
@@ -33,8 +33,6 @@ impl PlayerView {
 
         for (index, playlist) in self.playlists.iter().enumerate() {
             let selected = index == self.active;
-            let transient = playlist.transient;
-            let removable = transient || persistent_lists > 1;
             let count = playlist.tracks.len();
             let view = cx.entity().downgrade();
             rows = rows.child(
@@ -64,7 +62,7 @@ impl PlayerView {
                     // 改名 / 删除都收进右键：常驻的小图标会把歌单名挤短，
                     // 而这两个操作本来就不常用。
                     .context_menu(move |menu, _, _| {
-                        let mut menu = menu
+                        let menu = menu
                             .item(menu_item(
                                 &view,
                                 MenuAction::ViewPlaylist(index),
@@ -100,25 +98,15 @@ impl PlayerView {
                                     false,
                                 )
                             })
-                            .separator();
-                        if !transient {
-                            menu = menu.item(menu_item(
+                            .separator()
+                            .item(menu_item(
                                 &view,
                                 MenuAction::RenamePlaylist(index),
                                 "重命名歌单",
                                 Some(IconName::PencilLine),
                                 false,
                             ));
-                        }
-                        if transient {
-                            menu.item(menu_item(
-                                &view,
-                                MenuAction::DeletePlaylist(index),
-                                "清空列表",
-                                Some(IconName::Trash),
-                                false,
-                            ))
-                        } else if removable {
+                        if removable {
                             menu.item(menu_item(
                                 &view,
                                 MenuAction::DeletePlaylist(index),
@@ -137,17 +125,9 @@ impl PlayerView {
                         }
                     })
                     .child(
-                        Icon::new(if transient {
-                            IconName::FilePlus
-                        } else {
-                            IconName::Music
-                        })
-                        .size(px(14.0))
-                        .text_color(if selected {
-                            primary
-                        } else {
-                            muted_foreground
-                        }),
+                        Icon::new(IconName::Music)
+                            .size(px(14.0))
+                            .text_color(if selected { primary } else { muted_foreground }),
                     )
                     .child(
                         div()

@@ -96,6 +96,8 @@ pub struct PlayerView {
     pub(super) batch: Option<BTreeSet<usize>>,
     /// 右侧的播放列表抽屉开着没有。底部那排的队列按钮切换它。
     pub(super) queue_open: bool,
+    /// 播放列表抽屉的滚动位置。`uniform_list` 自己不画滚动条，抽屉另画一根。
+    pub(super) queue_scroll: UniformListScrollHandle,
     /// 曲目表的排序方式与方向。表头点击时改这两个字段。
     pub(super) sort: SortKey,
     pub(super) sort_desc: bool,
@@ -425,7 +427,7 @@ impl PlayerView {
             daw_recovery: false,
             device_retry_at: player_recovery.then_some(now),
             device_probe_at: now + Duration::from_secs(1),
-            playlists: vec![Playlist::new(1, "歌单 1".into(), false)],
+            playlists: vec![Playlist::new(1, "歌单 1".into())],
             active: 0,
             playing: None,
             // 编号只增不减：删掉「歌单 2」再新建，不会冒出一个同名的歌单。
@@ -450,6 +452,7 @@ impl PlayerView {
             view: Vec::new(),
             batch: None,
             queue_open: false,
+            queue_scroll: UniformListScrollHandle::new(),
             sort: SortKey::Manual,
             sort_desc: false,
             now_playing_open: false,
@@ -560,7 +563,7 @@ impl PlayerView {
         this.restore_library(cx);
 
         // 双击文件 / 资源管理器交来的参数（`ngy-audio-player a.mp3 b.flac`）：
-        // 进「外部打开」列表并立刻播放新来的第一首。
+        // 只进播放列表，不进「我的歌单」，并立刻播放新来的第一首。
         let args = instance::launch_files();
         if !args.is_empty() {
             this.open_external(args, window, cx);
