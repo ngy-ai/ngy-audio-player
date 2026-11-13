@@ -10,6 +10,7 @@
 //! - `render` 只负责把状态画出来，不修改状态；
 //! - `seek` / `settings` 是没有视图依赖的纯工具。
 
+mod ab_loop;
 mod automation;
 mod automation_write;
 mod collect;

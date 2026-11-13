@@ -24,12 +24,16 @@ fn default_table_keeps_every_shortcut_that_existed_before() {
         ("right", false, true, true, KeyAction::NudgeRangeForwardFine),
         ("left", false, false, false, KeyAction::SeekBack),
         ("right", false, false, false, KeyAction::SeekForward),
+        ("left", true, false, false, KeyAction::SeekBackOneSecond),
+        ("right", true, false, false, KeyAction::SeekForwardOneSecond),
         ("up", false, false, false, KeyAction::VolumeUp),
         ("down", false, false, false, KeyAction::VolumeDown),
         ("n", false, false, false, KeyAction::NextTrack),
         ("p", false, false, false, KeyAction::PreviousTrack),
         ("delete", false, false, false, KeyAction::RemoveCurrent),
         ("backspace", false, false, false, KeyAction::RemoveCurrent),
+        ("a", false, true, false, KeyAction::SetLoopA),
+        ("b", false, true, false, KeyAction::SetLoopB),
     ];
     for (key, ctrl, shift, alt, expected) in cases {
         assert_eq!(

@@ -24,6 +24,8 @@ impl PlayerView {
         let Some(track) = items.get(position).cloned() else {
             return;
         };
+        // 从这一行重新开播就当换曲：旧的 A/B 点不再算数（引擎侧也会清）。
+        self.reset_ab_loop();
         self.playing = Some(track.clone());
         self.scrubbing = false;
         self.seek_pending = None;

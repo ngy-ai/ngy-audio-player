@@ -117,6 +117,19 @@ impl PlayerView {
                                 .child(format!("{:.2}×", self.speed)),
                         )
                     })
+                    // A/B 角标跟着菜单走：设了点就显示，真正在循环时才写成「A/B 循环」。
+                    .when(
+                        !timeline && (self.ab_start.is_some() || self.ab_end.is_some()),
+                        |this| {
+                            this.child(div().px_1().rounded_md().bg(muted).text_xs().child(
+                                if self.ab_loop_range().is_some() {
+                                    "A/B 循环"
+                                } else {
+                                    "A/B"
+                                },
+                            ))
+                        },
+                    )
                     .child(
                         Icon::new(if volume <= 0.001 {
                             IconName::VolumeX

@@ -59,7 +59,7 @@ impl KeymapBody {
             .collect()
     }
 
-    /// 把 17 行输入框读成一张表。每行都会覆盖掉同名动作的默认绑定，
+    /// 把每个动作的输入框读成一张表。每行都会覆盖掉同名动作的默认绑定，
     /// 所以从 `default()` 起步和从空表起步结果一致。
     fn collect(&self, cx: &App) -> Result<KeyMap, String> {
         let mut map = KeyMap::default();

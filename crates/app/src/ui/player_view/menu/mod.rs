@@ -16,6 +16,7 @@ use ngy_daw::engine::{CustomPreset, Normalize, RenderPreset};
 
 use crate::shell;
 
+use super::ab_loop::AbPoint;
 use super::settings::write_setting;
 use super::timeline::{FadeEdge, ViewMode};
 use super::timeline_export::{
@@ -311,6 +312,9 @@ impl PlayerView {
             MenuAction::SelectMarkerSegment => {
                 self.select_marker_segment(cx);
             }
+            MenuAction::SetLoopA => self.set_ab_point(AbPoint::A, cx),
+            MenuAction::SetLoopB => self.set_ab_point(AbPoint::B, cx),
+            MenuAction::ClearAbLoop => self.clear_ab_loop(cx),
             MenuAction::Undo => self.undo(window, cx),
             MenuAction::Redo => self.redo(window, cx),
             MenuAction::OpenKeymap => self.open_keymap_dialog(window, cx),

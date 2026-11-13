@@ -3,6 +3,8 @@
 
 use super::*;
 
+use super::super::ab_loop::AbPoint;
+
 impl PlayerView {
     pub(in crate::ui::player_view) fn render_menu_bar(
         &self,
@@ -252,11 +254,48 @@ impl PlayerView {
         let can_undo = self.can_undo();
         let can_redo = self.can_redo();
         let snap_on = self.timeline_snap;
+        // A/B 重复只属于播放列表：多轨视图有标尺选区循环，两套循环会互相改位置。
+        let ab_available = self.mode == ViewMode::Player;
+        let ab_a_label = self.ab_menu_label(AbPoint::A);
+        let ab_b_label = self.ab_menu_label(AbPoint::B);
+        let ab_on = self.ab_loop_range().is_some();
+        let ab_has_points = self.ab_start.is_some() || self.ab_end.is_some();
         let edit_menu = top("menu-edit-button", "编辑").dropdown_menu(move |menu, _, _| {
             menu.item(
                 menu_item(&edit_view, MenuAction::Undo, "撤销", None, false).disabled(!can_undo),
             )
             .item(menu_item(&edit_view, MenuAction::Redo, "重做", None, false).disabled(!can_redo))
+            .separator()
+            .item(
+                menu_item(
+                    &edit_view,
+                    MenuAction::SetLoopA,
+                    ab_a_label.clone(),
+                    None,
+                    false,
+                )
+                .disabled(!ab_available),
+            )
+            .item(
+                menu_item(
+                    &edit_view,
+                    MenuAction::SetLoopB,
+                    ab_b_label.clone(),
+                    None,
+                    false,
+                )
+                .disabled(!ab_available),
+            )
+            .item(
+                menu_item(
+                    &edit_view,
+                    MenuAction::ClearAbLoop,
+                    "清除 A/B 重复",
+                    None,
+                    ab_on,
+                )
+                .disabled(!ab_available || !ab_has_points),
+            )
             .separator()
             .item(menu_item(
                 &edit_view,

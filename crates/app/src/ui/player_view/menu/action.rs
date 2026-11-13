@@ -120,6 +120,11 @@ pub(in crate::ui::player_view) enum MenuAction {
     RemoveSelectedMarker,
     /// 时间线：把播放头所在的标记区间设成导出区间。
     SelectMarkerSegment,
+    /// 播放列表：把当前播放位置设为 A / B 点（两点齐了开始循环）。
+    SetLoopA,
+    SetLoopB,
+    /// 关掉 A/B 重复。
+    ClearAbLoop,
     /// 时间线：撤销上一步编辑。
     Undo,
     /// 时间线：重做刚撤销的一步。

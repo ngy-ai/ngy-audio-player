@@ -21,15 +21,19 @@ pub(in crate::ui::player_view) enum KeyAction {
     NudgeRangeForwardFine,
     SeekBack,
     SeekForward,
+    SeekBackOneSecond,
+    SeekForwardOneSecond,
     VolumeUp,
     VolumeDown,
     NextTrack,
     PreviousTrack,
     RemoveCurrent,
+    SetLoopA,
+    SetLoopB,
 }
 
 impl KeyAction {
-    pub(in crate::ui::player_view) const ALL: [KeyAction; 17] = [
+    pub(in crate::ui::player_view) const ALL: [KeyAction; 21] = [
         KeyAction::Undo,
         KeyAction::Redo,
         KeyAction::TogglePlay,
@@ -42,11 +46,15 @@ impl KeyAction {
         KeyAction::NudgeRangeForwardFine,
         KeyAction::SeekBack,
         KeyAction::SeekForward,
+        KeyAction::SeekBackOneSecond,
+        KeyAction::SeekForwardOneSecond,
         KeyAction::VolumeUp,
         KeyAction::VolumeDown,
         KeyAction::NextTrack,
         KeyAction::PreviousTrack,
         KeyAction::RemoveCurrent,
+        KeyAction::SetLoopA,
+        KeyAction::SetLoopB,
     ];
 
     pub(in crate::ui::player_view) fn id(self) -> &'static str {
@@ -63,11 +71,15 @@ impl KeyAction {
             KeyAction::NudgeRangeForwardFine => "nudge_range_forward_fine",
             KeyAction::SeekBack => "seek_back",
             KeyAction::SeekForward => "seek_forward",
+            KeyAction::SeekBackOneSecond => "seek_back_one_second",
+            KeyAction::SeekForwardOneSecond => "seek_forward_one_second",
             KeyAction::VolumeUp => "volume_up",
             KeyAction::VolumeDown => "volume_down",
             KeyAction::NextTrack => "next_track",
             KeyAction::PreviousTrack => "previous_track",
             KeyAction::RemoveCurrent => "remove_current",
+            KeyAction::SetLoopA => "set_loop_a",
+            KeyAction::SetLoopB => "set_loop_b",
         }
     }
 
@@ -89,11 +101,15 @@ impl KeyAction {
             KeyAction::NudgeRangeForwardFine => "选区微调 →（Shift）",
             KeyAction::SeekBack => "后退 5 秒",
             KeyAction::SeekForward => "前进 5 秒",
+            KeyAction::SeekBackOneSecond => "后退 1 秒",
+            KeyAction::SeekForwardOneSecond => "前进 1 秒",
             KeyAction::VolumeUp => "音量 +5%",
             KeyAction::VolumeDown => "音量 −5%",
             KeyAction::NextTrack => "下一首",
             KeyAction::PreviousTrack => "上一首",
             KeyAction::RemoveCurrent => "移除当前曲目",
+            KeyAction::SetLoopA => "设为 A 点",
+            KeyAction::SetLoopB => "设为 B 点",
         }
     }
 }
@@ -224,12 +240,16 @@ fn default_bindings() -> Vec<Binding> {
         bind(NudgeRangeForwardFine, "right", false, true, true),
         bind(SeekBack, "left", false, false, false),
         bind(SeekForward, "right", false, false, false),
+        bind(SeekBackOneSecond, "left", true, false, false),
+        bind(SeekForwardOneSecond, "right", true, false, false),
         bind(VolumeUp, "up", false, false, false),
         bind(VolumeDown, "down", false, false, false),
         bind(NextTrack, "n", false, false, false),
         bind(PreviousTrack, "p", false, false, false),
         bind(RemoveCurrent, "delete", false, false, false),
         bind(RemoveCurrent, "backspace", false, false, false),
+        bind(SetLoopA, "a", false, true, false),
+        bind(SetLoopB, "b", false, true, false),
     ]
 }
 

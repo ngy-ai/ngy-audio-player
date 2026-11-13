@@ -108,6 +108,9 @@ pub struct PlayerView {
     pub(super) replay_gain: bool,
     /// 播放速度（1.0 = 原速）。变速会让音调跟着变。
     pub(super) speed: f32,
+    /// A/B 重复的两个点（秒）。两侧都设好且 B 在 A 之后才真的循环。
+    pub(super) ab_start: Option<f64>,
+    pub(super) ab_end: Option<f64>,
     /// 播放列表保存位置；`None` 表示这次运行不持久化（单元测试）。
     pub(super) library_path: Option<PathBuf>,
     /// 正在跑的格式转换。对话框关掉后任务还在，完成后由 `tick` 报一声。
@@ -452,6 +455,8 @@ impl PlayerView {
                 .and_then(|value| value.parse::<f32>().ok())
                 .map(|speed| speed.clamp(0.25, 4.0))
                 .unwrap_or(1.0),
+            ab_start: None,
+            ab_end: None,
             focus,
             mode: ViewMode::Player,
             spectral: None,
@@ -734,6 +739,8 @@ impl PlayerView {
         };
         if switched && let Some(track) = playing {
             self.playing = Some(track.clone());
+            // A/B 点是「这一首」上的位置，换歌之后不该继续切新歌。
+            self.reset_ab_loop();
             self.load_cover(&track, cx);
             // 换歌就换歌词：同名 .lrc 自动读，没有就显示空状态。
             self.open_lyrics(&track, cx);

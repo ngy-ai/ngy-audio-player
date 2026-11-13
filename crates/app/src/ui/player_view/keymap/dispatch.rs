@@ -4,6 +4,7 @@
 
 use gpui_kit::*;
 
+use super::super::ab_loop::AbPoint;
 use super::super::timeline::ViewMode;
 use super::super::view::PlayerView;
 use super::table::KeyAction;
@@ -73,11 +74,17 @@ impl PlayerView {
             }
             KeyAction::SeekBack => self.seek_by(-5.0, cx),
             KeyAction::SeekForward => self.seek_by(5.0, cx),
+            // Ctrl+方向键细调 1 秒，和整段跳转共用 `seek_by`（时间线模式下自动转给 DAW）。
+            KeyAction::SeekBackOneSecond => self.seek_by(-1.0, cx),
+            KeyAction::SeekForwardOneSecond => self.seek_by(1.0, cx),
             KeyAction::VolumeUp => self.nudge_keyboard_volume(0.05, window, cx),
             KeyAction::VolumeDown => self.nudge_keyboard_volume(-0.05, window, cx),
             KeyAction::NextTrack => self.step(1, window, cx),
             KeyAction::PreviousTrack => self.step(-1, window, cx),
             KeyAction::RemoveCurrent => self.remove_current(cx),
+            // A/B 点属于播放列表的播放位置；时间线模式在 `set_ab_point` 里给出提示。
+            KeyAction::SetLoopA => self.set_ab_point(AbPoint::A, cx),
+            KeyAction::SetLoopB => self.set_ab_point(AbPoint::B, cx),
         }
     }
 
