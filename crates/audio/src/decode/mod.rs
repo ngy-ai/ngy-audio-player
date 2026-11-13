@@ -50,9 +50,9 @@ pub trait Decoder: Send {
 
 /// 打开一条解码流。
 ///
-/// 策略是**先试内置解码器**：它对主流格式更快、能精确 seek、不用起子进程。
-/// 只有它打不开（不支持的编码 / 容器，例如 Opus、WMA、APE、DSD）才落到 ffmpeg。
-/// 按扩展名预先分类是不行的：`.ogg` 里既可能是 Vorbis，也可能是 Opus。
+/// 两个后端都会试，**先试谁由格式表决定**：`builtin: true` 的格式先走内置解码器
+/// （更快、能精确 seek、不起子进程），`builtin: false` 的先走 ffmpeg。
+/// 扩展名只是提示，最终以实际试解为准：`.ogg` 里既可能是 Vorbis 也可能是 Opus。
 pub fn open(path: &Path, target_rate: u32) -> anyhow::Result<Box<dyn Decoder>> {
     open_range(path, target_rate, None)
 }
@@ -66,16 +66,43 @@ pub fn open_range(
     target_rate: u32,
     window: Option<TimeWindow>,
 ) -> anyhow::Result<Box<dyn Decoder>> {
-    let builtin = symphonia_backend::open(path, window);
-    match builtin {
-        Ok(decoder) => Ok(decoder),
-        Err(builtin_error) => match ffmpeg::open(path, target_rate, window) {
+    // 先试哪个只看格式表里的预期，失败再换另一个。顺序只决定「先付哪份开销」：
+    // 对 Opus / WMA / APE / DSD 这类，内置解码器必然失败，先跑它只是白开一次文件、
+    // 白探一次容器（`.wma` 的文件多到能影响整张专辑的加载时间）。
+    if expected_builtin(path) {
+        match symphonia_backend::open(path, window) {
             Ok(decoder) => Ok(decoder),
-            Err(ffmpeg_error) => Err(anyhow::anyhow!(
-                "这个文件两种解码路径都失败了\n内置解码器：{builtin_error:#}\nffmpeg：{ffmpeg_error:#}"
-            )),
-        },
+            Err(builtin_error) => ffmpeg::open(path, target_rate, window)
+                .map_err(|ffmpeg_error| both_failed(builtin_error, ffmpeg_error)),
+        }
+    } else {
+        match ffmpeg::open(path, target_rate, window) {
+            Ok(decoder) => Ok(decoder),
+            Err(ffmpeg_error) => symphonia_backend::open(path, window)
+                .map_err(|builtin_error| both_failed(builtin_error, ffmpeg_error)),
+        }
     }
+}
+
+/// 格式表里对这个扩展名的预期：内置解码器通常能解吗？
+///
+/// 只是「先试谁」的提示，不是判据 —— 真正的结论永远来自实际试解。未知扩展名
+/// 沿用老顺序（先内置）：那类文件更可能是被改过扩展名的常见音频。
+fn expected_builtin(path: &Path) -> bool {
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(crate::format::lookup)
+    {
+        Some(info) => info.builtin,
+        None => true,
+    }
+}
+
+/// 两条路都失败时的报错。固定按「内置 → ffmpeg」的顺序拼，与试的顺序无关：
+/// 用户读到的排查线索不该随扩展名变来变去。
+fn both_failed(builtin: anyhow::Error, ffmpeg: anyhow::Error) -> anyhow::Error {
+    anyhow::anyhow!("这个文件两种解码路径都失败了\n内置解码器：{builtin:#}\nffmpeg：{ffmpeg:#}")
 }
 
 /// 5.1 / 7.1 下混到立体声用的系数（ITU-R BS.775）：中置与环绕各按 -3dB 摊进左右。
@@ -208,5 +235,42 @@ mod tests {
         let mut out = Vec::new();
         to_stereo(vec![1.0, 1.0, 1.0, 0.0, 1.0, 1.0], 6, &mut out);
         assert!(out.iter().all(|sample| sample.abs() <= 1.0), "{:?}", out);
+    }
+
+    /// 内置解码器能解的格式该先走内置，省掉一次子进程启动。
+    #[test]
+    fn builtin_formats_are_tried_builtin_first() {
+        for name in ["a.mp3", "a.flac", "a.wav", "a.m4a", "a.ogg", "a.mkv"] {
+            assert!(
+                expected_builtin(Path::new(name)),
+                "{name} 应该先试内置解码器"
+            );
+        }
+    }
+
+    /// 内置解码器解不了的格式直接交给 ffmpeg，别白开一次文件再失败。
+    #[test]
+    fn ffmpeg_only_formats_skip_the_builtin_attempt() {
+        for name in ["a.opus", "a.wma", "a.ape", "a.dsf", "a.amr", "a.mod"] {
+            assert!(
+                !expected_builtin(Path::new(name)),
+                "{name} 应该直接走 ffmpeg"
+            );
+        }
+    }
+
+    /// 没扩展名、不认识的扩展名都该保持老顺序；大小写不影响判断。
+    #[test]
+    fn unknown_extensions_keep_the_builtin_first_default() {
+        for name in ["A.FLAC", "no-extension", "a.bin"] {
+            assert!(
+                expected_builtin(Path::new(name)),
+                "{name} 应该先试内置解码器"
+            );
+        }
+        assert!(
+            !expected_builtin(Path::new("A.WMA")),
+            "扩展名大小写不该影响判断"
+        );
     }
 }
