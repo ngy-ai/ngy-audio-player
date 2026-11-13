@@ -46,3 +46,13 @@ curl -O https://samples.ffmpeg.org/A-codecs/lossless/luckynight.ape
 文件头，才不会把这个文件当成 WAV。
 
 本机要是已经有别的 `.ape` 曲目，拷进来也行，只要长于 30 秒。
+
+MIDI 同理，ffmpeg 合成不出源文件。Windows 上直接借系统自带的那首（87 秒）：
+
+```bash
+cp /c/Windows/Media/flourish.mid testdata/
+```
+
+它验证两件事：`.mid` 能靠 ffmpeg 的 libmodplug 出声，以及这条路径不走内置解码器。
+注意 libmodplug 不是每个 ffmpeg 构建都有（gyan.dev 的 full build 带）。没带的话
+这个样本会解码失败，那是环境问题，不是回归。

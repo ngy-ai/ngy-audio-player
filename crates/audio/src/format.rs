@@ -30,7 +30,7 @@ pub const ALL_EXTS: &[&str] = &[
     "opus", "spx", "wma", "asf", "ape", "wv", "tta", "tak", "shn", "mpc", "dsf", "dff", "amr",
     "awb", "ac3", "eac3", "ec3", "dts", "dtshd", "ra", "rm", "rmvb", "au", "snd", "voc", "w64",
     "paf", "svx", "ircam", "sf", "mod", "xm", "s3m", "it", "mtm", "umx", "gme", "nsf", "spc",
-    "vgm", "vgz", "ay", "gbs", "hes", "kss", "sap",
+    "vgm", "vgz", "ay", "gbs", "hes", "kss", "sap", "mid", "midi",
     // —— 视频容器：能放出其中的音轨，但不该被当成音频文件去抢默认程序 ——
     "avi", "mov", "flv", "wmv", "ts", "m2ts", "mpg", "mpeg", "3gp", "3g2", "ogv", "vob",
 ];
@@ -81,6 +81,11 @@ pub fn lookup(ext: &str) -> Option<FormatInfo> {
         "gme" | "nsf" | "spc" | "vgm" | "vgz" | "ay" | "gbs" | "hes" | "kss" | "sap" => {
             ("Game Music", false, true)
         }
+        // MIDI 里没有波形，出声靠 ffmpeg 构建里的 libmodplug 现场合成。这个能力
+        // 不是每个 ffmpeg 都带（精简构建没有），所以能播但不登记为系统默认程序：
+        // 双击仍然交给系统原来的播放器。（RIFF 包装的 `.rmi` 连 libmodplug 也不认，
+        // 实测是 Invalid data，因此不列进来。）
+        "mid" | "midi" => ("MIDI", false, false),
         // 视频容器也常带音轨：能放出声音，只是不画画面。
         "avi" | "mov" | "flv" | "wmv" | "ts" | "m2ts" | "mpg" | "mpeg" | "3gp" | "3g2" | "ogv"
         | "vob" => ("Video Container", false, false),
@@ -190,5 +195,18 @@ mod tests {
         // 不登记 ≠ 不能播：拖进来照样要出声。
         assert!(is_audio_path(std::path::Path::new("movie.mkv")));
         assert!(!lookup("mkv").unwrap().shell);
+    }
+
+    #[test]
+    fn midi_plays_but_never_claims_the_default_player() {
+        // 能不能播取决于宿主机的 ffmpeg 构建，不该绑住双击行为。
+        for name in ["tune.mid", "tune.midi", "TUNE.MID"] {
+            assert!(
+                is_audio_path(std::path::Path::new(name)),
+                "{name} 应该能拖进来"
+            );
+        }
+        assert!(!lookup("mid").unwrap().shell);
+        assert!(!shell_extensions().contains(&"mid"));
     }
 }
