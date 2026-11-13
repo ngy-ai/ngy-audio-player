@@ -63,18 +63,18 @@ impl PlayerView {
             .map(|snapshot| snapshot.volume)
             .unwrap_or(0.8);
 
-        let tracks = self.active_tracks();
-        let current_index = self.current_index();
         let count = if timeline {
             format!("{} 轨", self.project.tracks.len())
-        } else if tracks.is_empty() {
+        } else if self.playing.is_none() {
             String::new()
+        } else if let Some(index) = self.current_index() {
+            format!("{}/{}", index + 1, self.active_tracks().len())
+        } else if let Some(position) = self.queue_position() {
+            // 正在响的这首不在当前歌单里（外部打开只进播放列表）：按队列算，
+            // 否则这里会一直挂着「0/758」，看着像没在播。
+            format!("{}/{}", position + 1, self.queue.len())
         } else {
-            format!(
-                "{}/{}",
-                current_index.map(|index| index + 1).unwrap_or(0),
-                tracks.len()
-            )
+            format!("0/{}", self.active_tracks().len())
         };
 
         let progress_row = h_flex()
