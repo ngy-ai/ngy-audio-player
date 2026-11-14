@@ -9,6 +9,7 @@ use gpui_kit::{AppContext, TestAppContext};
 
 use ngy_daw::project::Clip;
 
+use super::super::asset_pool::AssetPool;
 use super::super::timeline::ViewMode;
 use super::harness::window_with_view;
 
@@ -80,6 +81,44 @@ fn collecting_copies_material_and_keeps_absolute_paths_in_memory(cx: &mut TestAp
     assert!(copy.is_absolute(), "内存里要留绝对路径：{copy:?}");
     assert_eq!(copy, expected, "路径要指到副本");
     assert!(material.is_file(), "源文件不能被搬走");
+}
+
+/// 收集完，素材池看到的就是收集后的样子：一条素材、标着「已收集」、没有孤儿。
+///
+/// 这条把「收集」与「素材池」两头接上：池是从 `Clip.source` 现算的，
+/// 收集把路径指到副本之后，池就该跟着认出来。
+#[gpui_kit::test]
+fn the_pool_mirrors_what_collect_wrote(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    let root = temp_dir("pool");
+    let project_path = root.join("song.ngyproj");
+    let material = root.join("外景/vox.wav");
+    touch(&material);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.mode = ViewMode::Timeline;
+            this.project_path = Some(project_path.clone());
+            let track = this.project.add_track("人声");
+            this.project
+                .add_clip(track, Clip::new(material.clone(), 0, 48_000))
+                .expect("轨还在");
+            this.collect_sources(window, cx);
+        })
+    })
+    .expect("窗口没跑起来");
+    cx.run_until_parked();
+
+    cx.update(|app| {
+        let this = view.read(app);
+        let pool = AssetPool::from_project(&this.project, this.project_path.as_deref());
+        assert_eq!(pool.entries().len(), 1, "收集后仍是一条素材");
+        assert_eq!(pool.entries()[0].clips, 1);
+        assert_eq!(pool.entries()[0].tracks, 1);
+        assert!(pool.entries()[0].collected, "副本落在素材目录里");
+        assert!(pool.entries()[0].bytes.is_some(), "副本真实存在");
+        assert!(pool.unused().is_empty(), "刚收集完不该有孤儿");
+    });
 }
 
 #[gpui_kit::test]

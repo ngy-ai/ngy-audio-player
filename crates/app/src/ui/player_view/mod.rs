@@ -12,6 +12,7 @@
 //! - `seek` / `settings` 是没有视图依赖的纯工具。
 
 mod ab_loop;
+mod asset_pool;
 mod automation;
 mod automation_write;
 mod batch;

@@ -46,6 +46,8 @@ pub(in crate::ui::player_view) enum MenuAction {
     RelinkSources,
     /// 把工程引用的素材复制进 `<工程名>.assets/`，让工程目录自包含。
     CollectSources,
+    /// 看看工程引用了哪些素材、各被几处用着，顺带清理没人引用的副本。
+    AssetPool,
     /// 给当前工程留一份带时间戳的只读快照。
     SaveSnapshot,
     /// 从快照恢复工程。

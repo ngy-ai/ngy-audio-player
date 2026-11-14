@@ -250,6 +250,93 @@ fn cancelling_keeps_assets_from_an_earlier_run() {
     );
 }
 
+/// 素材池按路径去重、引用多的在前；同一条轨里用两次只算一条轨。
+#[test]
+fn the_pool_counts_references_per_file_and_per_track() {
+    let root = temp_dir("pool");
+    let project_path = root.join("song.ngyproj");
+    let kick = write(&root.join("鼓/kick.wav"));
+    let vox = write(&root.join("人声.wav"));
+    let gone = root.join("丢了.wav");
+
+    let mut project = Project::new("池", RATE);
+    let drums = project.add_track("鼓");
+    let voice = project.add_track("唱");
+    for offset in [0, RATE as u64] {
+        project
+            .add_clip(drums, Clip::new(kick.clone(), offset, RATE as u64))
+            .expect("轨还在");
+    }
+    project
+        .add_clip(voice, Clip::new(vox.clone(), 0, RATE as u64))
+        .expect("轨还在");
+    project
+        .add_clip(voice, Clip::new(gone.clone(), 0, RATE as u64))
+        .expect("轨还在");
+
+    let pool = project::pool(&project, Some(&project_path));
+    assert_eq!(pool.len(), 3, "三个不同文件");
+    assert_eq!(pool[0].path, kick, "引用最多的排最前");
+    assert_eq!(pool[0].clips, 2);
+    assert_eq!(pool[0].tracks, 1, "同一条轨里用两次只算一条轨");
+    assert_eq!(pool[0].bytes, Some(10), "假素材是 10 个字节");
+    assert!(!pool[0].collected, "还没收集");
+
+    let missing = pool
+        .iter()
+        .find(|entry| entry.path == gone)
+        .expect("找不到的文件也要列出来");
+    assert_eq!(missing.bytes, None, "文件不在时没有大小");
+}
+
+/// 清理只列素材目录里没人引用的文件；工程还在用的、目录外的都不动。
+#[test]
+fn unreferenced_lists_only_orphans_in_the_assets_dir() {
+    let root = temp_dir("orphans");
+    let project_path = root.join("song.ngyproj");
+    let dir = assets_dir(&project_path);
+    let used = write(&dir.join("用过.wav"));
+    let orphan = write(&dir.join("没人要.wav"));
+    let elsewhere = write(&root.join("别处/不在素材目录.wav"));
+
+    let mut project = Project::new("孤儿", RATE);
+    let track = project.add_track("轨");
+    project
+        .add_clip(track, Clip::new(used, 0, RATE as u64))
+        .expect("轨还在");
+    project
+        .add_clip(track, Clip::new(elsewhere, RATE as u64, RATE as u64))
+        .expect("轨还在");
+
+    assert_eq!(
+        project::unreferenced(&project, &project_path),
+        vec![orphan.clone()]
+    );
+    std::fs::remove_file(&orphan).expect("删掉孤儿");
+    assert!(project::unreferenced(&project, &project_path).is_empty());
+}
+
+/// 收集之后池里标成「已收集」，素材目录里也就没有孤儿。
+#[test]
+fn collected_material_is_marked_and_leaves_no_orphans() {
+    let root = temp_dir("collected");
+    let project_path = root.join("song.ngyproj");
+    let material = write(&root.join("外景/人声.wav"));
+    let mut project = project_with(&[&material]);
+    collect(&mut project, &project_path).expect("收集素材");
+    // 与界面一致：收集完把相对路径解析回绝对再算池（内存里始终是绝对）。
+    project::resolve(&mut project, &root);
+
+    let pool = project::pool(&project, Some(&project_path));
+    assert_eq!(pool.len(), 1);
+    assert!(pool[0].collected, "收集过的要标出来");
+    assert_eq!(
+        pool[0].bytes,
+        std::fs::metadata(&material).ok().map(|meta| meta.len())
+    );
+    assert!(project::unreferenced(&project, &project_path).is_empty());
+}
+
 #[test]
 fn a_failed_copy_does_not_leave_half_a_set() {
     let root = temp_dir("fail");

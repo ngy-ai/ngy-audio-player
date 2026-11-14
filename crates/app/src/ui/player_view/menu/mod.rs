@@ -167,6 +167,7 @@ impl PlayerView {
             MenuAction::SaveProject => self.save_project_dialog(window, cx),
             MenuAction::RelinkSources => self.relink_sources_dialog(window, cx),
             MenuAction::CollectSources => self.collect_sources(window, cx),
+            MenuAction::AssetPool => self.open_asset_pool(window, cx),
             MenuAction::SaveSnapshot => self.save_snapshot(cx),
             MenuAction::RestoreSnapshot => self.restore_snapshot_dialog(window, cx),
             MenuAction::SaveAsTemplate => self.save_as_template(cx),

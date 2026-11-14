@@ -214,6 +214,107 @@ pub fn collect_cancellable(
     Ok(report)
 }
 
+/// 素材池里的一条：一个磁盘文件，以及工程里有多少片段引用它。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetEntry {
+    /// 绝对路径（内存里的 `Clip.source` 已经是绝对）。
+    pub path: PathBuf,
+    /// 引用它的片段数。
+    pub clips: usize,
+    /// 引用它的轨道数。
+    pub tracks: usize,
+    /// 磁盘上的字节数；文件不在时是 `None`。
+    pub bytes: Option<u64>,
+    /// 是否落在本工程的素材目录里（收集过的）。
+    pub collected: bool,
+}
+
+/// 工程的素材池：按路径去重，引用多的在前，同数按路径排。
+///
+/// 「池」是从 `Clip.source` 现算的，**不存进工程文件**：路径本来就是唯一真相，
+/// 再存一份池就有两种真相，删片段时忘了同步就会漂。所以这里只回答两个问题：
+/// 每个文件被几处用着、素材目录里还有哪些文件已经没人引用。
+///
+/// `project_path` 只用来判断「是不是已收集进 `<工程名>.assets/`」；没保存过的
+/// 工程传 `None`，这时一律算成没收集。
+pub fn pool(project: &Project, project_path: Option<&Path>) -> Vec<AssetEntry> {
+    let dir = project_path.map(assets_dir);
+    let mut entries: Vec<AssetEntry> = Vec::new();
+    for track in &project.tracks {
+        let mut seen_in_track: Vec<&Path> = Vec::new();
+        for clip in &track.clips {
+            let key = path_key(&clip.source);
+            let used_in_track = seen_in_track.iter().any(|path| path_key(path) == key);
+            if !used_in_track {
+                seen_in_track.push(&clip.source);
+            }
+            match entries
+                .iter_mut()
+                .find(|entry| path_key(&entry.path) == key)
+            {
+                Some(entry) => {
+                    entry.clips += 1;
+                    if !used_in_track {
+                        entry.tracks += 1;
+                    }
+                }
+                None => entries.push(AssetEntry {
+                    bytes: std::fs::metadata(&clip.source).ok().map(|meta| meta.len()),
+                    collected: dir
+                        .as_deref()
+                        .is_some_and(|dir| clip.source.starts_with(dir)),
+                    path: clip.source.clone(),
+                    clips: 1,
+                    tracks: 1,
+                }),
+            }
+        }
+    }
+    entries.sort_by(|left, right| {
+        right
+            .clips
+            .cmp(&left.clips)
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    entries
+}
+
+/// 素材目录里已经没人引用的文件（只扫这一层，收集出来的副本都是平铺的）。
+///
+/// 判定按 [`pool`] 的同一套路径等价关系走：工程里还引用着的绝不会出现在这里。
+/// 目录不存在时返回空——没收集过就没有可清的东西。
+pub fn unreferenced(project: &Project, project_path: &Path) -> Vec<PathBuf> {
+    let dir = assets_dir(project_path);
+    let Ok(read) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut used: Vec<String> = pool(project, Some(project_path))
+        .into_iter()
+        .map(|entry| path_key(&entry.path))
+        .collect();
+    used.sort();
+    used.dedup();
+
+    let mut unused: Vec<PathBuf> = read
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| used.binary_search(&path_key(path)).is_err())
+        .collect();
+    unused.sort();
+    unused
+}
+
+/// 路径的等价键：Windows 上大小写不敏感，同一文件写两遍不该算成两份素材。
+fn path_key(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text.into_owned()
+    }
+}
+
 /// 两个路径是不是同一个文件。只比较内容长度不够，还要求同目录同名。
 fn same_file(a: &Path, b: &Path) -> bool {
     let Ok(a_meta) = std::fs::metadata(a) else {

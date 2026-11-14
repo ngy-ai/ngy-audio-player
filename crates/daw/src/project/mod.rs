@@ -10,8 +10,8 @@ mod relink;
 mod template;
 
 pub use assets::{
-    ASSETS_SUFFIX, CollectCancelled, CollectReport, assets_dir, collect, collect_cancellable,
-    relativized, resolve,
+    ASSETS_SUFFIX, AssetEntry, CollectCancelled, CollectReport, assets_dir, collect,
+    collect_cancellable, pool, relativized, resolve, unreferenced,
 };
 pub use model::{
     AutomationLane, AutomationMode, AutomationPoint, Clip, ClipOverlap, CompSegment, Curve,

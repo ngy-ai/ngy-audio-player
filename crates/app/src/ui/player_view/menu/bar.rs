@@ -79,6 +79,13 @@ impl PlayerView {
             ))
             .item(menu_item(
                 &file_view,
+                MenuAction::AssetPool,
+                "素材池…",
+                None,
+                false,
+            ))
+            .item(menu_item(
+                &file_view,
                 MenuAction::SaveAsTemplate,
                 "保存为模板…",
                 None,
