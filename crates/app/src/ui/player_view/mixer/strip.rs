@@ -11,11 +11,12 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use ngy_daw::project::{EffectKind, EffectSlot, MIN_GAIN_DB, Track, TrackKind};
+use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN};
+use ngy_daw::project::{EffectKind, EffectSlot, Track, TrackKind};
 
 use super::super::plugin_scan::plugin_label;
-use super::super::timeline_edit::pan_label;
 use super::super::view::PlayerView;
+use super::auto_values::{fader_captions, pan_caption};
 use super::bus::strip_background;
 use super::{
     FADER_HEIGHT, ROW_GAP, ROW_HEIGHT, STRIP_WIDTH, SlotOwner, mixer_menu_item, slider_number,
@@ -44,11 +45,15 @@ impl PlayerView {
                 )
             })
             .unwrap_or((track.gain_db, track.pan));
-        let gain_text = if gain_value <= MIN_GAIN_DB {
-            "-∞".to_string()
-        } else {
-            format!("{gain_value:+.1} dB")
-        };
+        // 自动化在回放时，推子停在手动值上，真正在走的电平单起一行写出来。
+        let (gain_text, auto_gain) = fader_captions(
+            gain_value,
+            self.automation_playing_value(track_id, 0, PARAM_GAIN),
+        );
+        let pan_text = pan_caption(
+            pan_value,
+            self.automation_playing_value(track_id, 0, PARAM_PAN),
+        );
 
         // 输入 / 路由：音频轨看片段，总线轨看汇进来的子轨。
         let input_text = match track.kind {
@@ -156,12 +161,26 @@ impl PlayerView {
                 .gap(px(6.0))
                 .child(self.render_mixer_meter(Some(track_id), cx))
                 .child(
-                    v_flex().items_center().gap_1().child(gain_slider).child(
-                        div()
-                            .text_xs()
-                            .text_color(muted_foreground)
-                            .child(gain_text),
-                    ),
+                    v_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(gain_slider)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_foreground)
+                                .child(gain_text),
+                        )
+                        .when_some(auto_gain, |this, text| {
+                            this.child(
+                                div()
+                                    .id(format!("daw-mixer-auto-gain:{track_id}"))
+                                    .test_support()
+                                    .text_xs()
+                                    .text_color(primary)
+                                    .child(text),
+                            )
+                        }),
                 ),
         );
 
@@ -175,12 +194,7 @@ impl PlayerView {
                         .w_full()
                         .justify_between()
                         .child(div().text_xs().text_color(muted_foreground).child("声像"))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted_foreground)
-                                .child(pan_label(pan_value)),
-                        ),
+                        .child(div().text_xs().text_color(muted_foreground).child(pan_text)),
                 )
                 .child(div().w_full().child(pan_slider)),
         );

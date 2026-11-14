@@ -206,6 +206,110 @@ fn ten_curves_across_twenty_tracks_keep_up_with_realtime() {
 }
 
 #[test]
+fn the_mixer_publishes_the_value_it_is_playing() {
+    // 界面显示「当前回放值」靠这条通道：混到斜坡中点，回读值必须等于同一条曲线
+    // 在该块起始帧上的求值结果——界面自己插值是另一回事。
+    let (mut project, track) = project(-6.0);
+    project.add_automation(ParamTarget::track_param(track, "gain"));
+    let lane = project.automation[0].id;
+    project.automation[0].points = vec![
+        AutomationPoint::new(0, -30.0),
+        AutomationPoint::new(RATE as u64, -10.0),
+    ];
+
+    let bank = Arc::new(super::super::AutoReadback::default());
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mixer.attach_readback(bank.clone());
+
+    mix_once(&mut mixer);
+    assert_eq!(bank.values(), vec![(lane, -30.0)], "第一块落在曲线起点");
+
+    // 混到中途再看：这一块算的是块起始帧上的值。
+    let before = mixer.position();
+    mix_once(&mut mixer);
+    let expected = crate::automation::value_at(&project.automation[0], before).unwrap();
+    let values = bank.values();
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0].0, lane);
+    assert!(
+        (values[0].1 - expected).abs() < 1e-6,
+        "回读值应当等于曲线求值：期望 {expected}，实际 {}",
+        values[0].1
+    );
+}
+
+#[test]
+fn an_armed_lane_publishes_no_playback_value() {
+    // 被写入接管的曲线这一块由推子说话，曲线值没生效：这时回读必须是「没有值」，
+    // 界面才会显示手上的那个数，而不是曲线上的旧点。
+    let (mut project, track) = project(-6.0);
+    project.add_automation(ParamTarget::track_param(track, "gain"));
+    let lane = project.automation[0].id;
+    project.automation[0].points = vec![AutomationPoint::new(0, -30.0)];
+
+    let bank = Arc::new(super::super::AutoReadback::default());
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mixer.attach_readback(bank.clone());
+    mix_once(&mut mixer);
+    assert_eq!(bank.values().len(), 1);
+
+    mixer.set_write_armed(&[lane]);
+    mix_once(&mut mixer);
+    assert!(bank.values().is_empty(), "接管期间不该有回放值");
+}
+
+#[test]
+fn switching_automation_off_clears_the_published_value() {
+    let (mut project, track) = project(-6.0);
+    project.add_automation(ParamTarget::track_param(track, "gain"));
+    project.automation[0].points = vec![AutomationPoint::new(0, -30.0)];
+
+    let bank = Arc::new(super::super::AutoReadback::default());
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mixer.attach_readback(bank.clone());
+    mix_once(&mut mixer);
+    assert_eq!(bank.values().len(), 1);
+
+    project.automation[0].mode = AutomationMode::Off;
+    assert!(mixer.update_from(&project));
+    mix_once(&mut mixer);
+    assert!(
+        bank.values().is_empty(),
+        "关掉自动化之后不能停在上一次的读数上"
+    );
+}
+
+#[test]
+fn deleting_the_curve_drops_it_from_the_readback() {
+    let (mut project, track) = project(-6.0);
+    project.add_automation(ParamTarget::track_param(track, "gain"));
+    project.automation[0].points = vec![AutomationPoint::new(0, -30.0)];
+
+    let bank = Arc::new(super::super::AutoReadback::default());
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mixer.attach_readback(bank.clone());
+    mix_once(&mut mixer);
+    assert_eq!(bank.values().len(), 1);
+
+    project.automation.clear();
+    assert!(mixer.update_from(&project));
+    assert!(bank.values().is_empty(), "删掉的曲线立刻从回读结果里消失");
+}
+
+#[test]
+fn an_empty_curve_publishes_no_playback_value() {
+    // 空曲线等于「没写自动化」：参数回落到手动值，界面也不该显示曲线值。
+    let (mut project, track) = project(-6.0);
+    project.add_automation(ParamTarget::track_param(track, "gain"));
+
+    let bank = Arc::new(super::super::AutoReadback::default());
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mixer.attach_readback(bank.clone());
+    mix_once(&mut mixer);
+    assert!(bank.values().is_empty());
+}
+
+#[test]
 fn a_slot_curve_overrides_the_stored_param_and_restores_it() {
     use crate::project::{EffectKind, db_to_factor};
 

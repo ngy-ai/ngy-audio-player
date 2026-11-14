@@ -8,13 +8,15 @@ use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use ngy_daw::automation::PARAM_GAIN;
-use ngy_daw::project::{AutomationMode, MASTER_OWNER, MIN_GAIN_DB};
+use ngy_daw::project::{AutomationMode, MASTER_OWNER};
 
 use super::super::menu::{MenuAction, menu_item};
 use super::super::view::PlayerView;
+use super::auto_values::fader_captions;
 use super::{FADER_HEIGHT, ROW_HEIGHT, STRIP_WIDTH, SlotOwner, slider_number};
 
 /// 通道条底色：总线比音频轨深一档，再配主色描边，一眼能分出「这条只是汇总」。
@@ -38,11 +40,11 @@ impl PlayerView {
             .as_ref()
             .and_then(|state| slider_number(&state.read(cx).value()))
             .unwrap_or(self.project.master.gain_db);
-        let gain_text = if gain_value <= MIN_GAIN_DB {
-            "-∞".to_string()
-        } else {
-            format!("{gain_value:+.1} dB")
-        };
+        // 主推子的自动化回放值单起一行：主总线一动影响整条混音，更该看得见。
+        let (gain_text, auto_gain) = fader_captions(
+            gain_value,
+            self.automation_playing_value(MASTER_OWNER, 0, PARAM_GAIN),
+        );
         let soft_limit = self.project.master.soft_limit;
         let fader = self
             .mixer_master_gain
@@ -150,12 +152,26 @@ impl PlayerView {
                     .gap(px(6.0))
                     .child(self.render_mixer_meter(None, cx))
                     .child(
-                        v_flex().items_center().gap_1().child(fader).child(
-                            div()
-                                .text_xs()
-                                .text_color(muted_foreground)
-                                .child(gain_text),
-                        ),
+                        v_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(fader)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_foreground)
+                                    .child(gain_text),
+                            )
+                            .when_some(auto_gain, |this, text| {
+                                this.child(
+                                    div()
+                                        .id("daw-mixer-auto-gain:master")
+                                        .test_support()
+                                        .text_xs()
+                                        .text_color(primary)
+                                        .child(text),
+                                )
+                            }),
                     ),
             )
             .child(

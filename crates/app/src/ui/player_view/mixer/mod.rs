@@ -7,10 +7,16 @@
 //! 连续量的分工沿用引擎那一侧：拖动只写参数快照，混音线程下一块就跟上，
 //! 既不重建混音器也不排自动保存；松手才把最终值落进工程并发一次 `SetProject`。
 //! 结构变化（增删 / 重排效果槽、改路由、增删发送）一律整份工程下发。
+//!
+//! 自动化在回放时，控件**不**跟着曲线动（拖动它仍然是手动编辑）：真正在走的
+//! 那个值由混音线程回读上来，显示在推子下面或参数数值右侧的一行小字里，
+//! 见 `auto_values`。
 
+mod auto_values;
 mod bus;
 mod meter;
 mod monitor;
+mod param_field;
 mod params;
 mod plugin_params;
 mod routing;
@@ -200,6 +206,9 @@ impl PlayerView {
         self.slot_param_drag = None;
         if self.mixer_open {
             self.sync_mixer_sliders(window, cx);
+        } else {
+            // 收发室没人看了：留着上一次的读数，重新展开会先闪一下旧值。
+            self.mixer_auto.clear();
         }
         cx.notify();
     }

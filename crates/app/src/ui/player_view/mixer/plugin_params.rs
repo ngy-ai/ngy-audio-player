@@ -101,15 +101,37 @@ pub(super) fn row(
     } else {
         format!("{value:.2}")
     };
+    let primary = cx.theme().primary;
+    let automatable = entry.automatable;
+    // 曲线名字用插件自己的 id（`clap:<id>`），与建曲线时存进工程的那个名字一致。
+    let param = effect::plugin_param(entry.param_id);
     let mut trailing = h_flex().gap_1().items_center().child(
         div()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(text),
     );
+    // 曲线在回放时，滑块停在手动值上，真正在走的那个数补在右边。
+    if automatable
+        && let Some(auto) = view.upgrade().and_then(|view| {
+            view.read(cx)
+                .automation_playing_value(owner.owner_id(), slot_id, &param)
+        })
+    {
+        let auto = if entry.stepped {
+            format!("{auto:.0}")
+        } else {
+            format!("{auto:.2}")
+        };
+        trailing = trailing.child(
+            div()
+                .text_xs()
+                .text_color(primary)
+                .child(format!("自动 {auto}")),
+        );
+    }
     // 主总线的插件参数与轨道走同一个入口。
-    if entry.automatable {
-        let param = effect::plugin_param(entry.param_id);
+    if automatable {
         let view_for_button = view.clone();
         trailing = trailing.child(
             Button::new(format!("daw-plugin-auto:{slot_id}:{}", entry.param_id))

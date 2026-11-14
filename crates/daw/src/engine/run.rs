@@ -20,7 +20,7 @@ use crate::project::Project;
 use crate::time::{Frames, frames_to_seconds, seconds_to_frames};
 
 use super::automation_write::Recorder;
-use super::mixer::{MeterBank, Mixer};
+use super::mixer::{AutoReadback, MeterBank, Mixer};
 use super::monitor;
 use super::params::ParamSnapshot;
 use super::record::{Punch, PunchTrim, RecordSession};
@@ -33,6 +33,8 @@ use super::{BLOCK_FRAMES, Command, StoppedRecord};
 pub(super) struct UiChannels {
     pub(super) params: Arc<ParamSnapshot>,
     pub(super) meters: Arc<MeterBank>,
+    /// 自动化回放值：混音线程写、界面读，句柄在重建之间保持稳定。
+    pub(super) readback: Arc<AutoReadback>,
     /// 欠载计数：缓冲见底时加一，诊断面板只读。
     pub(super) underruns: Arc<AtomicU64>,
     /// 插件槽的错误原因。只在重建混音器时写一次，不在 `mix` 里碰它。
@@ -152,6 +154,7 @@ pub(super) fn mix_loop(
     let UiChannels {
         params,
         meters,
+        readback,
         underruns,
         plugin_errors,
     } = ui;
@@ -167,7 +170,7 @@ pub(super) fn mix_loop(
                        params: &Arc<ParamSnapshot>,
                        armed: &[u64],
                        meters: &MeterBank| {
-        let built = build_mixer(project, from, params, armed, meters);
+        let built = build_mixer(project, from, params, armed, meters, &readback);
         if let Ok(mut slot) = plugin_errors.lock() {
             *slot = built.plugin_errors();
         }
@@ -620,11 +623,14 @@ fn build_mixer(
     params: &Arc<ParamSnapshot>,
     armed: &[u64],
     meters: &MeterBank,
+    readback: &Arc<AutoReadback>,
 ) -> Mixer {
     let mut mixer = Mixer::new(project, from, params.clone());
     mixer.set_write_armed(armed);
     // 表句柄由 `MeterBank` 保管，重建混音器只是重新挂一次，读数不会断。
     mixer.attach_meters(meters);
+    // 自动化回放值同一个道理：句柄留在 `AutoReadback` 里，界面手里的引用不失效。
+    mixer.attach_readback(readback.clone());
     mixer
 }
 

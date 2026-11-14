@@ -253,6 +253,11 @@ pub struct PlayerView {
     pub(super) mixer_scroll: ScrollHandle,
     /// 混音器每轨 / 主总线的电平表显示状态（峰值、保持、削波）。
     pub(super) mixer_meter: MeterDisplay,
+    /// 自动化这一块真正生效的值：曲线 id → 值。混音线程写、`tick` 读回来。
+    ///
+    /// 界面不去碰曲线求值：被写入接管的曲线这一块由手上的推子说话，
+    /// 自己算会显示一个没在用的数。
+    pub(super) mixer_auto: HashMap<u64, f32>,
     /// 常驻 tick 的间隔。混音器展开时缩短到 30 Hz 左右，让电平表跟得上；
     /// 由 `tick` 自己写，异步循环每次醒来读一次。
     pub(super) tick_span: Rc<Cell<Duration>>,
@@ -543,6 +548,7 @@ impl PlayerView {
             slot_param_drag: None,
             mixer_scroll: ScrollHandle::new(),
             mixer_meter: MeterDisplay::default(),
+            mixer_auto: HashMap::new(),
             tick_span: Rc::new(Cell::new(TICK)),
         };
 
@@ -647,9 +653,10 @@ impl PlayerView {
         if self.mode == ViewMode::Timeline {
             // 自动化写入：写模式的起停与已录点的合并都靠这一拍。
             self.tick_automation_write(cx);
-            // 电平表同理：收起混音器就完全不读，别让混音线程陪着界面跑。
+            // 电平表与自动化回放值同理：收起混音器就完全不读，别让混音线程陪着界面跑。
             if self.mixer_open {
                 self.tick_mixer_meters(cx);
+                self.tick_mixer_automation();
             }
             // 录音中的每一拍：区间到点收尾，循环录音则每绕回选区封一圈。
             self.tick_record(

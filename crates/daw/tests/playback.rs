@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ngy_daw::engine::DawEngine;
-use ngy_daw::project::{AutomationMode, ParamTarget};
+use ngy_daw::project::{AutomationMode, AutomationPoint, ParamTarget};
 use ngy_daw::time::{frames_to_seconds, seconds_to_frames};
 use ngy_daw::{Clip, Project};
 
@@ -169,6 +169,81 @@ fn seeking_a_marker_frame_has_zero_error() {
         );
     }
     assert_eq!(engine.error(), None, "定位期间不该出错");
+}
+
+#[test]
+fn the_playing_automation_value_follows_the_curve() {
+    // 回读值是混音线程每块写一次的：离线渲染与纯混音器单测都走不到这条路径，
+    // 只能靠真实设备验「界面读到的确实是正在走的那个数」。
+    let rate = 48_000;
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/tone.wav");
+    if !sample.exists() {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    }
+    let engine = match DawEngine::new(rate) {
+        Ok(engine) => engine,
+        Err(error) => {
+            eprintln!("跳过：没有可用的音频输出设备：{error}");
+            return;
+        }
+    };
+
+    let mut project = Project::new("回读测试", rate);
+    let track = project.add_track("A");
+    project.add_clip(track, Clip::new(sample, 0, rate as u64 * 10));
+    let lane = project.add_automation(ParamTarget::track_param(track, "gain"));
+    // 4 秒从 -60 走到 0 dB：起点、斜率都能从读数上看出来。
+    project.automation[0].points = vec![
+        AutomationPoint::new(0, -60.0),
+        AutomationPoint::new(rate as u64 * 4, 0.0),
+    ];
+    engine.set_project(project);
+    engine.seek(0);
+    engine.play();
+    for _ in 0..100 {
+        if engine.is_playing() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(engine.is_playing(), "播放没有启动");
+
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(50));
+        if let Some((_, value)) = engine
+            .automation_values()
+            .into_iter()
+            .find(|(id, _)| *id == lane)
+        {
+            seen.push(value);
+        }
+    }
+
+    assert!(
+        seen.len() >= 5,
+        "回读值应当每块都在更新，实际只读到 {} 次",
+        seen.len()
+    );
+    // 解码侧本来就跑在「已经听到」的前面（输出缓冲两秒），所以第一个读数不是
+    // 曲线起点；能断言的是「它在斜坡上、只往上走、而且盖过了 0 dB 的手动值」。
+    let first = seen[0];
+    let last = seen.last().copied().unwrap_or_default();
+    assert!(
+        seen.iter().all(|value| (-60.0..=-1.0).contains(value)),
+        "回读值应当落在曲线范围内：{seen:?}"
+    );
+    assert!(
+        last > first + 0.5,
+        "一秒的斜坡上读数该往前走，实际 {first} → {last}"
+    );
+    assert!(
+        seen.windows(2).all(|pair| pair[1] >= pair[0] - 0.01),
+        "斜坡上的回读值不该回退：{seen:?}"
+    );
+    assert_eq!(engine.error(), None, "回读期间出现错误");
+    engine.pause();
 }
 
 #[test]

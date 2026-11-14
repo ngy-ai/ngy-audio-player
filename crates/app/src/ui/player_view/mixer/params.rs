@@ -1,7 +1,7 @@
 //! 效果槽参数对话框：一个槽一页。
 //!
 //! 滑动只写参数快照，松手才落进工程：和混音器上的推子同一条规则。
-//! 参数编号直接复用引擎里的 `effect_param` 常量，两边不会各写一份魔数。
+//! 参数表在 `param_field`（编号、范围、读写工程字段），这里只管布局与交互。
 
 use std::time::Instant;
 
@@ -12,174 +12,12 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use ngy_audio_engine::dsp::{EQ_BANDS, EQ_FREQUENCIES, EQ_RANGE_DB};
-use ngy_daw::engine::effect_param;
-use ngy_daw::project::{EffectKind, EffectParams, EffectSlot};
+use ngy_daw::project::{EffectKind, EffectSlot};
 
 use super::super::view::PlayerView;
+use super::param_field::ParamField;
 use super::plugin_params::PluginFieldSlider;
 use super::{SlotOwner, mixer_menu_item, slider_number};
-
-/// 一个可调的标量参数。限幅开关与侧链不走这里：前者是布尔量，后者是对象引用。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ParamField {
-    EqBand(usize),
-    Threshold,
-    Ratio,
-    Attack,
-    Release,
-    Makeup,
-    GateThreshold,
-    GateRange,
-    GateAttack,
-    GateRelease,
-    Gain,
-}
-
-impl ParamField {
-    fn for_kind(kind: &EffectKind) -> Vec<Self> {
-        match kind {
-            EffectKind::Eq => (0..EQ_BANDS).map(Self::EqBand).collect(),
-            EffectKind::Compressor => vec![
-                Self::Threshold,
-                Self::Ratio,
-                Self::Attack,
-                Self::Release,
-                Self::Makeup,
-            ],
-            EffectKind::Gate => vec![
-                Self::GateThreshold,
-                Self::GateRange,
-                Self::GateAttack,
-                Self::GateRelease,
-            ],
-            EffectKind::Gain => vec![Self::Gain],
-            // 插件槽的参数是运行期从插件里枚举出来的，不在这份内置参数表里。
-            EffectKind::Plugin(_) => Vec::new(),
-        }
-    }
-
-    /// 参数编号，与混音器 `SlotStream::set_param` 用的是同一套常量。
-    fn param_id(self) -> u32 {
-        match self {
-            Self::EqBand(band) => effect_param::EQ_BAND_BASE + band as u32,
-            Self::Threshold => effect_param::THRESHOLD,
-            Self::Ratio => effect_param::RATIO,
-            Self::Attack => effect_param::ATTACK,
-            Self::Release => effect_param::RELEASE,
-            Self::Makeup => effect_param::MAKEUP,
-            Self::GateThreshold => effect_param::GATE_THRESHOLD,
-            Self::GateRange => effect_param::GATE_RANGE,
-            Self::GateAttack => effect_param::GATE_ATTACK,
-            Self::GateRelease => effect_param::GATE_RELEASE,
-            Self::Gain => effect_param::GAIN,
-        }
-    }
-
-    /// 自动化里的参数名，与 `ngy_daw::automation::effect` 是同一套字符串。
-    ///
-    /// 工程文件里存名字，混音线程求值时换成编号；两边的映射只在 daw 里维护一份。
-    fn automation_id(self) -> String {
-        use ngy_daw::automation::effect;
-        match self {
-            Self::EqBand(band) => effect::eq_band(band),
-            Self::Threshold => effect::THRESHOLD.into(),
-            Self::Ratio => effect::RATIO.into(),
-            Self::Attack => effect::ATTACK.into(),
-            Self::Release => effect::RELEASE.into(),
-            Self::Makeup => effect::MAKEUP.into(),
-            Self::GateThreshold => effect::GATE_THRESHOLD.into(),
-            Self::GateRange => effect::GATE_RANGE.into(),
-            Self::GateAttack => effect::GATE_ATTACK.into(),
-            Self::GateRelease => effect::GATE_RELEASE.into(),
-            Self::Gain => effect::GAIN.into(),
-        }
-    }
-
-    /// `(最小, 最大, 步进)`，与 `dsp` 里的参数范围保持一致。
-    fn range(self) -> (f32, f32, f32) {
-        match self {
-            Self::EqBand(_) => (-EQ_RANGE_DB, EQ_RANGE_DB, 0.1),
-            Self::Threshold => (-60.0, 0.0, 0.5),
-            Self::Ratio => (1.0, 20.0, 0.1),
-            Self::Attack => (0.1, 200.0, 0.1),
-            Self::Release => (5.0, 2_000.0, 1.0),
-            Self::Makeup => (0.0, 24.0, 0.5),
-            Self::GateThreshold => (-80.0, 0.0, 1.0),
-            Self::GateRange => (0.0, 60.0, 1.0),
-            Self::GateAttack => (0.1, 100.0, 0.1),
-            Self::GateRelease => (5.0, 2_000.0, 1.0),
-            Self::Gain => (-24.0, 24.0, 0.5),
-        }
-    }
-
-    fn label(self) -> String {
-        match self {
-            Self::EqBand(band) => {
-                frequency_label(EQ_FREQUENCIES.get(band).copied().unwrap_or_default())
-            }
-            Self::Threshold => "起控电平".into(),
-            Self::Ratio => "压缩比".into(),
-            Self::Attack => "起音".into(),
-            Self::Release => "释放".into(),
-            Self::Makeup => "补偿增益".into(),
-            Self::GateThreshold => "门限".into(),
-            Self::GateRange => "衰减量".into(),
-            Self::GateAttack => "起音".into(),
-            Self::GateRelease => "释放".into(),
-            Self::Gain => "增益".into(),
-        }
-    }
-
-    fn format(self, value: f32) -> String {
-        match self {
-            Self::EqBand(_) | Self::Gain => format!("{value:+.1} dB"),
-            Self::Ratio => format!("{value:.1} : 1"),
-            Self::Threshold | Self::Makeup | Self::GateThreshold | Self::GateRange => {
-                format!("{value:+.1} dB")
-            }
-            Self::Attack | Self::Release | Self::GateAttack | Self::GateRelease => {
-                format!("{value:.0} ms")
-            }
-        }
-    }
-
-    fn value(self, params: &EffectParams) -> f32 {
-        match self {
-            Self::EqBand(band) => params.eq.get(band).copied().unwrap_or_default(),
-            Self::Threshold => params.threshold_db,
-            Self::Ratio => params.ratio,
-            Self::Attack => params.attack_ms,
-            Self::Release => params.release_ms,
-            Self::Makeup => params.makeup_db,
-            Self::GateThreshold => params.gate_threshold_db,
-            Self::GateRange => params.gate_range_db,
-            Self::GateAttack => params.gate_attack_ms,
-            Self::GateRelease => params.gate_release_ms,
-            Self::Gain => params.gain_db,
-        }
-    }
-
-    fn apply(self, params: &mut EffectParams, value: f32) {
-        match self {
-            Self::EqBand(band) => {
-                if let Some(gain) = params.eq.get_mut(band) {
-                    *gain = value;
-                }
-            }
-            Self::Threshold => params.threshold_db = value,
-            Self::Ratio => params.ratio = value,
-            Self::Attack => params.attack_ms = value,
-            Self::Release => params.release_ms = value,
-            Self::Makeup => params.makeup_db = value,
-            Self::GateThreshold => params.gate_threshold_db = value,
-            Self::GateRange => params.gate_range_db = value,
-            Self::GateAttack => params.gate_attack_ms = value,
-            Self::GateRelease => params.gate_release_ms = value,
-            Self::Gain => params.gain_db = value,
-        }
-    }
-}
 
 struct FieldSlider {
     field: ParamField,
@@ -235,6 +73,11 @@ impl SlotParamsPanel {
             fields.push(FieldSlider { field, state });
         }
         let plugin_fields = super::plugin_params::build(view.clone(), owner, slot, cx);
+        // 回放值每拍都在变，而对话框是独立实体：跟着视图的通知重画一次，
+        // 否则「自动 …」会停在打开对话框那一刻的读数上。
+        if let Some(view) = view.upgrade() {
+            cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        }
         Self {
             view,
             owner,
@@ -249,12 +92,29 @@ impl SlotParamsPanel {
         let field = entry.field;
         let owner = self.owner;
         let slot_id = self.slot_id;
+        let primary = cx.theme().primary;
+        // 曲线在回放时，滑块停在手动值上，真正在走的那个数补在右边。
+        let auto = self.view.upgrade().and_then(|view| {
+            view.read(cx).automation_playing_value(
+                owner.owner_id(),
+                slot_id,
+                &field.automation_id(),
+            )
+        });
         let mut trailing = h_flex().gap_1().items_center().child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(field.format(value)),
         );
+        if let Some(auto) = auto {
+            trailing = trailing.child(
+                div()
+                    .text_xs()
+                    .text_color(primary)
+                    .child(format!("自动 {}", field.format(auto))),
+            );
+        }
         // 主总线的槽参数与轨道走同一个入口：曲线行固定排在所有轨道之后，
         // 建出来就能看见（`timeline::canvas` 里那一行）。
         let param = field.automation_id();
@@ -474,14 +334,6 @@ impl Render for SlotParamsPanel {
 fn refresh_panel(panel: &WeakEntity<SlotParamsPanel>, cx: &mut App) {
     if let Some(panel) = panel.upgrade() {
         panel.update(cx, |_, cx| cx.notify());
-    }
-}
-
-fn frequency_label(frequency: f32) -> String {
-    if frequency >= 1_000.0 {
-        format!("{:.0}k", frequency / 1_000.0)
-    } else {
-        format!("{frequency:.0}")
     }
 }
 

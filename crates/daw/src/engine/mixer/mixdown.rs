@@ -13,6 +13,7 @@
 //! 推子，因此同一条总线一块只处理一次，不是每条子轨各处理一次。
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::automation::{self, PARAM_GAIN, PARAM_PAN};
 use crate::engine::BLOCK_FRAMES;
@@ -23,6 +24,7 @@ use crate::time::Frames;
 use super::master::MasterStream;
 use super::meter::MeterBank;
 use super::pdc::{self, DelayLine};
+use super::readback::{AutoReadback, NO_VALUE};
 use super::routing::build_routing;
 use super::track::{SendTap, TrackStream};
 
@@ -58,6 +60,15 @@ pub(crate) struct Mixer {
     write_armed: Vec<u64>,
     /// 刚放开了写入：下一块曲线值会重新接管，那一下是整段跳变，要走斜坡。
     restore_curve_ramp: bool,
+    /// 自动化回读通道。没接的时候（离线渲染、单测）这里一个原子量都不写。
+    readback: Option<Arc<AutoReadback>>,
+    /// 与 `lanes` 同序的回读句柄。
+    handles: Vec<Arc<AtomicU32>>,
+    /// 上一块有没有写过非哨兵值。全部自动化关掉之后只需清一次。
+    ///
+    /// 用 `Cell` 是为了让 `publish` 拿 `&self`：求值循环里一边借 `lanes`、
+    /// 一边写句柄，不必把整个 `Mixer` 借成 `&mut`。
+    published: std::cell::Cell<bool>,
 }
 
 impl Mixer {
@@ -100,6 +111,9 @@ impl Mixer {
             automation_active,
             write_armed: Vec::new(),
             restore_curve_ramp: false,
+            readback: None,
+            handles: Vec::new(),
+            published: std::cell::Cell::new(false),
         };
         mixer.fill_sends(project, &plan.sends);
         mixer.fill_sidechains(project);
@@ -142,6 +156,43 @@ impl Mixer {
             track.meters = handle;
         }
         self.master.meter = bank.master();
+    }
+
+    /// 挂上自动化回读通道。混音线程每次重建混音器之后调用一次。
+    ///
+    /// 与电平表同理：句柄由 [`AutoReadback`] 保管，混音器重建只是重新挂一次，
+    /// 界面手里的读数不会断。离线渲染与单测不调——那种场合没人读它。
+    pub(crate) fn attach_readback(&mut self, bank: Arc<AutoReadback>) {
+        self.handles = bank.sync(&self.lane_ids());
+        self.readback = Some(bank);
+        // 新挂上的句柄里可能还留着上一台混音器写进去的值，下一块重写一遍。
+        self.published.set(false);
+    }
+
+    fn lane_ids(&self) -> Vec<u64> {
+        self.lanes.iter().map(|lane| lane.id).collect()
+    }
+
+    /// 把这一块的回放值交给界面。`None` 表示这条曲线这一块没生效（关掉或被手接管）。
+    ///
+    /// 只写原子量：`mix` 里不加锁、不分配。
+    fn publish(&self, index: usize, value: Option<f32>) {
+        let Some(handle) = self.handles.get(index) else {
+            return;
+        };
+        handle.store(value.map_or(NO_VALUE, f32::to_bits), Ordering::Relaxed);
+        self.published.set(true);
+    }
+
+    /// 全部自动化都关掉之后清一次，别让界面停在最后一次的回放值上。
+    fn clear_readback(&self) {
+        if !self.published.get() {
+            return;
+        }
+        for handle in &self.handles {
+            handle.store(NO_VALUE, Ordering::Relaxed);
+        }
+        self.published.set(false);
     }
 
     /// 把侧链源换成轨道下标。源不存在时按「不接侧链」处理。
@@ -410,6 +461,13 @@ impl Mixer {
         // 这里会分配，但它在结构变化路径上，不在 `mix` 里。
         self.lanes = project.automation.clone();
         self.automation_active = self.lanes.iter().any(active_lane);
+        // 曲线整份换掉了：回读句柄跟着换，删掉的曲线立刻从结果里消失。
+        if let Some(bank) = &self.readback {
+            self.handles = bank.sync(&self.lane_ids());
+        }
+        if !self.automation_active {
+            self.clear_readback();
+        }
         // 曲线换过之后先清掉上一块的覆盖值：自动化被关掉或被删掉时，
         // 残留的覆盖值会让推子 / 效果参数永远停在上一次的自动化值上。
         for track in &mut self.tracks {
@@ -571,6 +629,8 @@ impl Mixer {
         // 刚放开写入：这一块曲线值会把系数接回去，那一下同样是整段跳变。
         let restore_curve_ramp = std::mem::take(&mut self.restore_curve_ramp);
         if !self.automation_active {
+            // 关掉全部自动化之后，界面读到的回放值也得跟着消失。
+            self.clear_readback();
             return;
         }
         for track in &mut self.tracks {
@@ -586,13 +646,17 @@ impl Mixer {
         for slot in &mut self.master.slots {
             slot.clear_auto();
         }
-        for lane in &self.lanes {
-            // 正在写入的曲线这一块由推子 / 滑块接管，不回放旧点。
-            if !active_lane(lane) || self.write_armed.contains(&lane.id) {
-                continue;
-            }
-            let Some(value) = automation::value_at(lane, position) else {
-                // 空曲线等于没写自动化，参数回落到手动值。
+        for (index, lane) in self.lanes.iter().enumerate() {
+            // 正在写入的曲线这一块由推子 / 滑块接管，不回放旧点；空曲线等于没写
+            // 自动化，参数回落到手动值。两种情况都没有「正在生效的曲线值」，
+            // 界面读回显时也该退回手动值，所以统一交 `None` 出去。
+            let curve = if active_lane(lane) && !self.write_armed.contains(&lane.id) {
+                automation::value_at(lane, position)
+            } else {
+                None
+            };
+            self.publish(index, curve);
+            let Some(value) = curve else {
                 continue;
             };
             // 主总线的推子与主链参数走同一套曲线语义，只是落点不同。

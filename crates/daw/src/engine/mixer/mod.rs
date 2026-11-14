@@ -5,7 +5,8 @@
 //!
 //! 分工：`mixdown` 是块级总控（游标、重建判定、参数与自动化），`routing` 算
 //! 求值顺序并把信号按连接送到下游，`track` 是一条轨的若干片段流，`clip` 把
-//! 单个片段解码成样本。对外只暴露 [`Mixer`]。
+//! 单个片段解码成样本，`readback` 把自动化这一块真正生效的值交回界面。
+//! 对外只暴露 [`Mixer`]。
 
 mod clip;
 mod effect;
@@ -14,6 +15,7 @@ mod master;
 mod meter;
 mod mixdown;
 mod pdc;
+mod readback;
 mod routing;
 mod track;
 
@@ -23,3 +25,4 @@ mod tests;
 pub(super) use meter::MeterBank;
 pub use meter::{MeterFrame, TrackLevel};
 pub(crate) use mixdown::Mixer;
+pub(crate) use readback::AutoReadback;

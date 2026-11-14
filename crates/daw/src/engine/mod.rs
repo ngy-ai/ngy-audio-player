@@ -41,7 +41,7 @@ use ngy_audio_engine::state::Shared;
 use crate::project::Project;
 use crate::time::{Frames, seconds_to_frames};
 
-use self::mixer::MeterBank;
+use self::mixer::{AutoReadback, MeterBank};
 
 /// 一次混多少帧。512@48k 约 10.7 ms，比设备回调的典型块略小，
 /// 让环形缓冲始终有一点余量吸收解码抖动。
@@ -113,6 +113,8 @@ pub struct DawEngine {
     params: Arc<ParamSnapshot>,
     /// 每轨 / 主总线的电平表。混音线程写，界面按自己的帧率读。
     meters: Arc<MeterBank>,
+    /// 自动化这一块真正生效的值。同样是混音线程写、界面读。
+    readback: Arc<AutoReadback>,
     /// cpal 的 stream 必须在整个播放期间存活，drop 即停声。
     _stream: cpal::Stream,
     config: OutputConfig,
@@ -149,11 +151,13 @@ impl DawEngine {
         let device_rate = config.rate;
         let params = Arc::new(ParamSnapshot::new());
         let meters = Arc::new(MeterBank::default());
+        let readback = Arc::new(AutoReadback::default());
         let underruns = Arc::new(AtomicU64::new(0));
         let plugin_errors = Arc::new(Mutex::new(Vec::new()));
         let worker_ui = run::UiChannels {
             params: params.clone(),
             meters: meters.clone(),
+            readback: readback.clone(),
             underruns: underruns.clone(),
             plugin_errors: plugin_errors.clone(),
         };
@@ -183,6 +187,7 @@ impl DawEngine {
             commands,
             params,
             meters,
+            readback,
             _stream: stream,
             config,
             project_rate,
@@ -296,6 +301,15 @@ impl DawEngine {
     /// 暂停时返回的是一串 0，界面自己决定保持多久再落回去。
     pub fn take_meters(&self) -> MeterFrame {
         self.meters.take()
+    }
+
+    /// 这一刻真正生效的自动化值：曲线 id → 值。
+    ///
+    /// 界面用它把「推子 / 滑块显示的数」换成正在走的那个值。没在回放的曲线
+    /// （模式为关、被写入接管、空曲线）不在结果里，界面据此回落到手动值。
+    /// 读不清零：这是当前状态，不是增量。
+    pub fn automation_values(&self) -> Vec<(u64, f32)> {
+        self.readback.values()
     }
 
     /// 开始 / 停止录制这些自动化轨（传空表示收笔）。

@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext, TestAppContext, px, size};
 
-use ngy_daw::project::{self, EffectKind};
+use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN};
+use ngy_daw::project::{self, EffectKind, ParamTarget};
 
 use super::super::mixer::{MixerParam, SlotOwner};
 use super::super::timeline::ViewMode;
@@ -418,6 +419,104 @@ fn strips_and_master_tile_the_panel(cx: &mut TestAppContext) {
             master.origin.y + master.size.height <= panel.origin.y + panel.size.height + px(0.5),
             "主总线比面板还高"
         );
+    })
+    .expect("窗口没跑起来");
+}
+
+/// 自动化回放值：只显示在自己那条曲线、那个参数上，而且真的画到通道条上。
+///
+/// 值由混音线程回读（`DawEngine::automation_values`），测试里没有真设备，
+/// 所以直接把那一份塞进界面，验「定位 + 显示」这一段。
+#[gpui_kit::test]
+fn a_playing_curve_shows_its_value_on_its_own_strip(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    let track_id = cx
+        .update_window(handle.into(), |_, window, cx| {
+            view.update(cx, |this, cx| {
+                this.mode = ViewMode::Timeline;
+                let track = this.project.add_track("人声");
+                let lane = this
+                    .project
+                    .add_automation(ParamTarget::track_param(track, PARAM_GAIN));
+                this.sync_track_sliders(window, cx);
+                this.toggle_mixer(window, cx);
+                this.mixer_auto.insert(lane, -12.0);
+
+                assert_eq!(
+                    this.automation_playing_value(track, 0, PARAM_GAIN),
+                    Some(-12.0),
+                    "同一条曲线上的推子要拿到回放值"
+                );
+                assert_eq!(
+                    this.automation_playing_value(track, 0, PARAM_PAN),
+                    None,
+                    "别的参数没有曲线，回落手动值"
+                );
+                track
+            })
+        })
+        .expect("窗口没跑起来");
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(format!("daw-mixer-auto-gain:{track_id}"))
+                .is_some(),
+            "回放值要显示在推子下面"
+        );
+        assert!(
+            window.try_find("daw-mixer-auto-gain:master").is_none(),
+            "主推子没有曲线时不该多一行"
+        );
+    })
+    .expect("窗口没跑起来");
+
+    // 曲线不再回放（关掉 / 被写入接管）：回读表里没有它，回显也要跟着消失。
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.mixer_auto.clear();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(format!("daw-mixer-auto-gain:{track_id}"))
+                .is_none(),
+            "没有回放值时不该留着上一拍的读数"
+        );
+    })
+    .expect("窗口没跑起来");
+}
+
+/// 收起混音器 / 没有引擎时不留旧读数：重新展开不该先闪一下上一次的值。
+#[gpui_kit::test]
+fn closing_the_mixer_forgets_the_last_played_values(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.mode = ViewMode::Timeline;
+            let track = this.project.add_track("人声");
+            this.sync_track_sliders(window, cx);
+            this.toggle_mixer(window, cx);
+            this.mixer_auto.insert(track, -3.0);
+
+            this.toggle_mixer(window, cx);
+            assert!(this.mixer_auto.is_empty(), "收起混音器要清掉回读值");
+        });
+    })
+    .expect("窗口没跑起来");
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.mixer_auto.insert(7, -3.0);
+            // 测试里没有 `DawEngine`：这一拍读不到任何东西，那份旧值必须被换掉。
+            this.tick_mixer_automation();
+            assert!(this.mixer_auto.is_empty(), "没有引擎时不该留着旧读数");
+            let _ = cx;
+        });
+        let _ = window;
     })
     .expect("窗口没跑起来");
 }
