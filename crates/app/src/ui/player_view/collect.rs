@@ -60,8 +60,9 @@ impl PlayerView {
                         &mut candidate,
                         &project_path,
                         cancel.as_ref(),
-                        |done, total| {
-                            let value = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
+                        // 内核报的是字节级进度：一份几百 MB 的采样也能看到数字在动。
+                        |done| {
+                            let value = done.ratio().clamp(0.0, 1.0);
                             progress.store(value.to_bits(), Ordering::Relaxed);
                         },
                     )

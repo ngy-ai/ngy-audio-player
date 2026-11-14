@@ -203,9 +203,9 @@ fn cancelling_midway_removes_every_file_copied_in_this_run() {
 
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
-    let error = collect_cancellable(&mut project, &project_path, &cancel, |done, _| {
+    let error = collect_cancellable(&mut project, &project_path, &cancel, |progress| {
         // 第一份刚落盘就取消：下一轮开头必须把本轮副本全部收走。
-        if done == 1 {
+        if progress.files_done == 1 {
             flag.store(true, Ordering::Relaxed);
         }
     })
@@ -236,8 +236,8 @@ fn cancelling_keeps_assets_from_an_earlier_run() {
 
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
-    let _ = collect_cancellable(&mut project, &project_path, &cancel, |done, _| {
-        if done == 1 {
+    let _ = collect_cancellable(&mut project, &project_path, &cancel, |progress| {
+        if progress.files_done == 1 {
             flag.store(true, Ordering::Relaxed);
         }
     })
@@ -248,6 +248,79 @@ fn cancelling_keeps_assets_from_an_earlier_run() {
         !root.join("song.assets/a.wav").exists(),
         "只删本轮新建的副本"
     );
+}
+
+/// 写一个指定大小的占位素材：只看字节数，内容无所谓。
+fn write_sized(path: &Path, bytes: usize) -> PathBuf {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("建父目录");
+    }
+    std::fs::write(path, vec![0u8; bytes]).expect("写大素材");
+    path.to_path_buf()
+}
+
+#[test]
+fn progress_moves_inside_a_single_big_file() {
+    // 只按「第几个素材」报的话，一份 3 MB 的采样会让进度条一直停在 0%。
+    let root = temp_dir("bytes");
+    let project_path = root.join("song.ngyproj");
+    let big = write_sized(&root.join("src/big.wav"), 3 * 1024 * 1024 + 123);
+    let mut project = project_with(&[&big]);
+
+    let mut seen: Vec<project::CollectProgress> = Vec::new();
+    collect_cancellable(
+        &mut project,
+        &project_path,
+        &AtomicBool::new(false),
+        |progress| seen.push(progress),
+    )
+    .expect("收集素材");
+
+    let total = seen.last().expect("至少报一次进度").bytes_total;
+    assert_eq!(total, 3 * 1024 * 1024 + 123, "总字节按文件大小算");
+    let middle = seen
+        .iter()
+        .filter(|progress| progress.bytes_done > 0 && progress.bytes_done < total)
+        .count();
+    assert!(middle >= 2, "3 MB 的文件应当报多次中间进度，实际 {middle}");
+    assert!(
+        seen.windows(2)
+            .all(|pair| pair[1].bytes_done >= pair[0].bytes_done),
+        "进度不该倒退"
+    );
+    let last = seen.last().expect("至少报一次进度");
+    assert_eq!(last.bytes_done, total, "跑完时字节数应当相等");
+    assert_eq!(last.ratio(), 1.0);
+    assert_eq!(last.files_done, 1);
+}
+
+#[test]
+fn cancelling_inside_a_big_file_leaves_no_half_copy() {
+    let root = temp_dir("cancel-bytes");
+    let project_path = root.join("song.ngyproj");
+    let big = write_sized(&root.join("src/big.wav"), 4 * 1024 * 1024);
+    let mut project = project_with(&[&big]);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let error = collect_cancellable(&mut project, &project_path, &cancel, |progress| {
+        // 已经写进去一点、但整份还没完：这正是「复制到一半」的时刻。
+        if progress.bytes_done > 0 && progress.bytes_done < progress.bytes_total / 2 {
+            flag.store(true, Ordering::Relaxed);
+        }
+    })
+    .expect_err("取消应当作为错误返回");
+
+    assert!(
+        error.downcast_ref::<CollectCancelled>().is_some(),
+        "要和真正的复制失败区分开：{error:#}"
+    );
+    assert!(
+        !root.join("song.assets/big.wav").exists(),
+        "复制到一半的副本不能留下"
+    );
+    assert!(!root.join("song.assets").exists(), "空素材目录也该收掉");
+    assert_eq!(sources(&project), vec![big], "取消不该改写工程");
 }
 
 /// 素材池按路径去重、引用多的在前；同一条轨里用两次只算一条轨。

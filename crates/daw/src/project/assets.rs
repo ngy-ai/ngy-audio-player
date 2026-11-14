@@ -8,13 +8,22 @@
 //! 收集只是把文件复制到 `<工程名>.assets/` 并把 `Clip.source` 指向那里；源文件一个都
 //! 不动——用户的原素材在哪儿还在哪儿。
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::Context as _;
 
 use super::Project;
 
 /// 素材目录的后缀：`song.ngyproj` → `song.assets/`。
 pub const ASSETS_SUFFIX: &str = ".assets";
+
+/// 复制素材时一次读写多少字节。
+///
+/// 1 MiB 是「进度条够细」与「系统调用不算多」之间的折中：一处 300 MB 的采样
+/// 会报三百来次进度，取消也最多等这一块写完。
+const COPY_CHUNK: usize = 1 << 20;
 
 /// 收集结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -27,6 +36,33 @@ pub struct CollectReport {
     pub missing: Vec<PathBuf>,
     /// 素材目录本身。
     pub dir: PathBuf,
+}
+
+/// 一次收集的进度。
+///
+/// 以**字节**为主：一个几百 MB 的采样就占掉一大半时间，只按「第几个素材」报的话
+/// 进度条会在半分钟里一动不动。文件数也一并给出，界面想显示「3/8」时不必另算。
+///
+/// 「本来就在」与「找不到」的素材按整份大小一次性计入，所以进度单调、不会倒退。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CollectProgress {
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub files_done: usize,
+    pub files_total: usize,
+}
+
+impl CollectProgress {
+    /// 0..1 的完成比例。没有字节数时退回按文件数算。
+    pub fn ratio(self) -> f32 {
+        if self.bytes_total > 0 {
+            (self.bytes_done.min(self.bytes_total) as f64 / self.bytes_total as f64) as f32
+        } else if self.files_total > 0 {
+            self.files_done as f32 / self.files_total as f32
+        } else {
+            1.0
+        }
+    }
 }
 
 /// 工程的素材目录：和工程文件同级，名字取工程名加 `.assets`。
@@ -88,18 +124,19 @@ impl std::error::Error for CollectCancelled {}
 /// 只复制磁盘上真实存在的文件；同一路径的素材只复制一次，不同目录的同名文件会
 /// 自动改名（`kick.wav` / `kick (2).wav`），绝不互相覆盖。
 pub fn collect(project: &mut Project, project_path: &Path) -> anyhow::Result<CollectReport> {
-    collect_cancellable(project, project_path, &AtomicBool::new(false), |_, _| {})
+    collect_cancellable(project, project_path, &AtomicBool::new(false), |_| {})
 }
 
-/// 可取消、带进度的收集。
+/// 可取消、带字节级进度的收集。
 ///
-/// `cancel` 在每个素材开始前检查；取消或复制失败都会删掉**本轮**新建的副本，
-/// 上一轮收集好的文件一个都不动。工程同样只在全部成功后才改写。
+/// `cancel` 在每个素材开始前与每块复制前检查；取消或复制失败都会删掉**本轮**
+/// 新建的副本（包括复制到一半的那份），上一轮收集好的文件一个都不动。
+/// 工程同样只在全部成功后才改写。
 pub fn collect_cancellable(
     project: &mut Project,
     project_path: &Path,
     cancel: &AtomicBool,
-    progress: impl Fn(usize, usize),
+    mut progress: impl FnMut(CollectProgress),
 ) -> anyhow::Result<CollectReport> {
     let dir = assets_dir(project_path);
     let project_dir = project_path.parent().unwrap_or_else(|| Path::new("."));
@@ -117,6 +154,18 @@ pub fn collect_cancellable(
         }
     }
     let total = sources.len();
+
+    // 先量大小：进度条要在一份几百 MB 的采样里也往前走。
+    let sizes: Vec<u64> = sources
+        .iter()
+        .map(|source| {
+            std::fs::metadata(source)
+                .map(|meta| meta.len())
+                .unwrap_or_default()
+        })
+        .collect();
+    let bytes_total: u64 = sizes.iter().sum();
+    let mut bytes_done = 0u64;
 
     let dir_created = !dir.exists() && sources.iter().any(|source| source.exists());
     if dir_created {
@@ -148,16 +197,18 @@ pub fn collect_cancellable(
         }
         if !source.exists() {
             report.missing.push(source.clone());
-            progress(index + 1, total);
+            bytes_done += sizes[index];
+            report_progress(&mut progress, bytes_done, bytes_total, index + 1, total);
             continue;
         }
         // 已经在素材目录里：不用复制，只要把路径写成相对。
         if source.starts_with(&dir) {
             report.reused += 1;
+            bytes_done += sizes[index];
             if let Ok(rest) = source.strip_prefix(project_dir) {
                 plan.push((source.clone(), rest.to_path_buf()));
             }
-            progress(index + 1, total);
+            report_progress(&mut progress, bytes_done, bytes_total, index + 1, total);
             continue;
         }
         let name = source
@@ -186,22 +237,32 @@ pub fn collect_cancellable(
         if target.exists() {
             // 同名同大小：上一轮收集过了，直接用。
             report.reused += 1;
+            bytes_done += sizes[index];
         } else {
             created.push(target.clone());
-            std::fs::copy(source, &target).map_err(|error| {
+            let result = copy_with_progress(source, &target, cancel, &mut |bytes| {
+                bytes_done += bytes;
+                report_progress(&mut progress, bytes_done, bytes_total, index, total);
+            });
+            if let Err(error) = result {
+                // `created` 里有这份文件的路径：半截副本会被一并删掉。
                 cleanup(&created);
-                anyhow::anyhow!(
-                    "复制素材失败：{} → {}：{error}",
-                    source.display(),
-                    target.display()
-                )
-            })?;
+                return Err(if error.downcast_ref::<CollectCancelled>().is_some() {
+                    CollectCancelled.into()
+                } else {
+                    error.context(format!(
+                        "复制素材失败：{} → {}",
+                        source.display(),
+                        target.display()
+                    ))
+                });
+            }
             report.copied += 1;
         }
         if let Ok(rest) = target.strip_prefix(project_dir) {
             plan.push((source.clone(), rest.to_path_buf()));
         }
-        progress(index + 1, total);
+        report_progress(&mut progress, bytes_done, bytes_total, index + 1, total);
     }
 
     // 复制全部成功后才改写工程：中途失败时工程仍是绝对路径，原来还能播。
@@ -212,6 +273,52 @@ pub fn collect_cancellable(
     }
 
     Ok(report)
+}
+
+fn report_progress(
+    progress: &mut impl FnMut(CollectProgress),
+    bytes_done: u64,
+    bytes_total: u64,
+    files_done: usize,
+    files_total: usize,
+) {
+    progress(CollectProgress {
+        bytes_done,
+        bytes_total,
+        files_done,
+        files_total,
+    });
+}
+
+/// 按块复制：进度能在一份几百 MB 的采样里往前走，取消也不用等整份复制完。
+///
+/// 不用 `std::fs::copy`：它是一次系统调用，中途既报不了进度，也打断不了。
+fn copy_with_progress(
+    source: &Path,
+    target: &Path,
+    cancel: &AtomicBool,
+    on_bytes: &mut dyn FnMut(u64),
+) -> anyhow::Result<()> {
+    let mut input =
+        std::fs::File::open(source).with_context(|| format!("打不开素材 {}", source.display()))?;
+    let mut output = std::fs::File::create(target)
+        .with_context(|| format!("建不了副本 {}", target.display()))?;
+    let mut buffer = vec![0u8; COPY_CHUNK];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CollectCancelled.into());
+        }
+        let read = input
+            .read(&mut buffer)
+            .with_context(|| format!("读素材 {} 失败", source.display()))?;
+        if read == 0 {
+            return Ok(());
+        }
+        output
+            .write_all(&buffer[..read])
+            .with_context(|| format!("写副本 {} 失败", target.display()))?;
+        on_bytes(read as u64);
+    }
 }
 
 /// 素材池里的一条：一个磁盘文件，以及工程里有多少片段引用它。
