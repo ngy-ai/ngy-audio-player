@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::project::{Clip, Track};
 use crate::time::Frames;
 
-use super::Project;
+use super::{COMP_FADE, Project};
 
 /// 一段「用第几遍」的覆盖区间，`start..end` 是时间线绝对帧。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,7 +269,7 @@ impl Project {
             }
         }
 
-        merged
+        let mut clips: Vec<Clip> = merged
             .into_iter()
             .enumerate()
             .map(|(index, (start, end, take_id))| {
@@ -302,7 +302,24 @@ impl Project {
                 clip.pitch_semitones = 0.0;
                 clip
             })
-            .collect()
+            .collect();
+
+        // 接缝处做等功率交叉淡化：把后一段往前多拉 `fade` 帧，前一段自己不缩短——
+        // 它照旧播到原终点，只是在尾巴上淡出。淡化长度由几何决定，不另存字段：
+        // `Track::overlaps_of` 算出来就是它，混音器那边的自动交叉淡化直接接手。
+        for index in 1..clips.len() {
+            let (left, right) = clips.split_at_mut(index);
+            let before = &left[index - 1];
+            let after = &mut right[0];
+            let fade = comp_fade(before, after, info.start);
+            if fade == 0 {
+                continue;
+            }
+            after.start -= fade;
+            after.offset -= fade;
+            after.length += fade;
+        }
+        clips
     }
 
     fn comp_group(&self, group: u64) -> Option<Group<'_>> {
@@ -331,8 +348,24 @@ impl Project {
     }
 }
 
-/// 展开出来的片段用高位 id：既不和工程里的小 id 撞，也不会被
-/// `Track::overlaps()` 的交叉淡化按 id 查到。
+/// 一段接缝能用多长的交叉淡化。
+///
+/// 上限依次是：固定长度、两侧各自长度的一半（短段不能被两头各一次淡入淡出吃光，
+/// 否则那一小截从头到尾都在斜坡上）、后一段手上还有多少素材（`offset`，没有
+/// 预卷就没法往前拉）、以及整组开头（不越过 take 的起点）。
+fn comp_fade(before: &Clip, after: &Clip, group_start: Frames) -> Frames {
+    COMP_FADE
+        .min(before.length / 2)
+        .min(after.offset)
+        .min(after.length / 2)
+        .min(after.start.saturating_sub(group_start))
+}
+
+/// 展开出来的片段用高位 id：不和工程里的小 id 撞，也让界面能一眼认出
+/// 「这不是工程里真实存在的片段」。
+///
+/// 交叉淡化照旧按 id 配对：混音器算重叠时用的是 `Project::audible_clips()` 展开后
+/// 的那份片段（`Track::overlaps_of`），展开段彼此之间因此也能查到。
 fn comp_clip_id(group: u64, index: usize) -> u64 {
     const FLAG: u64 = 1 << 63;
     FLAG | ((group & 0x7fff_ffff) << 20) | (index as u64 & 0xf_ffff)

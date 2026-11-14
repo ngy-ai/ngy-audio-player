@@ -117,6 +117,55 @@ fn comped_takes_are_heard_in_their_own_ranges() {
 }
 
 #[test]
+fn a_comp_seam_cross_fades_instead_of_cutting() {
+    // 220 Hz 与 877 Hz 在第 20000 帧上的相位差得很远：硬切会留下一次大跳，
+    // 10 ms 的等功率交叉淡化不该有。877 Hz 在 48 kHz 上单样本最大斜率约 0.115。
+    let low = write_sine("seam-low", RATE, 220.0, 1.0, 0.5);
+    let high = write_sine("seam-high", RATE, 877.0, 1.0, 0.5);
+    let length = Frames::from(RATE);
+
+    let mut project = Project::new("seam", RATE);
+    let track = project.add_track("人声");
+    let first = project
+        .add_take(track, take_clip(low, length))
+        .expect("轨还在");
+    let _second = project
+        .add_take(track, take_clip(high, length))
+        .expect("轨还在");
+    let group = project.clip(first).expect("第一遍还在").take_group.unwrap();
+    let seam = 20_000;
+    project.set_comp_segment(group, 0, seam, first).unwrap();
+
+    // 接缝处确实算出了一条交叉淡化，长度用来框出检查窗口。
+    let clips = project.audible_clips(project.track(track).expect("轨还在"));
+    let fade = crate::project::Track::overlaps_of(&clips)
+        .first()
+        .map(|overlap| overlap.length)
+        .expect("接缝应当能算出交叉淡化") as usize;
+    assert!(fade > 0);
+
+    let heard = mix_all(&project);
+    let left: Vec<f32> = heard.chunks_exact(2).map(|frame| frame[0]).collect();
+    assert!(left.len() > seam as usize + fade * 2, "混音结果该覆盖整段");
+
+    let from = seam as usize - fade;
+    let to = seam as usize + fade;
+    let step = left[from..to]
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(step < 0.5, "接缝处不该出现台阶，实际最大步进 {step}");
+
+    // 只有重叠、没有淡化的话，两段会一起以满增益播过这 10 ms，电平抬高约 3 dB。
+    let seam_rms = rms(&left[from..to]);
+    let plain_rms = rms(&left[from - fade * 4..from]);
+    assert!(
+        (seam_rms / plain_rms - 1.0).abs() < 0.15,
+        "交叉淡化期间电平该持平：接缝 {seam_rms}，平段 {plain_rms}"
+    );
+}
+
+#[test]
 fn changing_the_comp_rebuilds_the_decoder() {
     let low = write_sine("comp-rebuild-low", RATE, 220.0, 0.5, 0.5);
     let high = write_sine("comp-rebuild-high", RATE, 880.0, 0.5, 0.5);

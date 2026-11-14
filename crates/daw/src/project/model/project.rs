@@ -35,6 +35,12 @@ pub const FORMAT_VERSION: u32 = 1;
 /// 又足够把阶跃磨掉。按固定帧数而不是秒，是为了让模型不依赖采样率。
 pub(super) const SPLIT_FADE: Frames = 240;
 
+/// 拼版接缝的交叉淡化长度（帧）：10 ms @48 kHz。
+///
+/// 比 `SPLIT_FADE` 长：切分是同一段素材的两半，淡化只要遮住一次跳变；换 take 是
+/// 两段不同的录音，需要更长的等功率过渡才听不出接缝。
+pub(super) const COMP_FADE: Frames = 480;
+
 /// 总线嵌套上限。超过这个层数，工程本身就难看清了，链路延迟也越滚越大。
 pub const MAX_BUS_DEPTH: usize = 10;
 

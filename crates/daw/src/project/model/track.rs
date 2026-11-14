@@ -122,13 +122,24 @@ impl Track {
 
     /// 相邻片段的重叠区间，交叉淡化按这个算。
     ///
-    /// 只比较按起点排序后的相邻两段：三段首尾相接式的重叠，中间那段会和
-    /// 前后各算一次，已经够用，不必处理更复杂的拓扑。
-    ///
     /// 只看可播片段，所以同组 take 之间不会互相做交叉淡化：它们在时间线上
     /// 完全重合，同组里只有一条出声，没有任何东西需要交叉。
+    ///
+    /// 这是给界面画交叉淡化用的（它画的是未展开的整段）。混音器要走
+    /// [`Track::overlaps_of`]，把 `Project::audible_clips()` 展开后的片段传进去。
     pub fn overlaps(&self) -> Vec<ClipOverlap> {
-        let mut clips: Vec<&Clip> = self.audible_clips().collect();
+        Self::overlaps_of(&self.audible_clips().cloned().collect::<Vec<_>>())
+    }
+
+    /// 给定一组片段时的重叠区间。
+    ///
+    /// 混音器必须用这个：它手上的片段是 `Project::audible_clips()` 展开过的，
+    /// 拼版接缝的重叠只存在于展开后的几何里，读本轨的原始片段永远算不出来。
+    ///
+    /// 只比较按起点排序后的相邻两段：三段首尾相接式的重叠，中间那段会和
+    /// 前后各算一次，已经够用，不必处理更复杂的拓扑。
+    pub fn overlaps_of(clips: &[Clip]) -> Vec<ClipOverlap> {
+        let mut clips: Vec<&Clip> = clips.iter().collect();
         clips.sort_by_key(|clip| clip.start);
 
         let mut overlaps = Vec::new();

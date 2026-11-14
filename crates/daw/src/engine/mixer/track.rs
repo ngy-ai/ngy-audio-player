@@ -78,7 +78,9 @@ impl TrackStream {
     ) -> Self {
         // 同轨相邻片段重叠的地方做自动交叉淡化，不写进工程数据：
         // 拖动片段时重叠随位置变化，存下来反而会和用户手设的淡化打架。
-        let overlaps = track.overlaps();
+        // 用传进来的这组片段而不是 `track.overlaps()`：拼版接缝的重叠是
+        // `Project::audible_clips()` 展开出来的，本轨的原始片段上不存在。
+        let overlaps = Track::overlaps_of(clips);
         let mut stream = Self {
             id: track.id,
             kind: track.kind,
