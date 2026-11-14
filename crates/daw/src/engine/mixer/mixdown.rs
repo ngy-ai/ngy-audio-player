@@ -29,7 +29,7 @@ use super::track::{SendTap, TrackStream};
 pub(crate) struct Mixer {
     pub(super) tracks: Vec<TrackStream>,
     /// 所有轨道汇总之后过这里：主链 → 主推子 → 软限幅。
-    master: MasterStream,
+    pub(super) master: MasterStream,
     /// 下一块要从工程的哪一帧开始。
     position: Frames,
     /// 整个混音的固定延迟（各路径里最长的那个，含发送支路与主链）。离线渲染
@@ -214,12 +214,17 @@ impl Mixer {
         self.write_armed.extend_from_slice(lanes);
         // 先清掉上一块由曲线接管的值，再重算系数：不清的话，下一块求值之前
         // 读到的还是曲线值，录进去的第一条就错了。
+        let master_before = self.master.gain();
         for track in &mut self.tracks {
             track.auto_gain_db = None;
             track.auto_pan = None;
             for slot in &mut track.slots {
                 slot.clear_auto();
             }
+        }
+        self.master.auto_gain_db = None;
+        for slot in &mut self.master.slots {
+            slot.clear_auto();
         }
         for (index, track) in self.tracks.iter_mut().enumerate() {
             // 接管 / 放开会让系数整段跳变（曲线值 ↔ 手动值），直接跳就是一声咔哒。
@@ -228,6 +233,7 @@ impl Mixer {
             track.refresh_gains(self.audible[index]);
             track.start_gain_ramp(before);
         }
+        self.master.start_gain_ramp(master_before);
     }
 
     /// 取这一块要写进曲线的参数值，清空后填进 `out`。
@@ -240,6 +246,33 @@ impl Mixer {
             let Some(lane) = self.lanes.iter().find(|item| item.id == lane_id) else {
                 continue;
             };
+            // 主总线：推子读当前生效值（这一块它被接管，所以就是手上拖的值）。
+            if lane.target.owner_id == MASTER_OWNER {
+                let value = if lane.target.slot_id == 0 {
+                    if lane.target.param_id != PARAM_GAIN {
+                        continue;
+                    }
+                    self.master.auto_gain_db.unwrap_or(self.master.gain_db)
+                } else {
+                    let Some(slot) = self
+                        .master
+                        .slots
+                        .iter()
+                        .find(|slot| slot.id == lane.target.slot_id)
+                    else {
+                        continue;
+                    };
+                    let Some(param) = slot.resolve_param(&lane.target.param_id) else {
+                        continue;
+                    };
+                    let Some(value) = slot.value_of(param) else {
+                        continue;
+                    };
+                    value
+                };
+                out.push((lane_id, value));
+                continue;
+            }
             let Some(track) = self
                 .tracks
                 .iter()
@@ -547,6 +580,12 @@ impl Mixer {
                 slot.clear_auto();
             }
         }
+        // 主总线也一样：没有曲线接管时就是手动值。
+        let master_before = self.master.gain();
+        self.master.auto_gain_db = None;
+        for slot in &mut self.master.slots {
+            slot.clear_auto();
+        }
         for lane in &self.lanes {
             // 正在写入的曲线这一块由推子 / 滑块接管，不回放旧点。
             if !active_lane(lane) || self.write_armed.contains(&lane.id) {
@@ -556,6 +595,25 @@ impl Mixer {
                 // 空曲线等于没写自动化，参数回落到手动值。
                 continue;
             };
+            // 主总线的推子与主链参数走同一套曲线语义，只是落点不同。
+            if lane.target.owner_id == MASTER_OWNER {
+                if lane.target.slot_id == 0 {
+                    if lane.target.param_id == PARAM_GAIN {
+                        self.master.auto_gain_db = Some(value);
+                    }
+                    continue;
+                }
+                if let Some(slot) = self
+                    .master
+                    .slots
+                    .iter_mut()
+                    .find(|slot| slot.id == lane.target.slot_id)
+                    && let Some(param) = slot.resolve_param(&lane.target.param_id)
+                {
+                    slot.set_auto(param, value);
+                }
+                continue;
+            }
             let Some(track) = self
                 .tracks
                 .iter_mut()
@@ -594,6 +652,9 @@ impl Mixer {
             if restore_curve_ramp {
                 track.start_gain_ramp(before);
             }
+        }
+        if restore_curve_ramp {
+            self.master.start_gain_ramp(master_before);
         }
     }
 }

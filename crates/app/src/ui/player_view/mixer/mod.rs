@@ -27,7 +27,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 
 use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN};
-use ngy_daw::project::{EffectKind, EffectSlot, MAX_GAIN_DB, MIN_GAIN_DB};
+use ngy_daw::project::{EffectKind, EffectSlot, MASTER_OWNER, MAX_GAIN_DB, MIN_GAIN_DB};
 
 use super::view::PlayerView;
 
@@ -59,6 +59,14 @@ impl SlotOwner {
         match self {
             Self::Track(id) => id,
             Self::Master => MASTER_SLOT,
+        }
+    }
+
+    /// 参数定位里的 owner id。主总线用哨兵，自动化曲线与参数快照都认它。
+    pub(in crate::ui::player_view) fn owner_id(self) -> u64 {
+        match self {
+            Self::Track(id) => id,
+            Self::Master => MASTER_OWNER,
         }
     }
 }
@@ -318,7 +326,12 @@ impl PlayerView {
         }
         if !released && self.mixer_drag != Some((MASTER_SLOT, MixerParam::Gain)) {
             self.mixer_drag = Some((MASTER_SLOT, MixerParam::Gain));
-            self.push_undo();
+            // 主推子也能录：曲线存在且是触摸 / 写入时，撤销快照交给录制压，
+            // 它能覆盖整段动作。主总线不是轨道，定位用哨兵 owner。
+            match self.automation_record_lane(MASTER_OWNER, PARAM_GAIN) {
+                Some(lane) => self.begin_automation_write(lane, false),
+                None => self.push_undo(),
+            }
         }
         if released {
             self.mixer_drag = None;

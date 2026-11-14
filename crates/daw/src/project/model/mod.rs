@@ -33,6 +33,6 @@ pub use gain::{
     MAX_GAIN_DB, MAX_SEND_DB, MIN_GAIN_DB, balance_gains, db_to_factor, fader_factor, send_factor,
 };
 pub use marker::{Marker, segment_ranges};
-pub use master::MasterBus;
+pub use master::{MASTER_OWNER, MasterBus};
 pub use project::{CompSegment, FORMAT_VERSION, MAX_BUS_DEPTH, MAX_RECORD_LATENCY_MS, Project};
 pub use track::{ClipOverlap, MAX_MONITOR_DB, Track, TrackKind};

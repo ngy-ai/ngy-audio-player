@@ -117,6 +117,53 @@ fn write_values_follows_a_pan_lane() {
 }
 
 #[test]
+fn write_values_reads_the_master_fader() {
+    // 主总线不是轨道：采样时要走 `master` 那条分支，而不是找不到轨就跳过。
+    let mut project = Project::new("写主推子", RATE);
+    project.master_mut().gain_db = -6.0;
+    let lane = project.add_automation(ParamTarget::master_param("gain"));
+
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    mixer.set_write_armed(&[lane]);
+
+    let mut values = Vec::new();
+    mixer.write_values(&mut values);
+    assert_eq!(values, vec![(lane, -6.0)]);
+}
+
+#[test]
+fn an_armed_master_lane_takes_the_fader_over_the_curve() {
+    // 接管期间主推子听手动值（-6 dB），松开后回到曲线（-30 dB）。
+    let mut project = Project::new("写主推子", RATE);
+    project.master_mut().gain_db = -6.0;
+    let lane = project.add_automation(ParamTarget::master_param("gain"));
+    project.automation[0].mode = AutomationMode::Touch;
+    project.automation[0].points = vec![AutomationPoint::new(0, -30.0)];
+
+    let mut mixer = Mixer::new(&project, 0, Arc::new(ParamSnapshot::new()));
+    let mut block = Vec::new();
+    mixer.mix(&mut block, 64).unwrap();
+    assert!(
+        (mixer.master.gain() - fader_factor(-30.0)).abs() < 1e-6,
+        "没接管时听曲线"
+    );
+
+    mixer.set_write_armed(&[lane]);
+    mixer.mix(&mut block, 64).unwrap();
+    assert!(
+        (mixer.master.gain() - fader_factor(-6.0)).abs() < 1e-6,
+        "接管之后主推子跟手动值"
+    );
+
+    mixer.set_write_armed(&[]);
+    mixer.mix(&mut block, 64).unwrap();
+    assert!(
+        (mixer.master.gain() - fader_factor(-30.0)).abs() < 1e-6,
+        "收笔之后必须立刻回到曲线值"
+    );
+}
+
+#[test]
 fn an_armed_lane_without_a_track_reports_nothing() {
     // 曲线指向的轨被删掉、或页面传了一个过期 id：跳过就好，不能在混音线程 panic。
     let (project, _, lane) = project(0.0);

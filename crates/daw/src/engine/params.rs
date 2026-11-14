@@ -128,8 +128,9 @@ impl ParamKind {
 
 /// 主总线在参数快照里的 owner。
 ///
-/// 轨道 id 从 1 起发号（0 是「未选中」），永远撞不到 `u64::MAX`。
-pub const MASTER_OWNER: u64 = u64::MAX;
+/// 常量定义在工程模型里（自动化曲线用的是同一个 id），这里转出去，
+/// 免得参数层与自动化层各拿一个哨兵。
+pub use crate::project::MASTER_OWNER;
 
 /// 参数的完整定位。`slot` 为 0 表示轨道级参数。
 ///

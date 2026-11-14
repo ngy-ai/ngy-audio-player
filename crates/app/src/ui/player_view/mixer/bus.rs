@@ -4,13 +4,16 @@
 //! 通道条。控件与普通通道条同一套，只是少了声像与输出目标。
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use ngy_daw::project::MIN_GAIN_DB;
+use ngy_daw::automation::PARAM_GAIN;
+use ngy_daw::project::{AutomationMode, MASTER_OWNER, MIN_GAIN_DB};
 
+use super::super::menu::{MenuAction, menu_item};
 use super::super::view::PlayerView;
 use super::{FADER_HEIGHT, ROW_HEIGHT, STRIP_WIDTH, SlotOwner, slider_number};
 
@@ -52,6 +55,11 @@ impl PlayerView {
             })
             .unwrap_or_else(|| div().h(px(FADER_HEIGHT)).into_any_element());
 
+        // 主推子的自动化：轨道头有的那套右键菜单，主总线也有一份。
+        // 窄条上塞不下按钮（112 宽），右键是唯一不挤坏布局的入口。
+        let automation_mode = self.automation_mode(MASTER_OWNER, PARAM_GAIN);
+        let automation_open = self.automation_open.contains(&MASTER_OWNER);
+
         v_flex()
             .id("daw-mixer-master")
             .test_support()
@@ -65,6 +73,46 @@ impl PlayerView {
             .border_1()
             .border_color(primary)
             .bg(strip_background(true, theme.muted, primary))
+            .context_menu({
+                let view = cx.entity().downgrade();
+                move |menu, _, _| {
+                    menu.item(menu_item(
+                        &view,
+                        MenuAction::SetAutomationMode(MASTER_OWNER, AutomationMode::Off),
+                        "主推子自动化：关",
+                        None,
+                        automation_mode == AutomationMode::Off,
+                    ))
+                    .item(menu_item(
+                        &view,
+                        MenuAction::SetAutomationMode(MASTER_OWNER, AutomationMode::Read),
+                        "主推子自动化：读",
+                        None,
+                        automation_mode == AutomationMode::Read,
+                    ))
+                    .item(menu_item(
+                        &view,
+                        MenuAction::SetAutomationMode(MASTER_OWNER, AutomationMode::Touch),
+                        "主推子自动化：触摸（拖推子时写）",
+                        None,
+                        automation_mode == AutomationMode::Touch,
+                    ))
+                    .item(menu_item(
+                        &view,
+                        MenuAction::SetAutomationMode(MASTER_OWNER, AutomationMode::Write),
+                        "主推子自动化：写（播放中一直写）",
+                        None,
+                        automation_mode == AutomationMode::Write,
+                    ))
+                    .item(menu_item(
+                        &view,
+                        MenuAction::ToggleAutomationLane(MASTER_OWNER),
+                        "显示 / 隐藏自动化曲线",
+                        None,
+                        automation_open,
+                    ))
+                }
+            })
             .child(
                 h_flex()
                     .h(px(16.0))

@@ -8,7 +8,7 @@ use std::time::Instant;
 use gpui_kit::*;
 
 use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN, effect, value_at};
-use ngy_daw::project::{AutomationLane, AutomationPoint, Curve, ParamTarget};
+use ngy_daw::project::{AutomationLane, AutomationPoint, Curve, MASTER_OWNER, ParamTarget};
 
 use super::super::mixer::SlotOwner;
 use super::super::view::PlayerView;
@@ -19,16 +19,17 @@ use super::geometry::{
 use super::types::{AutoPointDrag, PointDrop};
 
 impl PlayerView {
-    /// 这条轨展开后要画几条子轨道。返回曲线 id；`None` 表示「还没有曲线」的占位行。
+    /// 这条轨（或主总线）展开后要画几条子轨道。返回曲线 id；`None` 表示「还没有曲线」的占位行。
     ///
-    /// 轨道头与画布都调它，两列才会逐行同高。
-    pub(crate) fn automation_row_lanes(&self, track_id: u64) -> Vec<Option<u64>> {
+    /// 轨道头与画布都调它，两列才会逐行同高。`owner_id` 是轨 id，主总线是
+    /// `MASTER_OWNER`——曲线只记 owner id，不关心它是不是轨道。
+    pub(crate) fn automation_row_lanes(&self, owner_id: u64) -> Vec<Option<u64>> {
         // 轨道级与槽级曲线一起列：同一条轨上的效果参数曲线也该有自己的行。
         let ids: Vec<u64> = self
             .project
             .automation
             .iter()
-            .filter(|lane| lane.target.owner_id == track_id)
+            .filter(|lane| lane.target.owner_id == owner_id)
             .map(|lane| lane.id)
             .collect();
         if ids.is_empty() {
@@ -39,39 +40,41 @@ impl PlayerView {
 
     /// 折叠 / 展开。刻意不动 `automation_selected` 与滚动句柄：
     /// 验收要求折叠展开不丢选中和滚动位置。
-    pub(crate) fn toggle_automation_lane(&mut self, track_id: u64, cx: &mut Context<Self>) {
-        if !self.automation_open.insert(track_id) {
-            self.automation_open.remove(&track_id);
+    pub(crate) fn toggle_automation_lane(&mut self, owner_id: u64, cx: &mut Context<Self>) {
+        if !self.automation_open.insert(owner_id) {
+            self.automation_open.remove(&owner_id);
         }
         cx.notify();
     }
 
-    /// 补一条轨道级曲线。已存在就不再建，免得右键点两下多出两条增益轨。
+    /// 补一条轨道级 / 主总线级曲线。已存在就不再建，免得右键点两下多出两条增益轨。
     pub(crate) fn add_automation_lane(
         &mut self,
-        track_id: u64,
+        owner_id: u64,
         param: &str,
         cx: &mut Context<Self>,
     ) {
         let exists = self.project.automation.iter().any(|lane| {
-            lane.target.owner_id == track_id
+            lane.target.owner_id == owner_id
                 && lane.target.slot_id == 0
                 && lane.target.param_id == param
         });
         if exists {
+            // 曲线已经有了：顺手把子轨道摊开，免得用户以为没建成。
+            self.automation_open.insert(owner_id);
+            cx.notify();
             return;
         }
         self.push_undo();
-        self.project
-            .add_automation(ParamTarget::track_param(track_id, param));
+        self.project.add_automation(param_target(owner_id, param));
+        self.automation_open.insert(owner_id);
         self.sync_project();
         cx.notify();
     }
 
-    /// 给效果槽的一个参数建曲线，并展开这条轨的子轨道。
+    /// 给效果槽的一个参数建曲线，并展开这条轨（或主总线）的子轨道。
     ///
     /// 新曲线先落一个中立值的点：空曲线既听不出差别也看不见，用户无从下手。
-    /// 主总线还没有自己的子轨道，先只提示、不建。
     pub(in crate::ui::player_view) fn add_slot_automation_lane(
         &mut self,
         owner: SlotOwner,
@@ -79,13 +82,9 @@ impl PlayerView {
         param: &str,
         cx: &mut Context<Self>,
     ) {
-        let SlotOwner::Track(track_id) = owner else {
-            self.daw_notice = Some(("主总线的效果参数暂不支持自动化曲线".into(), Instant::now()));
-            cx.notify();
-            return;
-        };
+        let owner_id = owner.owner_id();
         let existing = self.project.automation.iter().position(|lane| {
-            lane.target.owner_id == track_id
+            lane.target.owner_id == owner_id
                 && lane.target.slot_id == slot_id
                 && lane.target.param_id == param
         });
@@ -94,16 +93,16 @@ impl PlayerView {
             None => {
                 self.push_undo();
                 self.project
-                    .add_automation(ParamTarget::slot_param(track_id, slot_id, param));
+                    .add_automation(ParamTarget::slot_param(owner_id, slot_id, param));
                 let index = self.project.automation.len() - 1;
-                let value = self.initial_curve_value(track_id, slot_id, param);
+                let value = self.initial_curve_value(owner_id, slot_id, param);
                 let lane = &mut self.project.automation[index];
                 lane.points.push(AutomationPoint::new(0, value));
                 self.sync_project();
                 index
             }
         };
-        self.automation_open.insert(track_id);
+        self.automation_open.insert(owner_id);
         self.automation_selected = Some((self.project.automation[lane_index].id, 0));
         if existing.is_none() {
             self.daw_notice = Some((
@@ -115,29 +114,50 @@ impl PlayerView {
     }
 
     /// 子轨道标题。槽级曲线带上效果类型：同一条轨上两个槽的曲线光看参数名分不清。
+    ///
+    /// 主总线的曲线前面加一段「主总线」：它的行排在所有轨道之后，光看「增益」
+    /// 分不清是哪一层的推子。
     pub(crate) fn automation_lane_title(&self, lane: &AutomationLane) -> String {
+        let master = lane.target.owner_id == MASTER_OWNER;
         if lane.target.slot_id == 0 {
-            return param_label(&lane.target.param_id);
+            let name = param_label(&lane.target.param_id);
+            return if master {
+                format!("主总线 · {name}")
+            } else {
+                name
+            };
         }
-        let slot = self
-            .project
-            .tracks
-            .iter()
-            .find(|track| track.id == lane.target.owner_id)
-            .and_then(|track| {
-                track
-                    .effects
-                    .iter()
-                    .find(|slot| slot.id == lane.target.slot_id)
-            });
+        let slot = if master {
+            self.project
+                .master
+                .effects
+                .iter()
+                .find(|slot| slot.id == lane.target.slot_id)
+        } else {
+            self.project
+                .tracks
+                .iter()
+                .find(|track| track.id == lane.target.owner_id)
+                .and_then(|track| {
+                    track
+                        .effects
+                        .iter()
+                        .find(|slot| slot.id == lane.target.slot_id)
+                })
+        };
         // 插件参数的真名在工程的参数表里；表里没有（插件没装）才退回泛称。
         let name = slot
             .and_then(|slot| slot_param_label(slot, &lane.target.param_id))
             .unwrap_or_else(|| param_label(&lane.target.param_id));
-        match slot.map(|slot| slot.kind.label()) {
+        let title = match slot.map(|slot| slot.kind.label()) {
             Some(kind) => format!("{kind} · {name}"),
             // 槽被删了：曲线还在（工程里存着），照旧按参数名显示。
             None => name,
+        };
+        if master {
+            format!("主总线 · {title}")
+        } else {
+            title
         }
     }
 
@@ -145,14 +165,22 @@ impl PlayerView {
     ///
     /// 插件参数取工程里记的当前值：插件参数的范围千差万别，用 0 起一条曲线很可能
     /// 直接落在范围外。内置参数与轨道参数仍用各自的默认值。
-    fn initial_curve_value(&self, track_id: u64, slot_id: u64, param: &str) -> f32 {
+    fn initial_curve_value(&self, owner_id: u64, slot_id: u64, param: &str) -> f32 {
         let Some(id) = effect::plugin_param_of(param) else {
             return default_value(param);
         };
-        self.project
-            .track(track_id)
-            .and_then(|track| track.effects.iter().find(|slot| slot.id == slot_id))
-            .and_then(|slot| slot.plugin_params.iter().find(|item| item.id == id))
+        let slot = if owner_id == MASTER_OWNER {
+            self.project
+                .master
+                .effects
+                .iter()
+                .find(|slot| slot.id == slot_id)
+        } else {
+            self.project
+                .track(owner_id)
+                .and_then(|track| track.effects.iter().find(|slot| slot.id == slot_id))
+        };
+        slot.and_then(|slot| slot.plugin_params.iter().find(|item| item.id == id))
             .map(|item| item.clamp(item.value))
             .unwrap_or_else(|| default_value(param))
     }
@@ -190,7 +218,7 @@ impl PlayerView {
     /// 新点的值取曲线在该处的现值：插入本身不改变听到的形状，之后拖点才改。
     pub(crate) fn add_automation_point(
         &mut self,
-        track_id: u64,
+        owner_id: u64,
         lane_id: Option<u64>,
         x: f32,
         cx: &mut Context<Self>,
@@ -226,7 +254,7 @@ impl PlayerView {
             Some(index) => index,
             None => {
                 self.project
-                    .add_automation(ParamTarget::track_param(track_id, PARAM_GAIN));
+                    .add_automation(param_target(owner_id, PARAM_GAIN));
                 self.project.automation.len() - 1
             }
         };
@@ -439,10 +467,15 @@ impl PlayerView {
     }
 
     /// 这条轨还缺哪个轨道级参数，给轨道头条带上的「+」用。
-    pub(crate) fn missing_automation_param(&self, track_id: u64) -> Option<&'static str> {
+    ///
+    /// 主总线没有声像，增益又能靠双击空白行直接建出来，所以它不需要这个「+」。
+    pub(crate) fn missing_automation_param(&self, owner_id: u64) -> Option<&'static str> {
+        if owner_id == MASTER_OWNER {
+            return None;
+        }
         let has = |param: &str| {
             self.project.automation.iter().any(|lane| {
-                lane.target.owner_id == track_id
+                lane.target.owner_id == owner_id
                     && lane.target.slot_id == 0
                     && lane.target.param_id == param
             })
@@ -454,5 +487,14 @@ impl PlayerView {
         } else {
             None
         }
+    }
+}
+
+/// 轨道级 / 主总线级参数的定位：主总线用哨兵 owner，其余按轨道 id。
+fn param_target(owner_id: u64, param: &str) -> ParamTarget {
+    if owner_id == MASTER_OWNER {
+        ParamTarget::master_param(param)
+    } else {
+        ParamTarget::track_param(owner_id, param)
     }
 }

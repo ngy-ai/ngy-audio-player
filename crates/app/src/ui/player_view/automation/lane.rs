@@ -20,9 +20,11 @@ use super::types::AutoPointDrag;
 
 impl PlayerView {
     /// 右侧曲线行。`lane_id` 为 `None` 时画一条「还没有曲线」的占位行。
+    ///
+    /// `owner_id` 是轨 id 或主总线的哨兵：曲线只记 owner，两处渲染同一套。
     pub(crate) fn render_automation_row(
         &self,
-        track_id: u64,
+        owner_id: u64,
         lane_id: Option<u64>,
         rate: u32,
         zoom: f32,
@@ -39,7 +41,7 @@ impl PlayerView {
 
         let Some(lane_id) = lane_id else {
             return div()
-                .id(format!("daw-auto-empty:{track_id}"))
+                .id(format!("daw-auto-empty:{owner_id}"))
                 .test_support()
                 .h(px(LANE_HEIGHT))
                 .w_full()
@@ -52,7 +54,7 @@ impl PlayerView {
                         return;
                     }
                     let x = this.automation_local_x(f32::from(event.position().x));
-                    this.add_automation_point(track_id, None, x, cx);
+                    this.add_automation_point(owner_id, None, x, cx);
                 }))
                 .child(
                     div()
@@ -113,7 +115,7 @@ impl PlayerView {
                 }
                 let x = this.automation_local_x(f32::from(event.position().x));
                 if event.click_count() >= 2 {
-                    this.add_automation_point(track_id, Some(lane_id), x, cx);
+                    this.add_automation_point(owner_id, Some(lane_id), x, cx);
                 } else {
                     this.select_automation_point(lane_id, x, cx);
                 }
@@ -245,7 +247,7 @@ impl PlayerView {
     /// 左侧条带：参数名、模式、点数、选中点的曲率，以及折叠 / 补曲线按钮。
     pub(crate) fn render_automation_head(
         &self,
-        track_id: u64,
+        owner_id: u64,
         lane_id: Option<u64>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -257,7 +259,7 @@ impl PlayerView {
 
         let Some(lane_id) = lane_id else {
             return div()
-                .id(format!("daw-auto-head-empty:{track_id}"))
+                .id(format!("daw-auto-head-empty:{owner_id}"))
                 .h(px(LANE_HEIGHT))
                 .w_full()
                 .px_2()
@@ -302,13 +304,13 @@ impl PlayerView {
             Some(curve) => format!("{} 点 · 选中 {}", lane.points.len(), curve),
             None => format!("{} 点", lane.points.len()),
         };
-        let missing = self.missing_automation_param(track_id);
+        let missing = self.missing_automation_param(owner_id);
 
-        let fold = Button::new(format!("daw-auto-fold:{track_id}"))
+        let fold = Button::new(format!("daw-auto-fold:{owner_id}"))
             .small()
             .compact()
             .label("−")
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_automation_lane(track_id, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_automation_lane(owner_id, cx)));
 
         let mut first_row = h_flex().items_center().gap_1().child(
             div()
@@ -321,12 +323,12 @@ impl PlayerView {
         );
         if let Some(param) = missing {
             first_row = first_row.child(
-                Button::new(format!("daw-auto-add:{track_id}"))
+                Button::new(format!("daw-auto-add:{owner_id}"))
                     .small()
                     .compact()
                     .label("+")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.add_automation_lane(track_id, param, cx)
+                        this.add_automation_lane(owner_id, param, cx)
                     })),
             );
         }

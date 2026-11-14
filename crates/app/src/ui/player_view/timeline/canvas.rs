@@ -3,6 +3,7 @@
 use gpui_kit::component::*;
 use gpui_kit::*;
 
+use ngy_daw::project::MASTER_OWNER;
 use ngy_daw::time::frames_to_seconds;
 
 use super::super::automation::AutoPointDrag;
@@ -142,6 +143,20 @@ impl PlayerView {
                         self.render_automation_row(track.id, lane_id, rate, zoom, width, cx),
                     );
                 }
+            }
+        }
+
+        // 主总线的曲线行：左列在同样位置插了同高的行，顺序不能变。
+        if self.automation_open.contains(&MASTER_OWNER) {
+            for lane_id in self.automation_row_lanes(MASTER_OWNER) {
+                canvas = canvas.child(self.render_automation_row(
+                    MASTER_OWNER,
+                    lane_id,
+                    rate,
+                    zoom,
+                    width,
+                    cx,
+                ));
             }
         }
 

@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use ngy_audio_engine::decode;
-use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN, value_at};
+use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN, effect, value_at};
 use ngy_daw::engine::render_wav;
 use ngy_daw::project::{
-    AutomationMode, AutomationPoint, Clip, Curve, ParamTarget, Project, fader_factor,
+    AutomationMode, AutomationPoint, Clip, Curve, EffectKind, ParamTarget, Project, fader_factor,
 };
 
 const RATE: u32 = 48_000;
@@ -180,6 +180,84 @@ fn an_empty_curve_behaves_like_no_automation() {
     let track = track_id(&project);
     project.add_automation(ParamTarget::track_param(track, PARAM_GAIN));
     assert_eq!(render(&project, "empty"), manual);
+}
+
+/// 主推子：主总线不是轨道，曲线照样要落到它身上。
+///
+/// 这一条同时钉住校验（`validate` 过去只认轨道 owner，主总线的曲线会被判成
+/// 「指向不存在的轨道」而拒绝加载）。
+#[test]
+fn a_master_gain_ramp_shapes_the_rendered_envelope() {
+    let Some(mut project) = one_second_project() else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    // 轨道保持 0 dB，只让主推子从 -40 dB 抬到 0 dB。
+    let lane = project.add_automation(ParamTarget::master_param(PARAM_GAIN));
+    let lane = project
+        .automation
+        .iter_mut()
+        .find(|item| item.id == lane)
+        .unwrap();
+    lane.points = vec![
+        AutomationPoint::new(0, -40.0),
+        AutomationPoint::new(RATE as u64, 0.0),
+    ];
+
+    project
+        .validate()
+        .expect("主总线的曲线是合法工程，不该被校验拦下");
+
+    let peaks = window_peaks(&render(&project, "master-ramp"), 8);
+    for pair in peaks.windows(2) {
+        assert!(
+            pair[1] > pair[0],
+            "主推子曲线单调上升，包络也该单调：{peaks:?}"
+        );
+    }
+    assert!(
+        peaks[0] < peaks[7] * 0.05,
+        "开头应当明显小过结尾（-40 dB 与 0 dB 差 100 倍）：{peaks:?}"
+    );
+}
+
+/// 主链上的效果参数也能画曲线：定位与轨道上的槽是同一套。
+#[test]
+fn a_master_effect_param_curve_is_applied() {
+    let Some(mut project) = one_second_project() else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    let slot = project.add_master_effect(EffectKind::Gain);
+    let lane = project.add_automation(ParamTarget::master_slot_param(slot, effect::GAIN));
+    let lane = project
+        .automation
+        .iter_mut()
+        .find(|item| item.id == lane)
+        .unwrap();
+    lane.points = vec![
+        AutomationPoint::new(0, -40.0),
+        AutomationPoint::new(RATE as u64, 0.0),
+    ];
+    project.validate().expect("主链槽参数的曲线同样合法");
+
+    let peaks = window_peaks(&render(&project, "master-slot"), 8);
+    assert!(
+        peaks[0] < peaks[7] * 0.05,
+        "主链增益从 -40 dB 抬到 0 dB，包络该跟着走：{peaks:?}"
+    );
+}
+
+/// 校验仍然要挡住「指向主总线上不存在的槽」的曲线。
+#[test]
+fn validation_rejects_a_lane_pointing_at_a_missing_master_slot() {
+    let Some(mut project) = one_second_project() else {
+        eprintln!("跳过：缺少 testdata/tone.wav");
+        return;
+    };
+    project.add_automation(ParamTarget::master_slot_param(9_999, effect::GAIN));
+    let error = project.validate().expect_err("槽不存在，应当拒绝加载");
+    assert!(error.contains("主总线"), "原因里要说清是主总线：{error}");
 }
 
 /// 一段交错样本里左右声道各自的峰值。

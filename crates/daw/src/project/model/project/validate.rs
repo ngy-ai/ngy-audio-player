@@ -5,9 +5,9 @@
 
 use crate::edit;
 use crate::project::{
-    MAX_BUS_DEPTH, MAX_LATENCY_SECS, MAX_PITCH, MAX_PLUGIN_PARAM_NAME, MAX_PLUGIN_PARAMS,
-    MAX_PLUGIN_STATE_BYTES, MAX_RATE, MAX_RECORD_LATENCY_MS, MIN_PITCH, MIN_RATE, Project,
-    timeline_frames,
+    MASTER_OWNER, MAX_BUS_DEPTH, MAX_LATENCY_SECS, MAX_PITCH, MAX_PLUGIN_PARAM_NAME,
+    MAX_PLUGIN_PARAMS, MAX_PLUGIN_STATE_BYTES, MAX_RATE, MAX_RECORD_LATENCY_MS, MIN_PITCH,
+    MIN_RATE, Project, timeline_frames,
 };
 
 impl Project {
@@ -416,18 +416,22 @@ impl Project {
 
     fn check_automation(&self) -> Result<(), String> {
         for lane in &self.automation {
-            let Some(owner) = self.track(lane.target.owner_id) else {
-                return Err(format!("自动化轨指向不存在的轨道 {}", lane.target.owner_id));
+            // 主总线也是一个可以画曲线的 owner（推子、主链上的效果参数），
+            // 它的槽在 `master.effects` 里，不在任何一条轨上。
+            let (owner_name, effects) = if lane.target.owner_id == MASTER_OWNER {
+                ("主总线".to_string(), &self.master.effects)
+            } else {
+                let Some(owner) = self.track(lane.target.owner_id) else {
+                    return Err(format!("自动化轨指向不存在的轨道 {}", lane.target.owner_id));
+                };
+                (format!("轨道「{}」", owner.name), &owner.effects)
             };
             if lane.target.slot_id != 0
-                && !owner
-                    .effects
-                    .iter()
-                    .any(|slot| slot.id == lane.target.slot_id)
+                && !effects.iter().any(|slot| slot.id == lane.target.slot_id)
             {
                 return Err(format!(
-                    "自动化轨指向轨道「{}」上不存在的效果槽 {}",
-                    owner.name, lane.target.slot_id
+                    "自动化轨指向{owner_name}上不存在的效果槽 {}",
+                    lane.target.slot_id
                 ));
             }
             if lane

@@ -39,6 +39,24 @@ impl ParamTarget {
             param_id: param_id.into(),
         }
     }
+
+    /// 主总线级参数（主推子）。
+    pub fn master_param(param_id: impl Into<String>) -> Self {
+        Self {
+            owner_id: super::MASTER_OWNER,
+            slot_id: 0,
+            param_id: param_id.into(),
+        }
+    }
+
+    /// 主总线插入链上的参数。
+    pub fn master_slot_param(slot_id: u64, param_id: impl Into<String>) -> Self {
+        Self {
+            owner_id: super::MASTER_OWNER,
+            slot_id,
+            param_id: param_id.into(),
+        }
+    }
 }
 
 /// 相邻两点之间的过渡方式。
@@ -131,6 +149,17 @@ mod tests {
     fn track_and_slot_targets_differ_only_by_slot_id() {
         assert_eq!(ParamTarget::track_param(3, "gain").slot_id, 0);
         assert_eq!(ParamTarget::slot_param(3, 7, "gain").slot_id, 7);
+    }
+
+    #[test]
+    fn master_targets_address_the_master_bus() {
+        let gain = ParamTarget::master_param("gain");
+        assert_eq!(gain.owner_id, crate::project::MASTER_OWNER);
+        assert_eq!(gain.slot_id, 0);
+
+        let slot = ParamTarget::master_slot_param(7, "gain");
+        assert_eq!(slot.owner_id, crate::project::MASTER_OWNER);
+        assert_eq!(slot.slot_id, 7);
     }
 
     #[test]

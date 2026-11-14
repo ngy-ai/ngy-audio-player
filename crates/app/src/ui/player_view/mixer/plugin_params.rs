@@ -107,8 +107,8 @@ pub(super) fn row(
             .text_color(cx.theme().muted_foreground)
             .child(text),
     );
-    // 主总线还没有自己的子轨道，曲线无处可画，和内置参数保持一致。
-    if entry.automatable && matches!(owner, SlotOwner::Track(_)) {
+    // 主总线的插件参数与轨道走同一个入口。
+    if entry.automatable {
         let param = effect::plugin_param(entry.param_id);
         let view_for_button = view.clone();
         trailing = trailing.child(
@@ -168,14 +168,12 @@ impl PlayerView {
                 .slot_param_drag
                 .is_none_or(|drag| drag.0 != slot_id || drag.1 != drag_id)
         {
-            let lane = match owner {
-                SlotOwner::Track(id) => self
-                    .mixer_slot(owner, slot_id)
-                    .and_then(|slot| slot.plugin_params.get(index as usize))
-                    .map(|param| effect::plugin_param(param.id))
-                    .and_then(|param| self.automation_record_lane_slot(id, slot_id, &param)),
-                SlotOwner::Master => None,
-            };
+            let owner_id = owner.owner_id();
+            let lane = self
+                .mixer_slot(owner, slot_id)
+                .and_then(|slot| slot.plugin_params.get(index as usize))
+                .map(|param| effect::plugin_param(param.id))
+                .and_then(|param| self.automation_record_lane_slot(owner_id, slot_id, &param));
             self.slot_param_drag = Some((slot_id, drag_id, lane.is_some()));
             if let Some(lane) = lane {
                 self.begin_automation_write(lane, false);

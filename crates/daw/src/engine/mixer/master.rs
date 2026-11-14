@@ -14,9 +14,16 @@ use super::effect::SlotStream;
 pub(super) struct MasterStream {
     pub(super) slots: Vec<SlotStream>,
     pub(super) gain_db: f32,
+    /// 曲线接管时的推子值。`None` 用手动值，与轨道推子同一套语义。
+    pub(super) auto_gain_db: Option<f32>,
     pub(super) soft_limit: bool,
     /// 主总线表。量的是真正送出去的那一块：主推子与限幅之后。
     pub(super) meter: Arc<PeakMeter>,
+    /// 增益过渡还剩多少帧。只在「自动化接管 / 放开」时置位：那两处系数
+    /// 整段跳变，直接跳就是一声咔哒。
+    ramp_left: usize,
+    ramp_total: usize,
+    ramp_from: f32,
     rate: u32,
 }
 
@@ -29,10 +36,30 @@ impl MasterStream {
                 .map(|slot| SlotStream::new(slot, rate))
                 .collect(),
             gain_db: master.gain_db,
+            auto_gain_db: None,
             soft_limit: master.soft_limit,
             meter: Arc::new(PeakMeter::new()),
+            ramp_left: 0,
+            // 和轨道推子一样 5 ms：短到听不出渐变，长到能抹平一次跳变。
+            ramp_total: (rate as usize / 200).max(1),
+            ramp_from: 1.0,
             rate,
         }
+    }
+
+    /// 这一块实际生效的线性增益。曲线值优先，推到底就是 0。
+    pub(super) fn gain(&self) -> f32 {
+        fader_factor(self.auto_gain_db.unwrap_or(self.gain_db))
+    }
+
+    /// 从 `from`（跳变前生效的线性增益）走到当前增益，用掉 `ramp_total` 帧。
+    pub(super) fn start_gain_ramp(&mut self, from: f32) {
+        if (from - self.gain()).abs() < 1e-6 {
+            self.ramp_left = 0;
+            return;
+        }
+        self.ramp_from = from;
+        self.ramp_left = self.ramp_total;
     }
 
     /// 主总线没有解码器，结构变化就地重建即可，不用让上层重建整个混音器。
@@ -81,8 +108,10 @@ impl MasterStream {
             }
         }
 
-        let gain = fader_factor(self.gain_db);
-        if gain == 0.0 {
+        let gain = self.gain();
+        if self.ramp_left > 0 {
+            self.apply_gain_ramp(out, gain);
+        } else if gain == 0.0 {
             out.fill(0.0);
         } else if gain != 1.0 {
             for sample in out.iter_mut() {
@@ -98,6 +127,26 @@ impl MasterStream {
 
         // 表量在最后：用户要看见的是「耳朵听到的那一块」有多大。
         self.meter.observe_block(out);
+    }
+
+    /// 过渡块：从 `ramp_from` 线性走到 `to`，跨块接着走。
+    fn apply_gain_ramp(&mut self, out: &mut [f32], to: f32) {
+        let total = self.ramp_total.max(1) as f32;
+        let from = self.ramp_from;
+        let mut left = self.ramp_left;
+        for frame in out.chunks_exact_mut(2) {
+            if left == 0 {
+                frame[0] *= to;
+                frame[1] *= to;
+                continue;
+            }
+            let t = 1.0 - left as f32 / total;
+            let gain = from + (to - from) * t;
+            left -= 1;
+            frame[0] *= gain;
+            frame[1] *= gain;
+        }
+        self.ramp_left = left;
     }
 }
 

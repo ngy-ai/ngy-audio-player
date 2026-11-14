@@ -12,6 +12,13 @@ use serde::{Deserialize, Serialize};
 use super::effect::EffectSlot;
 use super::gain::fader_factor;
 
+/// 主总线在参数定位（自动化曲线、参数快照）里的 owner id。
+///
+/// 轨道 id 从 1 起发号（0 留给「未选中」），撞不到 `u64::MAX`，所以拿它当哨兵
+/// 而不是给 `MasterBus` 添一个 id 字段：主总线固定存在、不可删除，没有别的
+/// 身份问题要解决。
+pub const MASTER_OWNER: u64 = u64::MAX;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MasterBus {
     /// 主推子（dB）。推到底视为 -∞。

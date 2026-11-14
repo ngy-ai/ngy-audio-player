@@ -8,7 +8,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 
 use ngy_daw::automation::PARAM_GAIN;
-use ngy_daw::project::AutomationMode;
+use ngy_daw::project::{AutomationMode, MASTER_OWNER};
 
 use super::super::menu::{MenuAction, menu_item};
 use super::super::timeline_edit::pan_label;
@@ -240,8 +240,18 @@ impl PlayerView {
             }
         }
 
-        // 没有轨道时给一句提示，而不是一片空白。
-        if self.project.tracks.is_empty() {
+        // 主总线的曲线行排在所有轨道之后。它没有轨道行，只有曲线行——
+        // 右侧画布在同一位置插同高的行，两列才不会从这里开始错位。
+        let master_open = self.automation_open.contains(&MASTER_OWNER);
+        if master_open {
+            for lane_id in self.automation_row_lanes(MASTER_OWNER) {
+                column = column.child(self.render_automation_head(MASTER_OWNER, lane_id, cx));
+            }
+        }
+
+        // 没有轨道时给一句提示，而不是一片空白。主总线曲线已经占了一行时不插：
+        // 右列没有对应的行，插进去两列就从这里开始错行。
+        if self.project.tracks.is_empty() && !master_open {
             column = column.child(
                 div()
                     .h(px(TRACK_HEIGHT))

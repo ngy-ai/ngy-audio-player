@@ -255,25 +255,24 @@ impl SlotParamsPanel {
                 .text_color(cx.theme().muted_foreground)
                 .child(field.format(value)),
         );
-        // 主总线还没有自己的子轨道（曲线无处可画），先不给入口。
-        if matches!(owner, SlotOwner::Track(_)) {
-            let param = field.automation_id();
-            trailing = trailing.child(
-                Button::new(format!("daw-slot-auto:{slot_id}:{param}"))
-                    .small()
-                    .compact()
-                    .ghost()
-                    .label("曲线")
-                    .tooltip("给这个参数建一条自动化曲线")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let view = this.view.clone();
-                        let _ = view.update(cx, |view, cx| {
-                            view.add_slot_automation_lane(owner, slot_id, &param, cx)
-                        });
-                        cx.notify();
-                    })),
-            );
-        }
+        // 主总线的槽参数与轨道走同一个入口：曲线行固定排在所有轨道之后，
+        // 建出来就能看见（`timeline::canvas` 里那一行）。
+        let param = field.automation_id();
+        trailing = trailing.child(
+            Button::new(format!("daw-slot-auto:{slot_id}:{param}"))
+                .small()
+                .compact()
+                .ghost()
+                .label("曲线")
+                .tooltip("给这个参数建一条自动化曲线")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let view = this.view.clone();
+                    let _ = view.update(cx, |view, cx| {
+                        view.add_slot_automation_lane(owner, slot_id, &param, cx)
+                    });
+                    cx.notify();
+                })),
+        );
         v_flex()
             .w_full()
             .gap_1()
@@ -535,13 +534,8 @@ impl PlayerView {
                 .slot_param_drag
                 .is_none_or(|drag| drag.0 != slot_id || drag.1 != field.param_id())
         {
-            let lane = match owner {
-                SlotOwner::Track(id) => {
-                    self.automation_record_lane_slot(id, slot_id, &field.automation_id())
-                }
-                // 主总线没有自己的子轨道，连曲线都建不出来。
-                SlotOwner::Master => None,
-            };
+            let lane =
+                self.automation_record_lane_slot(owner.owner_id(), slot_id, &field.automation_id());
             self.slot_param_drag = Some((slot_id, field.param_id(), lane.is_some()));
             if let Some(lane) = lane {
                 self.begin_automation_write(lane, false);

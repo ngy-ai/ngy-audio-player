@@ -8,7 +8,8 @@ use gpui_kit::{AppContext, Entity, MouseButton, TestAppContext, point, px};
 
 use ngy_daw::automation::PARAM_GAIN;
 use ngy_daw::project::{
-    AutomationMode, AutomationPoint, Clip, Curve, EffectKind, EffectParams, ParamTarget,
+    AutomationMode, AutomationPoint, Clip, Curve, EffectKind, EffectParams, MASTER_OWNER,
+    ParamTarget,
 };
 
 use super::super::mixer::SlotOwner;
@@ -461,16 +462,94 @@ fn a_slot_lane_mode_cycles_and_only_touch_or_write_records(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn the_master_bus_has_no_automation_lane_yet(cx: &mut TestAppContext) {
+fn master_lanes_use_the_master_owner(cx: &mut TestAppContext) {
     let (handle, view) = window_with_view(cx);
 
     cx.update_window(handle.into(), |_, _, cx| {
         view.update(cx, |this, cx| {
-            this.add_slot_automation_lane(SlotOwner::Master, 3, "threshold", cx);
-            assert!(this.project.automation.is_empty(), "主总线还没有子轨道");
-            let (text, _) = this.daw_notice.clone().expect("要说明为什么不建");
-            assert!(text.contains("主总线"), "提示不对：{text}");
+            // 主推子：右键菜单走 `set_automation_mode`，顺手建出曲线并展开。
+            this.set_automation_mode(MASTER_OWNER, AutomationMode::Touch, cx);
+            assert_eq!(this.project.automation.len(), 1);
+            let lane = &this.project.automation[0];
+            assert_eq!(lane.target.owner_id, MASTER_OWNER, "主总线用哨兵 owner");
+            assert_eq!(lane.target.slot_id, 0);
+            assert_eq!(lane.target.param_id, PARAM_GAIN);
+            assert!(
+                this.automation_open.contains(&MASTER_OWNER),
+                "建完要摊开子轨道"
+            );
+            assert!(this.automation_lane_title(lane).starts_with("主总线 · "));
+            assert_eq!(
+                this.missing_automation_param(MASTER_OWNER),
+                None,
+                "主总线没有声像，「+」不该冒出来"
+            );
+
+            // 主链上的效果参数：与轨道上的槽走同一套。
+            let slot = this.project.add_master_effect(EffectKind::Compressor);
+            this.add_slot_automation_lane(SlotOwner::Master, slot, "threshold", cx);
+            let lane = this
+                .project
+                .automation
+                .iter()
+                .find(|lane| lane.target.slot_id == slot)
+                .expect("主链槽的曲线要建出来");
+            assert_eq!(lane.target.owner_id, MASTER_OWNER);
+            assert_eq!(lane.points.len(), 1, "空曲线看不见，先落一个点");
+            assert!(
+                this.automation_lane_title(lane)
+                    .starts_with("主总线 · 压缩")
+            );
+            assert_eq!(
+                this.automation_record_target_slot(MASTER_OWNER, slot, "threshold"),
+                None,
+                "默认只读，不录"
+            );
         });
+    })
+    .unwrap();
+}
+
+/// 主总线的曲线行排在所有轨道之后：左列只插曲线行，没有轨道行。
+#[gpui_kit::test]
+fn master_automation_gets_a_row_after_all_tracks(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+
+    let lane = cx.update(|app| {
+        view.update(app, |this, cx| {
+            let track = this.project.add_track("人声");
+            this.add_automation_lane(track, PARAM_GAIN, cx);
+            this.set_automation_mode(MASTER_OWNER, AutomationMode::Read, cx);
+            this.mode = ViewMode::Timeline;
+            this.automation_open.insert(MASTER_OWNER);
+            cx.notify();
+            this.project
+                .automation
+                .iter()
+                .find(|lane| lane.target.owner_id == MASTER_OWNER)
+                .expect("主总线曲线已经建出来")
+                .id
+        })
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find(format!("daw-auto-row:{lane}")).is_some(),
+            "右列要画出主总线的曲线行"
+        );
+        assert!(
+            window
+                .try_find(format!("daw-auto-fold:{MASTER_OWNER}"))
+                .is_some(),
+            "左列要插同高的行头，否则从这一行起两列错位"
+        );
+        assert!(
+            window
+                .try_find(format!("daw-track-head:{MASTER_OWNER}"))
+                .is_none(),
+            "主总线没有轨道行，只有曲线行"
+        );
     })
     .unwrap();
 }

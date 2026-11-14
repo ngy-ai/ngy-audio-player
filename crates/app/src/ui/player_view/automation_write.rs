@@ -9,7 +9,7 @@ use std::time::Instant;
 use gpui_kit::*;
 
 use ngy_daw::automation::{self, PARAM_GAIN};
-use ngy_daw::project::{AutomationMode, AutomationPoint, ParamTarget, Project};
+use ngy_daw::project::{AutomationMode, AutomationPoint, MASTER_OWNER, ParamTarget, Project};
 
 use super::view::PlayerView;
 
@@ -41,25 +41,33 @@ impl PlayerView {
     /// 切换自动化模式。没有曲线就顺手建一条：用户想录，曲线总得先有。
     pub(super) fn set_automation_mode(
         &mut self,
-        track_id: u64,
+        owner_id: u64,
         mode: AutomationMode,
         cx: &mut Context<Self>,
     ) {
-        if self.project.track(track_id).is_none() {
+        // 主总线不在 `project.tracks` 里，用哨兵 owner 单独放行。
+        if owner_id != MASTER_OWNER && self.project.track(owner_id).is_none() {
             return;
         }
         self.push_undo();
-        let lane = match self
+        let existing = self
             .project
             .automation
             .iter()
-            .find(|lane| is_target(lane, track_id, PARAM_GAIN))
-            .map(|lane| lane.id)
-        {
+            .find(|lane| is_target(lane, owner_id, PARAM_GAIN))
+            .map(|lane| lane.id);
+        let lane = match existing {
             Some(lane) => lane,
-            None => self
-                .project
-                .add_automation(ParamTarget::track_param(track_id, PARAM_GAIN)),
+            None => {
+                let target = if owner_id == MASTER_OWNER {
+                    ParamTarget::master_param(PARAM_GAIN)
+                } else {
+                    ParamTarget::track_param(owner_id, PARAM_GAIN)
+                };
+                // 刚建出来的曲线顺手摊开：用户点的是「开始录」，不是「建一条看不见的曲线」。
+                self.automation_open.insert(owner_id);
+                self.project.add_automation(target)
+            }
         };
         if let Some(lane) = self
             .project
