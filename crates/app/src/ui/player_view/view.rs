@@ -172,8 +172,6 @@ pub struct PlayerView {
     pub(super) record_track: Option<u64>,
     /// 录音预备轨：按录音键时直接录进这条，不再新建。`None` = 每次新建。
     pub(super) record_armed: Option<u64>,
-    /// 循环录音时这一圈的对齐起点（选区开头）。`None` = 用引擎报的真实起点。
-    pub(super) record_aligned_start: Option<Frames>,
     /// 区间录音开关：开着时只保留标尺选区那一段。
     pub(super) punch_enabled: bool,
     /// 这一趟录音的区间（工程帧）。`None` = 从按下那一刻一直录。
@@ -184,8 +182,6 @@ pub struct PlayerView {
     pub(super) pending_take: Option<super::record_recovery::PendingTake>,
     /// 录音标记文件的位置。`None` 表示不落标记（单元测试里避免写进真实配置目录）。
     pub(super) take_marker: Option<PathBuf>,
-    /// 上一拍读到的播放头位置，用来认「循环绕回去了」。
-    pub(super) last_playhead: Option<f64>,
     /// 标尺上拖出来的导出 / 循环区间（工程帧）。`None` 表示整条时间线。
     pub(super) export_range: Option<(Frames, Frames)>,
     /// 是否把当前选区作为 DAW 的循环播放范围。
@@ -508,13 +504,11 @@ impl PlayerView {
             next_crossing_check: Instant::now(),
             record_track: None,
             record_armed: None,
-            record_aligned_start: None,
             punch_enabled: false,
             record_punch: None,
             record_new_track: false,
             pending_take,
             take_marker,
-            last_playhead: None,
             export_range: None,
             loop_selection: false,
             loop_sync_pending: false,
@@ -658,13 +652,12 @@ impl PlayerView {
                 self.tick_mixer_meters(cx);
                 self.tick_mixer_automation();
             }
-            // 录音中的每一拍：区间到点收尾，循环录音则每绕回选区封一圈。
+            // 录音中的每一拍：区间录音到点收尾。循环录音的分圈在引擎侧按样本做。
             self.tick_record(
                 self.daw
                     .as_ref()
                     .map(|engine| engine.position_seconds())
                     .unwrap_or(0.0),
-                window,
                 cx,
             );
             // 底部进度条也跟当前视图走，别停在播放列表的旧位置上。

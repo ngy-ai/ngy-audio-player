@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 
 use ringbuf::traits::{Observer as _, Producer as _};
 
-use ngy_audio_engine::input::InputProducer;
 use ngy_audio_engine::output::OutputProducer;
 use ngy_audio_engine::resample::StreamResampler;
 use ngy_audio_engine::state::Shared;
@@ -23,7 +22,7 @@ use super::automation_write::Recorder;
 use super::mixer::{AutoReadback, MeterBank, Mixer};
 use super::monitor;
 use super::params::ParamSnapshot;
-use super::record::{Punch, PunchTrim, RecordSession};
+use super::record::RecordTap;
 use super::{BLOCK_FRAMES, Command, StoppedRecord};
 
 /// 界面与混音线程共享的两样东西：连续量参数快照与电平表。
@@ -39,107 +38,6 @@ pub(super) struct UiChannels {
     pub(super) underruns: Arc<AtomicU64>,
     /// 插件槽的错误原因。只在重建混音器时写一次，不在 `mix` 里碰它。
     pub(super) plugin_errors: Arc<Mutex<Vec<String>>>,
-}
-
-/// 录音时挂在混音线程上的取样器。
-///
-/// 输入设备交付的是**设备率**样本（见 `ngy_audio_engine::input`），工程率不同就在
-/// 这里转一次：这是非实时线程，扩容不会被回调听到。
-struct RecordTap {
-    session: RecordSession,
-    producer: InputProducer,
-    resampler: Option<StreamResampler>,
-    /// 区间录音的裁剪：只把手伸进区间的那一截写进会话。
-    trim: PunchTrim,
-    input: Vec<f32>,
-    converted: Vec<f32>,
-}
-
-impl RecordTap {
-    /// `origin` 是这一趟第一帧输入对应的工程帧，区间裁剪按它换算绝对位置。
-    fn new(
-        session: RecordSession,
-        producer: InputProducer,
-        project_rate: u32,
-        punch: Option<Punch>,
-        origin: Frames,
-    ) -> anyhow::Result<Self> {
-        let input_rate = producer.config().rate;
-        let resampler = if input_rate == project_rate {
-            None
-        } else {
-            Some(StreamResampler::new(input_rate, project_rate, 2)?)
-        };
-        Ok(Self {
-            session,
-            producer,
-            resampler,
-            trim: PunchTrim::new(punch, origin),
-            input: vec![0.0; BLOCK_FRAMES * 2],
-            converted: Vec::new(),
-        })
-    }
-
-    /// 把设备缓冲里的样本全部搬进会话，顺便按监听增益存一份给输出。
-    ///
-    /// 每圈都调，别让设备缓冲一直满着。`heard` 由调用方清空——它是这一圈的
-    /// 监听信号，下圈要重新攒。
-    ///
-    /// 区间外的样本照样要取走（不取设备缓冲就会满），只是不写盘：监听也照旧，
-    /// 预卷时听得见自己才跟得上。
-    fn pump(&mut self, monitor_gain: Option<f32>, heard: &mut Vec<f32>) {
-        // 拆开借用：`source` 借的是 `converted` / `input`，同时还要写 `session` 和 `trim`。
-        let Self {
-            session,
-            producer,
-            resampler,
-            trim,
-            input,
-            converted,
-        } = self;
-        loop {
-            let read = producer.read(input);
-            if read == 0 {
-                break;
-            }
-            let frames = match resampler.as_mut() {
-                Some(resampler) => {
-                    converted.clear();
-                    resampler.process(&input[..read], converted);
-                    converted.len() / 2
-                }
-                None => read / 2,
-            };
-            let window = trim.window(frames);
-            let source: &[f32] = match resampler {
-                Some(_) => converted.as_slice(),
-                None => &input[..read],
-            };
-            if !window.is_empty() {
-                session.push(&source[window.start * 2..window.end * 2]);
-            }
-            if let Some(gain) = monitor_gain {
-                heard.extend(source.iter().map(|sample| sample * gain));
-            }
-        }
-    }
-
-    /// 丢掉设备缓冲里还没取的样本。暂停 / 停止之后再取会让旧声音落到新位置。
-    fn drain(&mut self) {
-        while self.producer.read(&mut self.input) > 0 {}
-    }
-
-    /// 交回这一趟的区间：起点是真正写进文件的第一帧，`None` 时退回按下录音的位置。
-    fn span(&self, fallback_start: Frames, playhead: Frames) -> (Frames, Frames) {
-        let start = self.trim.first_frame().unwrap_or(fallback_start);
-        // 区间录音的「应有长度」是区间本身；拿播放头算会把预卷也算进去，
-        // 界面据此提示「录缺了」就会误报。
-        let end = match self.trim.punch_frames() {
-            Some(frames) => start + frames,
-            None => playhead,
-        };
-        (start, end)
-    }
 }
 
 pub(super) fn mix_loop(
@@ -376,6 +274,7 @@ pub(super) fn mix_loop(
                         session,
                         producer,
                         punch,
+                        loop_range,
                     } => {
                         // 录音要出声音：没在播就先把播放开起来。
                         if let Some(project) = &project {
@@ -400,7 +299,14 @@ pub(super) fn mix_loop(
                         // 一整圈缓冲，拿它当起点会让片段比播放头长出好几秒。
                         // 区间录音也按这个位置换算样本的绝对坐标。
                         let origin = seconds_to_frames(shared.position_seconds(), project_rate);
-                        match RecordTap::new(*session, producer, project_rate, punch, origin) {
+                        match RecordTap::new(
+                            *session,
+                            producer,
+                            project_rate,
+                            punch,
+                            loop_range,
+                            origin,
+                        ) {
                             Ok(tap) => {
                                 record = Some(tap);
                                 record_from = origin;
@@ -416,11 +322,10 @@ pub(super) fn mix_loop(
                             tap.drain();
                             let playhead =
                                 seconds_to_frames(shared.position_seconds(), project_rate);
-                            let (start, end) = tap.span(record_from, playhead);
+                            let parts = tap.parts(record_from, playhead);
                             let _ = reply.send(StoppedRecord {
                                 session: tap.session,
-                                start,
-                                end,
+                                parts,
                             });
                         }
                     }

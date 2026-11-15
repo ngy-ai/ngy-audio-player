@@ -13,13 +13,18 @@ use super::super::record_recovery::PendingTake;
 use super::super::timeline::ViewMode;
 use super::harness::window_with_view;
 
-/// 伪造引擎交回来的一趟录音：`start` 故意带点抖动，验的是选区对齐压过它。
-fn fake_take(path: &str, start: u64, frames: u64) -> RecordedTake {
+/// 伪造引擎交回来的一段录音。
+///
+/// 循环录音的各段共用同一个文件，`file.frames` 是这个文件的累计长度，
+/// `offset` 指向本段在文件里的起点。
+fn fake_take(path: &str, offset: u64, frames: u64, start: u64) -> RecordedTake {
     RecordedTake {
         file: RecordedFile {
             path: PathBuf::from(path),
-            frames,
+            frames: offset + frames,
         },
+        offset,
+        frames,
         start,
         played: frames,
     }
@@ -92,10 +97,10 @@ fn arming_a_track_routes_the_next_take_into_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_loop_wrap_only_closes_the_take_when_looping_is_on(cx: &mut TestAppContext) {
+fn looping_never_closes_the_take_from_the_ui_side(cx: &mut TestAppContext) {
     let (handle, view) = window_with_view(cx);
 
-    cx.update_window(handle.into(), |_, window, cx| {
+    cx.update_window(handle.into(), |_, _, cx| {
         view.update(cx, |this, cx| {
             this.mode = ViewMode::Timeline;
             let track = this.project.add_track("人声");
@@ -103,22 +108,14 @@ fn a_loop_wrap_only_closes_the_take_when_looping_is_on(cx: &mut TestAppContext) 
             this.record_armed = Some(track);
             this.export_range = Some((0, 48_000));
 
-            // 没开循环选区：回绕也不该把这一圈封掉。
-            this.loop_selection = false;
-            this.tick_record(2.0, window, cx);
-            this.tick_record(0.0, window, cx);
-            assert_eq!(this.record_track, Some(track), "关着循环就别分圈");
-            assert_eq!(this.project.tracks.len(), 1, "不该凭空多出一条轨");
-
-            // 开了循环：回绕要封圈。测试窗口没有音频设备，所以这一圈封不掉、
-            // 新一圈也起不来——关键是它不能崩、也不能改坏工程。
+            // 分圈在引擎侧按样本做：界面看多少次回绕都不该收尾、也不该重开会话，
+            // 重开一次就丢掉中间几十毫秒的输入。
             this.loop_selection = true;
-            this.last_playhead = Some(2.0);
-            this.tick_record(0.0, window, cx);
-            assert_eq!(this.record_track, None, "没有设备时这圈收不了尾");
-            assert_eq!(this.project.tracks.len(), 1);
-            let (text, _) = this.daw_notice.clone().expect("要说明为什么没在录");
-            assert!(text.contains("设备"), "提示不对：{text}");
+            this.tick_record(2.0, cx);
+            this.tick_record(0.0, cx);
+            this.tick_record(1.0, cx);
+            assert_eq!(this.record_track, Some(track), "循环录音由引擎分圈");
+            assert_eq!(this.project.tracks.len(), 1, "不该凭空多出一条轨");
         })
     })
     .expect("窗口没跑起来");
@@ -160,7 +157,7 @@ fn punch_recording_needs_a_selection_and_then_uses_it(cx: &mut TestAppContext) {
 fn a_punched_take_closes_once_the_playhead_passes_the_range(cx: &mut TestAppContext) {
     let (handle, view) = window_with_view(cx);
 
-    cx.update_window(handle.into(), |_, window, cx| {
+    cx.update_window(handle.into(), |_, _, cx| {
         view.update(cx, |this, cx| {
             this.mode = ViewMode::Timeline;
             let rate = this.project.sample_rate;
@@ -171,27 +168,17 @@ fn a_punched_take_closes_once_the_playhead_passes_the_range(cx: &mut TestAppCont
             this.record_punch = Some((0, rate as u64));
 
             // 还在区间里（末尾那点余量是留给输入缓冲的）：接着录。
-            this.loop_selection = false;
-            this.tick_record(1.0, window, cx);
+            this.tick_record(1.0, cx);
             assert_eq!(this.record_track, Some(track), "没到区间末尾别收尾");
             assert_eq!(this.record_punch, Some((0, rate as u64)));
 
-            // 没开循环：过了区间末尾再等一点余量就收尾。
+            // 过了区间末尾再等一点余量就收尾。
             // 测试窗口没有音频设备，会话本身收不了尾，但界面必须退出录音状态。
-            this.tick_record(1.5, window, cx);
+            this.tick_record(1.5, cx);
             assert_eq!(this.record_track, None, "过了区间末尾就该收尾");
             assert_eq!(this.record_punch, None, "下一趟不该沿用上一趟的区间");
             let (text, _) = this.daw_notice.clone().expect("要说明为什么没在录");
             assert!(text.contains("设备"), "提示不对：{text}");
-
-            // 再起一趟，这次开着循环：播放头绕回区间开头，等不到末尾之后，
-            // 绕回本身就是这一遍录完的信号。
-            this.record_track = Some(track);
-            this.record_punch = Some((0, rate as u64));
-            this.loop_selection = true;
-            this.last_playhead = Some(1.0);
-            this.tick_record(0.0, window, cx);
-            assert_eq!(this.record_track, None, "绕回就是区间末尾，该封圈");
         })
     })
     .expect("窗口没跑起来");
@@ -231,60 +218,52 @@ fn record_latency_calibration_is_stored_and_bounded(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn three_loop_wraps_produce_three_grouped_takes(cx: &mut TestAppContext) {
+fn one_looped_session_registers_one_take_per_lap(cx: &mut TestAppContext) {
+    // 引擎停下时一次交回三段：同一个文件、offset 依次接上、起点都是选区开头。
     let (handle, view) = window_with_view(cx);
 
-    cx.update_window(handle.into(), |_, window, cx| {
+    cx.update_window(handle.into(), |_, _, cx| {
         view.update(cx, |this, cx| {
             this.mode = ViewMode::Timeline;
             let track = this.project.add_track("人声");
             let rate = this.project.sample_rate;
-            this.export_range = Some((0, rate as u64));
+            let span = rate as u64;
+            this.export_range = Some((0, span));
             this.loop_selection = true;
             this.record_armed = Some(track);
 
-            for lap in 0..3 {
-                // 模拟 `start_recording` 成功后的状态：这一圈对齐到选区开头。
-                this.record_track = Some(track);
-                this.record_aligned_start = Some(0);
-                this.last_playhead = Some(2.0);
-                // 回绕由 tick 判定并封圈。测试窗口没有设备，收尾会退化成提示，
-                // 但状态必须清干净；接下来伪造引擎交回的这一趟录音。
-                this.tick_record(0.0, window, cx);
-                assert_eq!(this.record_track, None, "第 {} 圈要封掉", lap + 1);
+            let takes = (0..3)
+                .map(|lap| {
+                    fake_take(
+                        "take-loop.wav",
+                        lap * span,
+                        span,
+                        // 起点是引擎报的采样精确位置，三圈一模一样，不再靠对齐补丁。
+                        span,
+                    )
+                })
+                .collect();
+            this.register_recorded_takes(track, false, takes, cx);
 
-                this.register_recorded_take(
-                    track,
-                    false,
-                    Some(0),
-                    None,
-                    fake_take(&format!("take-{lap}.wav"), lap as u64 * 137, rate as u64),
-                    cx,
-                );
-                if lap > 0 {
-                    let text = &this.daw_notice.as_ref().expect("要说明第几遍").0;
-                    assert!(
-                        text.contains(&format!("第 {} 遍 take", lap + 1)),
-                        "提示不对：{text}"
-                    );
-                }
-            }
-
-            let (count, starts, groups, active, last_active, first_id) = {
+            let (count, starts, offsets, groups, active) = {
                 let clips = &this.project.track(track).expect("轨还在").clips;
                 (
                     clips.len(),
                     clips.iter().map(|clip| clip.start).collect::<Vec<_>>(),
+                    clips.iter().map(|clip| clip.offset).collect::<Vec<_>>(),
                     clips.iter().map(|clip| clip.take_group).collect::<Vec<_>>(),
                     clips.iter().filter(|clip| clip.take_active).count(),
-                    clips.last().is_some_and(|clip| clip.take_active),
-                    clips.first().map(|clip| clip.id).unwrap_or(0),
                 )
             };
             assert_eq!(count, 3, "三圈该落下三条 take");
             assert!(
-                starts.iter().all(|start| *start == 0),
-                "起点要对齐到选区开头，不能跟着引擎抖动：{starts:?}"
+                starts.iter().all(|start| *start == span),
+                "三条都落在选区开头：{starts:?}"
+            );
+            assert_eq!(
+                offsets,
+                vec![0, span, 2 * span],
+                "offset 要指向文件里的各圈"
             );
             assert!(
                 groups
@@ -293,10 +272,18 @@ fn three_loop_wraps_produce_three_grouped_takes(cx: &mut TestAppContext) {
                 "三遍要归成一组：{groups:?}"
             );
             assert_eq!(active, 1, "同组只能有一条在播");
-            assert!(last_active, "最后一遍该是当前 take");
-            assert_eq!(this.project.takes_of(first_id).len(), 3);
-            assert!(this.record_aligned_start.is_none(), "每圈都要清掉对齐起点");
-            assert!(this.record_punch.is_none(), "不该把区间带到下一趟");
+            assert!(
+                this.project
+                    .track(track)
+                    .expect("轨还在")
+                    .clips
+                    .last()
+                    .is_some_and(|clip| clip.take_active),
+                "最后一遍该是当前 take"
+            );
+            let text = &this.daw_notice.as_ref().expect("要说明录了几圈").0;
+            assert!(text.contains("3 圈"), "提示不对：{text}");
+            assert!(text.contains("第 3 遍 take"), "提示不对：{text}");
         })
     })
     .expect("窗口没跑起来");
@@ -329,8 +316,6 @@ fn a_crashed_take_is_picked_back_up_from_its_file(cx: &mut TestAppContext) {
                 track_name: "人声".into(),
                 path: wav.clone(),
                 start: 96_000,
-                aligned: None,
-                punch: None,
             });
 
             this.recover_pending_take(window, cx);
@@ -372,8 +357,6 @@ fn a_crashed_take_rebuilds_its_track_when_the_project_is_gone(cx: &mut TestAppCo
                 track_name: "贝斯".into(),
                 path: wav.clone(),
                 start: 0,
-                aligned: None,
-                punch: None,
             });
 
             this.recover_pending_take(window, cx);

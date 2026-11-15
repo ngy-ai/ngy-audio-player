@@ -2,6 +2,9 @@
 //!
 //! 落盘、长度、延迟补偿都在引擎侧（`ngy_daw::engine`）；界面只做三件事：
 //! 决定录到哪条轨、给个文件名、把结果登记回工程。
+//!
+//! 循环录音的分圈也在引擎侧：一圈一个文件区段，停下时一起交回来。界面以前靠盯
+//! 播放头回绕、停掉会话再重开，每次换圈都丢掉几十毫秒的输入；现在不再插手。
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -19,23 +22,12 @@ use super::record_recovery::PendingTake;
 use super::settings::library_path;
 use super::view::PlayerView;
 
-/// 播放头退回多少秒算「循环绕回了一圈」。
-///
-/// 正常播放不会倒退，所以这个阈值只要大于一次读位置的抖动就行；
-/// 设小了会在选区极短时误判，设大了会漏掉一圈只录几百毫秒的情况。
-const WRAP_SLACK: f64 = 0.05;
-
 /// 区间末尾之后再多等一会儿才收尾。
 ///
 /// 输入设备交付的样本比播放头晚一个采集缓冲（几毫秒到几十毫秒）：区间末尾一到就
 /// 收会话，文件最后那一截还在路上，会永久缺一块。引擎按绝对位置裁剪，所以晚收
 /// 并不会多留样本，只是把到齐的样本等回来。
 const PUNCH_TAIL: f64 = 0.12;
-
-/// 播放头是不是绕回了一圈。
-fn wrapped(previous: f64, head: f64) -> bool {
-    head + WRAP_SLACK < previous
-}
 
 impl PlayerView {
     /// 录音文件放哪儿：工程旁边优先（跟着工程走），没有工程就放配置目录下。
@@ -93,55 +85,32 @@ impl PlayerView {
             .ok_or("区间录音需要先在标尺上拖出一个区间")
     }
 
-    /// 循环录音时每一圈的对齐起点：选区开头。没开循环就返回 `None`，
-    /// 让片段落回引擎报的真实起点。
-    fn loop_take_start(&self) -> Option<Frames> {
+    /// 循环录音的区间：开着循环选区就把选区交给引擎，由它按圈切分。
+    ///
+    /// 引擎切一圈一段、采样精确，界面既不用盯播放头回绕，也不用每圈重开会话。
+    fn loop_take_range(&self) -> Option<(Frames, Frames)> {
         if !self.loop_selection {
             return None;
         }
-        self.export_range.map(|(start, _)| start)
+        self.export_range.filter(|(start, end)| start < end)
     }
 
-    /// 录音中的每一拍：区间到点就收尾，循环录音则在绕回选区时封一圈。
+    /// 录音中的每一拍：区间录音到点就收尾。
     ///
-    /// 区间录音的裁剪在引擎里按样本做，这里晚一两拍只是「会话晚点结束」，
+    /// 循环录音不在这里分圈：引擎按样本把输入切成一圈一段，停下来时一起交回。
+    /// 区间录音的裁剪同样在引擎里按样本做，这里晚一两拍只是「会话晚点结束」，
     /// 文件长度不受影响。
-    pub(super) fn tick_record(&mut self, head: f64, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = self.last_playhead.replace(head);
-        let Some(track) = self.record_track else {
+    pub(super) fn tick_record(&mut self, head: f64, cx: &mut Context<Self>) {
+        let Some((_, end)) = self.record_punch else {
             return;
         };
         let rate = self.project.sample_rate;
-        // 播放头退回去了：循环绕回，或者用户自己躲了一下。
-        let jumped_back = previous.is_some_and(|previous| wrapped(previous, head));
-
-        if let Some((_, end)) = self.record_punch {
-            // 区间录音：过了区间末尾就收尾，多等一会儿是让输入缓冲把最后那一截补上
-            // （引擎早就不再写盘，所以晚收不会多留样本）。
-            //
-            // 开着循环时播放头到末尾就绕回，永远等不到末尾之后：绕回本身就是这一遍
-            // 结束的信号。这一遍会短十来毫秒，但每遍都从区间开头起、长度一致，
-            // 逐遍叠加对得上。
-            if !jumped_back && head < frames_to_seconds(end, rate) + PUNCH_TAIL {
-                return;
-            }
-            let repeat = self.loop_selection;
-            self.stop_recording(cx);
-            if repeat {
-                // 循环开着就接着录下一遍：同一条轨、同一起点，自动归成 take。
-                self.record_armed = Some(track);
-                self.start_recording(window, cx);
-            }
+        // 过了区间末尾就收尾，多等一会儿是让输入缓冲把最后那一截补上
+        // （引擎早就不再写盘，所以晚收不会多留样本）。
+        if head < frames_to_seconds(end, rate) + PUNCH_TAIL {
             return;
         }
-
-        if !self.loop_selection || !jumped_back {
-            return;
-        }
-        // 停这一圈、记完片段后接着录同一条轨：不重新预备的话下一圈会新建一条轨。
-        self.record_armed = Some(track);
         self.stop_recording(cx);
-        self.start_recording(window, cx);
     }
 
     /// 切换录音预备轨。输入只有一路，所以同时只能预备一条。
@@ -193,6 +162,10 @@ impl PlayerView {
         } else {
             None
         };
+        // 循环录音时区间由循环选区说了算：引擎按圈切、停下才一起交回。
+        // 这里把区间录音的收尾点让开——否则第一圈末尾界面就把整趟收了。
+        let loop_range = self.loop_take_range();
+        let punch = if loop_range.is_some() { None } else { punch };
         let armed = self
             .record_armed
             .filter(|id| self.project.track(*id).is_some_and(|track| !track.is_bus()));
@@ -257,32 +230,33 @@ impl PlayerView {
             return;
         };
         let range = punch.and_then(|(start, end)| Punch::new(start, end));
-        match engine.start_recording(track, &path, range) {
+        match engine.start_recording(track, &path, range, loop_range) {
             Ok(()) => {
                 self.record_track = Some(track);
                 self.record_punch = punch;
                 self.record_new_track = created;
-                // 循环录音时每一圈都对齐到选区开头，同起点的几遍才会归成 take。
-                self.record_aligned_start = self.loop_take_start();
                 // 片段要到收尾才登记进工程：先留个标记，进程被杀时下次启动靠它接回。
                 self.mark_recording_started(PendingTake {
                     track,
                     track_name: name.clone(),
                     path: path.clone(),
                     start: start_frame,
-                    aligned: self.record_aligned_start,
-                    punch,
                 });
                 self.sync_track_sliders(window, cx);
                 // 先让混音器认识这条空轨：录音期间不再发结构更新。
                 self.sync_project();
-                let hint = match punch {
-                    Some((start, end)) => format!(
+                let hint = match (loop_range, punch) {
+                    (Some((start, end)), _) => format!(
+                        "循环 {:.3} – {:.3} 秒，每圈一段 take",
+                        frames_to_seconds(start, self.project.sample_rate),
+                        frames_to_seconds(end, self.project.sample_rate)
+                    ),
+                    (None, Some((start, end))) => format!(
                         "只留 {:.3} – {:.3} 秒",
                         frames_to_seconds(start, self.project.sample_rate),
                         frames_to_seconds(end, self.project.sample_rate)
                     ),
-                    None => "停止后再登记片段".to_string(),
+                    (None, None) => "停止后再登记片段".to_string(),
                 };
                 self.daw_notice = Some((format!("录音中 · 轨「{name}」· {hint}"), Instant::now()));
             }
@@ -296,16 +270,15 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// 停止录音并把这一段登记成片段（落在开始录音时的播放头位置）。
+    /// 停止录音并把这一趟登记成片段（循环录音会一次登记好几条）。
     fn stop_recording(&mut self, cx: &mut Context<Self>) {
         let Some(track) = self.record_track.take() else {
             return;
         };
         // 收尾了就不再是「正在录」：标记留着会让下次启动把停下的录音又捡回来。
         self.clear_recording_marker();
-        // 不管这一趟成没成都要清掉：留着会让下一趟用上一圈的对齐起点。
-        let aligned = self.record_aligned_start.take();
-        let punch = self.record_punch.take();
+        // 不管这一趟成没成都要清掉：留着会让下一趟以为还在区间录音。
+        self.record_punch = None;
         let created = self.record_new_track;
         self.record_new_track = false;
         // 先借出引擎、拿到结果就放手：登记片段要再改整个 View，不能让
@@ -319,7 +292,7 @@ impl PlayerView {
             engine.stop_recording()
         };
         match result {
-            Ok(take) => self.register_recorded_take(track, created, aligned, punch, take, cx),
+            Ok(takes) => self.register_recorded_takes(track, created, takes, cx),
             Err(error) => {
                 self.daw_notice = Some((format!("录音收尾失败：{error:#}"), Instant::now()));
             }
@@ -329,47 +302,57 @@ impl PlayerView {
 
     /// 把引擎交回来的一趟录音登记成工程里的片段。
     ///
-    /// 真机只负责产出 `RecordedTake`；归组、起点对齐与提示都是纯工程改动，
-    /// 拆出来才能在没有音频设备的测试窗口里验循环录音的 N 遍归组。
-    pub(super) fn register_recorded_take(
+    /// 循环录音会一次交回好几段：它们共用同一个文件、`offset` 不同、起点相同，
+    /// `add_take` 自动归成一组（最后一段是当前 take）。归组、起点与提示都是纯工程
+    /// 改动，拆出来才能在没有音频设备的测试窗口里验「一圈一段」。
+    pub(super) fn register_recorded_takes(
         &mut self,
         track: u64,
         created: bool,
-        aligned: Option<Frames>,
-        punch: Option<(Frames, Frames)>,
-        take: RecordedTake,
+        takes: Vec<RecordedTake>,
         cx: &mut Context<Self>,
     ) {
         // 一帧都没录到：区间之外按的录音，或者刚起手就停了。空文件留在工程里
         // 只会变成一条点不动的片段，删掉并说清原因。
-        if take.file.frames == 0 {
-            self.discard_empty_take(track, created, &take.file.path);
+        if takes.iter().all(|take| take.file.frames == 0) {
+            let path = takes.first().map(|take| take.file.path.as_path());
+            self.discard_empty_take(track, created, path);
             cx.notify();
             return;
         }
-        let frames = take.file.frames;
         // 设备的采集缓冲不进播放头，录进来的素材整体偏晚；按校准值前移起点。
         let offset = self.project.record_offset_frames();
-        // 循环录音的第 2 圈起用选区开头当起点：引擎报的是「这一圈真正开始的位置」，
-        // 各圈之间差着几十毫秒，不对齐就永远归不到一组。
-        let start = self.project.record_start(aligned.unwrap_or(take.start));
-        let mut clip = Clip::new(take.file.path.clone(), start, frames);
-        clip.take = true;
-        // 同起点的第二遍起自动归组：老的那条被搁下，新的成为当前 take。
-        let clip_id = self.project.add_take(track, clip);
+        let mut registered = 0;
+        let mut frames = 0;
+        let mut played = 0;
+        let mut last_id = None;
+        for take in takes {
+            if take.frames == 0 {
+                continue;
+            }
+            let start = self.project.record_start(take.start);
+            let mut clip = Clip::new(take.file.path.clone(), start, take.frames);
+            // 循环录音的第 2 圈起都在同一个文件里：靠 offset 指到属于自己的那一截。
+            clip.offset = take.offset;
+            clip.take = true;
+            // 同起点的第二遍起自动归组：老的那条被搁下，新的成为当前 take。
+            last_id = self.project.add_take(track, clip);
+            frames += take.frames;
+            played += take.played;
+            registered += 1;
+        }
+        if registered == 0 {
+            self.discard_empty_take(track, created, None);
+            cx.notify();
+            return;
+        }
         self.sync_project();
         let rate = self.project.sample_rate;
         let seconds = frames as f64 / f64::from(rate);
         // 差得多说明磁盘或设备掉队了，如实说一句，别让用户以为录全了。
-        let slip = take.played.saturating_sub(frames) as f64 / f64::from(rate);
+        let slip = played.saturating_sub(frames) as f64 / f64::from(rate);
         let mut hint = if slip > 0.02 {
-            // 区间录音的对照物是区间本身，不是播放头。
-            let what = if punch.is_some() {
-                "区间"
-            } else {
-                "播放头"
-            };
-            format!("（比{what}短 {:.0} ms）", slip * 1000.0)
+            format!("（比应有长度短 {:.0} ms）", slip * 1000.0)
         } else {
             String::new()
         };
@@ -377,12 +360,15 @@ impl PlayerView {
             let ms = offset as f64 * 1000.0 / f64::from(rate);
             hint.push_str(&format!("（已按校准前移 {ms:.0} ms）"));
         }
+        if registered > 1 {
+            hint.push_str(&format!("，{registered} 圈各一段 take"));
+        }
         // 归了组的才提一遍「第几遍」，单条录音不必提醒怎么挑。
-        let takes = clip_id
+        let group = last_id
             .map(|id| self.project.takes_of(id).len())
             .unwrap_or(0);
-        if takes > 1 {
-            hint.push_str(&format!("（第 {takes} 遍 take，右键片段可切回其它遍）"));
+        if group > 1 {
+            hint.push_str(&format!("（第 {group} 遍 take，右键片段可切回其它遍）"));
         }
         self.daw_notice = Some((format!("录音结束：{seconds:.2} 秒{hint}"), Instant::now()));
     }
@@ -390,8 +376,10 @@ impl PlayerView {
     /// 一趟录音一帧都没录到：删掉空文件、说清原因，顺手收掉这趟新建的空轨。
     ///
     /// 留着空轨会让工程里多出一条永远出声不了的行，比少这一趟更让人困惑。
-    fn discard_empty_take(&mut self, track: u64, created: bool, path: &std::path::Path) {
-        let _ = std::fs::remove_file(path);
+    fn discard_empty_take(&mut self, track: u64, created: bool, path: Option<&std::path::Path>) {
+        if let Some(path) = path {
+            let _ = std::fs::remove_file(path);
+        }
         let empty = created
             && self
                 .project
@@ -496,22 +484,4 @@ fn file_stamp() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     format!("{}-{:03}", now.as_secs(), now.subsec_millis())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::wrapped;
-
-    #[test]
-    fn a_falling_playhead_means_the_loop_wrapped() {
-        assert!(wrapped(3.0, 0.0), "整段退回选区开头");
-        assert!(wrapped(0.4, 0.1), "短选区绕回也要认出来");
-    }
-
-    #[test]
-    fn normal_playback_and_jitter_are_not_wraps() {
-        assert!(!wrapped(1.0, 1.08), "正常前进");
-        assert!(!wrapped(1.0, 1.0), "读数没动");
-        assert!(!wrapped(1.0, 0.97), "几十毫秒的抖动不算绕回");
-    }
 }

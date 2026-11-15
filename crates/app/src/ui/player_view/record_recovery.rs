@@ -24,11 +24,10 @@ pub(super) struct PendingTake {
     pub(super) track_name: String,
     pub(super) path: PathBuf,
     /// 引擎开始录音的工程帧。
+    ///
+    /// 循环录音的分圈在引擎里做，崩了之后整份文件只能按「一段」接回：文件里各圈
+    /// 首尾相接，但圈数要等停止时才知道，标记里不猜。
     pub(super) start: Frames,
-    /// 循环录音这一圈的对齐起点（选区开头）。
-    pub(super) aligned: Option<Frames>,
-    /// 区间录音保留的区间。
-    pub(super) punch: Option<(Frames, Frames)>,
 }
 
 impl PendingTake {
@@ -121,10 +120,12 @@ impl PlayerView {
                         path: pending.path,
                         frames,
                     },
+                    offset: 0,
+                    frames,
                     start: pending.start,
                     played: frames,
                 };
-                self.register_recorded_take(track, true, pending.aligned, pending.punch, take, cx);
+                self.register_recorded_takes(track, true, vec![take], cx);
                 self.sync_track_sliders(window, cx);
                 let seconds = frames as f64 / f64::from(self.project.sample_rate.max(1));
                 self.daw_notice = Some((
@@ -185,8 +186,6 @@ mod tests {
             track_name: "人声".into(),
             path: PathBuf::from(path),
             start: 48_000,
-            aligned: Some(0),
-            punch: Some((0, 96_000)),
         }
     }
 
@@ -200,8 +199,6 @@ mod tests {
         assert_eq!(loaded.track, 7);
         assert_eq!(loaded.track_name, "人声");
         assert_eq!(loaded.start, 48_000);
-        assert_eq!(loaded.aligned, Some(0));
-        assert_eq!(loaded.punch, Some((0, 96_000)));
 
         std::fs::remove_file(&marker).unwrap();
         assert!(startup_pending_take(Some(marker)).is_none());

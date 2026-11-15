@@ -64,10 +64,12 @@ pub(super) enum Command {
     SetAutomationWrite(Vec<u64>),
     /// 开始录音。会话与输入流一起交给混音线程：它负责把样本搬进队列。
     /// `punch` 限定只保留这个区间内的样本（`None` = 从按下那一刻一直录）。
+    /// `loop_range` 有值时按圈折叠：一圈一段 take，彼此采样精确地接上。
     StartRecord {
         session: Box<RecordSession>,
         producer: InputProducer,
         punch: Option<Punch>,
+        loop_range: Option<(Frames, Frames)>,
     },
     /// 停止录音，把会话与播放头起止一起交回来。
     StopRecord(Sender<StoppedRecord>),
@@ -84,24 +86,40 @@ pub(super) enum Command {
     },
 }
 
-/// 混音线程交回来的录音：会话 + 播放头在这一趟录音里走过的区间。
+/// 混音线程交回来的录音：会话 + 这一趟切出来的每一段。
 pub(super) struct StoppedRecord {
     pub(super) session: RecordSession,
-    pub(super) start: Frames,
-    pub(super) end: Frames,
+    pub(super) parts: Vec<RecordedSpan>,
 }
 
-/// 一次录音的结果。
+/// 一段录音在文件里的位置，以及它在时间线上的位置。
+///
+/// 循环录音的每一圈共用同一个文件：折叠之后各圈在文件里首尾相接，`offset` 是
+/// 第几圈之前累计的帧数。普通录音只有一段，`offset` 恒为 0。
+pub(super) struct RecordedSpan {
+    pub(super) offset: Frames,
+    pub(super) start: Frames,
+    /// 这一段在文件里的帧数（= 片段长度）。
+    pub(super) frames: Frames,
+    /// 这一段**应该**有多长，用来提示「录缺了」。
+    pub(super) played: Frames,
+}
+
+/// 一次录音的结果。循环录音时一次录音会交出多段，共用同一个文件。
 pub struct RecordedTake {
-    /// 落盘的临时 WAV，以及真正写进去的帧数。
+    /// 落盘的临时 WAV，以及整个文件写进去多少帧（多圈时是各圈之和）。
     pub file: RecordedFile,
+    /// 这一段在文件里的起点：普通录音是 0，循环录音的第 k 圈是前 k-1 圈之和。
+    pub offset: Frames,
+    /// 这一段的长度（帧）：片段在时间线上占多长。
+    pub frames: Frames,
     /// 录进文件的第一帧对应的工程帧：登记片段就放在这里。
     ///
     /// 区间录音时它是区间开头，而不是按下录音时播放头的位置——中间那段预卷不进文件。
     /// 一帧都没写时退回按下录音时的位置。
     pub start: Frames,
     /// 这一段**应该**有多长：区间录音是区间长度，否则是播放头走过的距离。
-    /// 和 `file.frames` 的差就是丢帧 / 时钟偏差，界面可以据此提示「比该有的短了 X ms」。
+    /// 和 `frames` 的差就是丢帧 / 时钟偏差，界面可以据此提示「比该有的短了 X ms」。
     pub played: Frames,
 }
 
@@ -373,11 +391,15 @@ impl DawEngine {
     ///
     /// `punch` 是只保留的区间（工程帧）：进场之前与出场之后的样本都不写盘，
     /// 文件第一帧就是区间开头。区间之外照常播放，方便跟着唱。
+    ///
+    /// `loop_range` 有值时按圈切：每一圈在文件里首尾相接，停下时交回多段 take。
+    /// 这时 `punch` 不再生效——循环录音留的是「一圈」。
     pub fn start_recording(
         &mut self,
         track: u64,
         path: impl Into<PathBuf>,
         punch: Option<Punch>,
+        loop_range: Option<(Frames, Frames)>,
     ) -> anyhow::Result<()> {
         if self.recording {
             bail!("已经在录音了");
@@ -390,17 +412,18 @@ impl DawEngine {
                 session: Box::new(session),
                 producer,
                 punch,
+                loop_range,
             })
             .map_err(|_| anyhow::anyhow!("混音线程已经退出，无法开始录音"))?;
         self.recording = true;
         Ok(())
     }
 
-    /// 停止录音，交出已经落盘的那一段。
+    /// 停止录音，交出已经落盘的每一段（普通录音只有一段）。
     ///
     /// 长度以**实际写出**的帧为准，而不是播放头走了多远：磁盘偶尔跟不上时，
     /// 宁可片段短一点，也不要在时间线上凭空补一段没录到的声音。
-    pub fn stop_recording(&mut self) -> anyhow::Result<RecordedTake> {
+    pub fn stop_recording(&mut self) -> anyhow::Result<Vec<RecordedTake>> {
         if !self.recording {
             bail!("没有在录音");
         }
@@ -412,11 +435,18 @@ impl DawEngine {
             .record_incoming
             .recv_timeout(Duration::from_secs(1))
             .context("混音线程没有把录音交回来")?;
-        Ok(RecordedTake {
-            file: stopped.session.finish()?,
-            start: stopped.start,
-            played: stopped.end.saturating_sub(stopped.start),
-        })
+        let file = stopped.session.finish()?;
+        Ok(stopped
+            .parts
+            .into_iter()
+            .map(|part| RecordedTake {
+                file: file.clone(),
+                offset: part.offset,
+                frames: part.frames,
+                start: part.start,
+                played: part.played,
+            })
+            .collect())
     }
 
     pub fn is_recording(&self) -> bool {
