@@ -49,6 +49,7 @@ mod settings;
 mod snapshots;
 mod spectral;
 mod templates;
+mod tick;
 mod timeline;
 mod timeline_clip_ops;
 mod timeline_edit;
