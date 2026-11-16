@@ -1,4 +1,7 @@
-//! 播放引擎与 UI 之间唯一的共享面：全是原子量 / 短锁，音频回调里不加阻塞锁。
+//! `Shared` 本体：所有字段都是原子量或短锁，音频回调里不加阻塞锁。
+//!
+//! 字段一次性摆出来，是为了让「哪些东西跨线程」一眼可见；读写方法按用途分在
+//! `load`（装载 / 寿命）与本文件（设备、传输、音量那些）。
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
@@ -8,88 +11,7 @@ use crate::dsp::FxParams;
 use crate::loudness::Reading;
 use crate::meta::TrackMeta;
 
-/// 队列播到末尾之后怎么办。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Repeat {
-    /// 播完最后一首就停。
-    #[default]
-    Off,
-    /// 回到队列开头继续。
-    All,
-    /// 同一首反复播。
-    One,
-}
-
-impl Repeat {
-    fn code(self) -> u8 {
-        match self {
-            Repeat::Off => 0,
-            Repeat::All => 1,
-            Repeat::One => 2,
-        }
-    }
-
-    fn from_code(code: u8) -> Self {
-        match code {
-            1 => Repeat::All,
-            2 => Repeat::One,
-            _ => Repeat::Off,
-        }
-    }
-}
-
-/// 队列的播放方式。随机是一个开关而不是第四种循环：随机 × 循环才有完整语义。
-///
-/// 界面上把它们合成了一个四态按钮（随机 / 列表循环 / 单曲循环 / 顺序播放），
-/// 但引擎这一层保持两维 —— 以后要做「随机 + 单曲循环」也不用改引擎。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct QueueMode {
-    pub repeat: Repeat,
-    pub shuffle: bool,
-}
-
-/// UI 侧看到的状态。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlaybackState {
-    /// 没有加载任何曲子。
-    Idle,
-    /// 正在打开解码器 / 读文件头。
-    Loading,
-    Playing,
-    Paused,
-    /// 播到了末尾（或解码流结束）。
-    Ended,
-    Failed,
-}
-
-impl PlaybackState {
-    pub fn is_active(self) -> bool {
-        matches!(self, PlaybackState::Playing | PlaybackState::Paused)
-    }
-}
-
-/// 一次快照：UI 每帧读这个，不直接碰引擎内部。
-#[derive(Clone, Debug)]
-pub struct Snapshot {
-    pub state: PlaybackState,
-    /// 已播放秒数。
-    pub position: f64,
-    /// 总时长；未知时为 0。
-    pub duration: f64,
-    /// 0..1。
-    pub volume: f32,
-    pub backend: Option<Backend>,
-    pub error: Option<String>,
-    pub track: Option<std::sync::Arc<TrackMeta>>,
-    /// 整条队列播完的序号。队列里还有下一首时引擎会自己接上，不会加这个数。
-    pub finished_serial: u64,
-    pub device: String,
-    /// 当前曲目在队列里的下标（队列的原始顺序，不是播放顺序）。
-    pub queue_index: Option<usize>,
-    pub mode: QueueMode,
-    /// 响度表读数。没在播时各字段是 -inf。
-    pub loudness: Reading,
-}
+use super::{QueueMode, Repeat};
 
 pub struct Shared {
     pub active: AtomicBool,
@@ -103,7 +25,7 @@ pub struct Shared {
     pub backend: Mutex<Option<Backend>>,
     /// 最近一次标签探测结果。探测在后台线程跑，可能比 `Load` 命令先完成；
     /// 先记下来，等真正装载同一路径时再补，避免时长永远停在 0。
-    probed: Mutex<Option<std::sync::Arc<TrackMeta>>>,
+    pub(super) probed: Mutex<Option<std::sync::Arc<TrackMeta>>>,
 
     /// seek 后的新原点（毫秒）。与 `seek_epoch` 配合，让音频回调知道该清零计数。
     pub baseline_ms: AtomicU64,
@@ -113,7 +35,7 @@ pub struct Shared {
     ///
     /// `position_ms` 只有毫秒精度，48 kHz 下一毫秒就是 48 帧；DAW 点标记定位
     /// 到任意帧时，这点余数丢不得。时钟照旧由回调按毫秒推进，余数只在读秒时补上。
-    seek_remainder_ns: AtomicU64,
+    pub(super) seek_remainder_ns: AtomicU64,
     pub duration_ms: AtomicU64,
     /// DAW 选区循环（毫秒）。写入只在混音线程，回调用 epoch 避免读到半截区间。
     loop_epoch: AtomicU64,
@@ -268,7 +190,7 @@ impl Shared {
             .store(reading.true_peak.to_bits(), Ordering::Relaxed);
     }
 
-    fn loudness(&self) -> Reading {
+    pub(super) fn loudness(&self) -> Reading {
         Reading {
             momentary: f32::from_bits(self.momentary_lufs.load(Ordering::Relaxed)),
             short_term: f32::from_bits(self.short_term_lufs.load(Ordering::Relaxed)),
@@ -314,7 +236,7 @@ impl Shared {
         self.queue_index.store(value, Ordering::Relaxed);
     }
 
-    fn queue_index(&self) -> Option<usize> {
+    pub(super) fn queue_index(&self) -> Option<usize> {
         match self.queue_index.load(Ordering::Relaxed) {
             u64::MAX => None,
             value => Some(value as usize),
@@ -473,299 +395,11 @@ impl Shared {
         }
     }
 
-    fn state(&self) -> u8 {
+    pub(super) fn state(&self) -> u8 {
         self.state.load(Ordering::Relaxed)
     }
 
-    fn set_state(&self, state: u8) {
+    pub(super) fn set_state(&self, state: u8) {
         self.state.store(state, Ordering::Relaxed);
-    }
-
-    pub fn snapshot(&self) -> Snapshot {
-        let failed = self.failed.lock().ok().and_then(|slot| slot.clone());
-        let track = self.track.lock().ok().and_then(|slot| slot.clone());
-        let backend = self.backend.lock().ok().and_then(|slot| *slot);
-
-        let state = if failed.is_some() {
-            PlaybackState::Failed
-        } else if track.is_none() {
-            PlaybackState::Idle
-        } else if self.loading.load(Ordering::Relaxed) {
-            PlaybackState::Loading
-        } else if self.ended.load(Ordering::Relaxed) {
-            PlaybackState::Ended
-        } else if self.paused.load(Ordering::Relaxed) {
-            PlaybackState::Paused
-        } else if self.state() == 0 {
-            PlaybackState::Idle
-        } else {
-            PlaybackState::Playing
-        };
-
-        let duration = self.duration_ms.load(Ordering::Relaxed) as f64 / 1000.0;
-        let position = self.position_seconds();
-
-        Snapshot {
-            state,
-            position: position.min(if duration > 0.0 { duration } else { position }),
-            duration,
-            volume: self.volume(),
-            backend,
-            error: failed,
-            track,
-            finished_serial: self.finished_serial.load(Ordering::Relaxed),
-            device: self.device_name(),
-            queue_index: self.queue_index(),
-            mode: self.mode(),
-            loudness: self.loudness(),
-        }
-    }
-
-    // —— 解码线程用的写入 ——
-
-    pub(crate) fn begin_load(&self, track: std::sync::Arc<TrackMeta>) {
-        // 标签探测是异步的，可能比这条 Load 命令先到（小文件、刚启动时很常见）。
-        // 那次 refresh_track 会因为还没有「当前曲目」而被丢掉，这里把它捡回来。
-        let track = self
-            .probed
-            .lock()
-            .ok()
-            .and_then(|slot| slot.clone())
-            .filter(|probed| probed.path == track.path)
-            .unwrap_or(track);
-        self.clear_error();
-        // A/B 点属于具体某一首：换曲之后旧区间只会把新歌切成奇怪的一段。
-        self.set_ab_loop(None);
-        self.active.store(false, Ordering::Relaxed);
-        self.paused.store(false, Ordering::Relaxed);
-        self.ended.store(false, Ordering::Relaxed);
-        self.loading.store(true, Ordering::Relaxed);
-        self.set_state(1);
-        if let Ok(mut slot) = self.track.lock() {
-            *slot = Some(track.clone());
-        }
-        if let Ok(mut slot) = self.backend.lock() {
-            *slot = None;
-        }
-        self.set_replay_gain(&track);
-        self.duration_ms.store(
-            track.duration.map(|d| d.as_millis() as u64).unwrap_or(0),
-            Ordering::Relaxed,
-        );
-        self.baseline_ms.store(0, Ordering::Relaxed);
-        self.position_ms.store(0, Ordering::Relaxed);
-        self.seek_remainder_ns.store(0, Ordering::Relaxed);
-        self.seek_epoch.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut viz) = self.viz.lock() {
-            viz.clear();
-        }
-        self.publish_meter(Reading::SILENT);
-    }
-
-    /// 标签探测完成：把真实元数据补进「当前正在播的这首」。
-    ///
-    /// 列表为了能立刻开播，先塞的是占位曲目（没有标题、没有时长）。探测回来
-    /// 只更新列表是不够的：引擎里存的还是占位曲目，快照的时长就是 0，进度条
-    /// 没有比例、总时长显示 0:00。这里顺手把时长也补上。
-    pub(crate) fn refresh_track(&self, track: std::sync::Arc<TrackMeta>) {
-        // 先记下来：即使当前还没装载这首，后面的 begin_load 也能补上时长。
-        if let Ok(mut slot) = self.probed.lock() {
-            *slot = Some(track.clone());
-        }
-
-        let matches_current = self
-            .track
-            .lock()
-            .map(|mut slot| {
-                let matches = slot
-                    .as_ref()
-                    .map(|current| current.path == track.path)
-                    .unwrap_or(false);
-                if matches {
-                    *slot = Some(track.clone());
-                }
-                matches
-            })
-            .unwrap_or(false);
-        if !matches_current {
-            return;
-        }
-
-        if let Some(duration) = track.duration {
-            self.duration_ms
-                .store(duration.as_millis() as u64, Ordering::Relaxed);
-        }
-    }
-
-    /// 队列内部接歌：换曲目、归零进度，但**不**进入 Loading。
-    ///
-    /// `begin_load` 会把 `loading` 置真，而 `should_render` 据此让回调静音——
-    /// 那就是用户听到的两首之间的空隙。接歌时缓冲里还压着上一首的尾巴，
-    /// 这条路径只换「接下来往缓冲里写什么」，不该让输出停一下。
-    pub(crate) fn begin_seamless_load(&self, track: std::sync::Arc<TrackMeta>) {
-        self.clear_error();
-        self.set_ab_loop(None);
-        self.ended.store(false, Ordering::Relaxed);
-        self.set_state(1);
-        if let Ok(mut slot) = self.track.lock() {
-            *slot = Some(track.clone());
-        }
-        if let Ok(mut slot) = self.backend.lock() {
-            *slot = None;
-        }
-        self.set_replay_gain(&track);
-        self.duration_ms.store(
-            track.duration.map(|d| d.as_millis() as u64).unwrap_or(0),
-            Ordering::Relaxed,
-        );
-        self.baseline_ms.store(0, Ordering::Relaxed);
-        self.position_ms.store(0, Ordering::Relaxed);
-        self.seek_remainder_ns.store(0, Ordering::Relaxed);
-        self.seek_epoch.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut viz) = self.viz.lock() {
-            viz.clear();
-        }
-        self.publish_meter(Reading::SILENT);
-    }
-
-    pub(crate) fn mark_ready(&self, backend: Backend, duration_ms: u64) {
-        self.loading.store(false, Ordering::Relaxed);
-        self.active.store(true, Ordering::Relaxed);
-        self.set_state(1);
-        if let Ok(mut slot) = self.backend.lock() {
-            *slot = Some(backend);
-        }
-        if duration_ms > 0 {
-            self.duration_ms.store(duration_ms, Ordering::Relaxed);
-        }
-    }
-
-    pub(crate) fn mark_finished(&self) {
-        if self.ended.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        self.finished_serial.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
-
-    fn track(path: &str, duration: Option<Duration>) -> std::sync::Arc<TrackMeta> {
-        let mut meta = TrackMeta::placeholder(Path::new(path));
-        meta.duration = duration;
-        std::sync::Arc::new(meta)
-    }
-
-    #[test]
-    fn metadata_probed_before_load_is_not_lost() {
-        let shared = Shared::new("测试设备".into());
-        let path = "C:/music/sample.wav";
-
-        // 后台探测先回来：此时引擎里还没有「当前曲目」，旧逻辑会直接丢掉。
-        shared.refresh_track(track(path, Some(Duration::from_secs(41))));
-        assert_eq!(shared.snapshot().duration, 0.0);
-
-        // Load 命令随后才到，拿的还是占位曲目；应该把探测结果补回来。
-        shared.begin_load(track(path, None));
-        assert_eq!(shared.snapshot().duration, 41.0);
-        assert_eq!(
-            shared.snapshot().track.and_then(|track| track.duration),
-            Some(Duration::from_secs(41))
-        );
-    }
-
-    #[test]
-    fn seeking_keeps_sub_millisecond_precision() {
-        // DAW 按帧定位：48 kHz 下 1 毫秒是 48 帧，丢掉余数就不是「误差 0」了。
-        let shared = Shared::new("测试设备".into());
-        let rate = 48_000u32;
-        for frames in [0u64, 1, 47, 48, 12_345, 123_456_789] {
-            shared.seek_to(frames as f64 / rate as f64);
-            let back = (shared.position_seconds() * rate as f64).round() as u64;
-            assert_eq!(back, frames, "定位到 {frames} 帧应当零误差");
-        }
-        shared.seek_to(2.5);
-        assert_eq!(shared.position_seconds(), 2.5);
-    }
-
-    #[test]
-    fn probe_result_for_another_track_is_not_applied() {
-        let shared = Shared::new("测试设备".into());
-        let path = PathBuf::from("C:/music/a.wav");
-        shared.begin_load(track(path.to_str().unwrap(), None));
-
-        shared.refresh_track(track("C:/music/b.wav", Some(Duration::from_secs(3))));
-        assert_eq!(shared.snapshot().duration, 0.0);
-
-        shared.refresh_track(track(path.to_str().unwrap(), Some(Duration::from_secs(7))));
-        assert_eq!(shared.snapshot().duration, 7.0);
-    }
-
-    #[test]
-    fn output_error_is_consumed_once() {
-        let shared = Shared::new("test".into());
-        shared.report_output_error("设备断开".into());
-        assert_eq!(shared.take_output_error().as_deref(), Some("设备断开"));
-        assert_eq!(shared.take_output_error(), None);
-    }
-
-    #[test]
-    fn loop_clock_wraps_at_the_end_for_every_lap() {
-        let shared = Shared::new("test".into());
-        shared.set_loop_range(Some((2_000, 5_000)));
-        assert_eq!(shared.loop_position_ms(1_999), 1_999);
-        assert_eq!(shared.loop_position_ms(4_999), 4_999);
-        assert_eq!(shared.loop_position_ms(5_000), 2_000);
-        assert_eq!(shared.loop_position_ms(5_500), 2_500);
-        assert_eq!(shared.loop_position_ms(11_000), 2_000);
-
-        shared.set_loop_range(None);
-        assert_eq!(shared.loop_position_ms(11_000), 11_000);
-    }
-
-    #[test]
-    fn ab_loop_round_trips_and_rejects_degenerate_ranges() {
-        let shared = Shared::new("test".into());
-        assert_eq!(shared.ab_loop(), None);
-
-        shared.set_ab_loop(Some((2.5, 9.0)));
-        assert_eq!(shared.ab_loop(), Some((2.5, 9.0)));
-
-        // B 不在 A 后面（或区间太短）时按「没开」处理，免得解码线程反复 seek。
-        shared.set_ab_loop(Some((9.0, 2.5)));
-        assert_eq!(shared.ab_loop(), None);
-        shared.set_ab_loop(Some((3.0, 3.02)));
-        assert_eq!(shared.ab_loop(), None);
-
-        shared.set_ab_loop(Some((1.0, 4.0)));
-        shared.set_ab_loop(None);
-        assert_eq!(shared.ab_loop(), None);
-    }
-
-    #[test]
-    fn short_fade_handshake_reports_the_requested_epoch_and_boundary() {
-        let shared = Shared::new("测试设备".into());
-        assert_eq!(shared.short_fade_done(), 0);
-        let epoch = shared.request_short_fade();
-        assert_eq!(shared.short_fade_epoch(), epoch);
-        shared.set_short_fade_boundary_ms(1_234);
-        shared.finish_short_fade(epoch);
-        assert_eq!(shared.short_fade_done(), epoch);
-        assert_eq!(shared.short_fade_boundary_seconds(), 1.234);
-    }
-
-    #[test]
-    fn rebasing_the_clock_does_not_reset_the_seek_epoch() {
-        let shared = Shared::new("测试设备".into());
-        let before = shared.seek_epoch.load(Ordering::Relaxed);
-        shared.rebase_clock(1.25);
-        assert_eq!(shared.seek_epoch.load(Ordering::Relaxed), before);
-        assert_eq!(shared.position_seconds(), 1.25);
-        shared.seek_to(2.5);
-        assert_eq!(shared.seek_epoch.load(Ordering::Relaxed), before + 1);
     }
 }
