@@ -82,17 +82,21 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - 超过就按职责拆成子模块，不要继续往上堆：新增代码时如果目标文件已经接近这个上限，
   先拆再改；拆分提交和功能提交要分开 `git commit`。
-- 现状提醒（2026-11-16 实测，按 `wc -l`）：已经没有超过 700 行的文件，但下面这些
-  贴着上限，下次动它们之前先拆：
-  `crates/daw/src/engine/mixer/effect.rs`（694）、
-  `crates/app/src/ui/player_view/mixer/mod.rs`（691）、
+- 现状提醒（2026-11-16 实测，按 `wc -l`）：最大的文件 666 行，都在 600～666 之间，
+  下次动它们之前先拆：
   `crates/daw/src/project/model/project.rs`（666）、
+  `crates/app/src/ui/player_view/spectral/render.rs`（652）、
+  `crates/app/src/ui/player_view/render/song_list.rs`（649）、
+  `crates/app/src/ui/player_view/spectral/actions.rs`（645）、
+  `crates/app/src/ui/player_view/editor.rs`（636）、
   `crates/app/src/ui/player_view/view.rs`（628）。
   已经拆过的几处可作参考：`crates/audio/src/export/`（`mod.rs` 332 + `format` /
   `wav_sink` / `tests`）、`crates/audio/src/state/`（`types` / `shared` / `load` / `tests`）、
   `crates/app/src/ui/player_view/`（`timeline_edit` 留下撤销栈与同步，片段 / 轨道动作在
   `timeline_clip_ops`，工程的存开在 `project_files`，每拍的工作在 `tick`）、
-  `crates/daw/src/engine/mixer/`（界面状态对账在 `ui_sync`）。
+  `crates/daw/src/engine/mixer/`（界面状态对账在 `ui_sync`，效果槽的参数表与单测在
+  `effect/`）。`crates/app/src/ui/player_view/mixer/` 同理：动作在 `actions`、回读显示在
+  `auto_values`、参数表在 `param_field`。
   新增逻辑放对应子模块，不要再往 `view.rs`、`plan.rs`、`mixdown.rs` 里堆。
 - 统计行数别用 `Get-Content | Measure-Object -Line`（PowerShell 下会少数）：
   `[System.IO.File]::ReadAllLines($p).Length` 或 `wc -l` 才准。
