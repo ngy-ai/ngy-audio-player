@@ -7,6 +7,11 @@
 //! 两者都落到同一份 `EffectParams` 上，改完只把 `dirty` 标上，下一块开头
 //! 再重算一次滤波器系数——不在逐样本的循环里做。
 
+mod params;
+
+#[cfg(test)]
+mod tests;
+
 use ngy_audio_engine::dsp::{Chain, CompressorSettings, FxSettings, GateSettings};
 
 use crate::automation::effect as param_names;
@@ -16,6 +21,8 @@ use crate::plugin::PluginRunner;
 use crate::project::{
     EffectKind, EffectParams, EffectSlot, PluginParam, db_to_factor, same_param_layout,
 };
+
+use params::{effective_plugin_value, normalize_param, read_param, write_param};
 
 /// 槽参数的两条路：内置效果吃编译期编号，插件吃参数表下标。
 ///
@@ -499,196 +506,5 @@ impl SlotStream {
             EffectKind::Gain | EffectKind::Plugin(_) => FxSettings::default(),
         };
         self.chain.apply(&settings);
-    }
-}
-
-/// 插件参数的生效值：自动化覆盖优先，没有覆盖就是手动值。
-///
-/// 拆成自由函数是为了让调用方只借两个字段，不必借整个 `SlotStream`——
-/// 推事件时同时还要可变借用实例。
-fn effective_plugin_value(auto: &[(u32, f32)], values: &[f32], index: u32) -> f32 {
-    match auto.iter().find(|(known, _)| *known == index) {
-        Some((_, value)) => *value,
-        None => values.get(index as usize).copied().unwrap_or_default(),
-    }
-}
-
-/// 布尔量在快照里也是 f32：曲线给 0.7 和 1.0 都算「开」，先归一化再比较，
-/// 否则同一个「开」会每块都让系数重算一次。
-fn normalize_param(index: u32, value: f32) -> f32 {
-    match index {
-        effect_param::ENABLED | effect_param::LIMITER => f32::from(u8::from(value >= 0.5)),
-        _ => value,
-    }
-}
-
-/// 从 `EffectParams` 读一个参数。旁通开关不在里面（见 `SlotStream::enabled`）。
-fn read_param(params: &EffectParams, index: u32) -> Option<f32> {
-    Some(match index {
-        effect_param::LIMITER => f32::from(u8::from(params.limiter)),
-        effect_param::THRESHOLD => params.threshold_db,
-        effect_param::RATIO => params.ratio,
-        effect_param::ATTACK => params.attack_ms,
-        effect_param::RELEASE => params.release_ms,
-        effect_param::MAKEUP => params.makeup_db,
-        effect_param::GATE_THRESHOLD => params.gate_threshold_db,
-        effect_param::GATE_RANGE => params.gate_range_db,
-        effect_param::GATE_ATTACK => params.gate_attack_ms,
-        effect_param::GATE_RELEASE => params.gate_release_ms,
-        effect_param::GAIN => params.gain_db,
-        index if index >= effect_param::EQ_BAND_BASE => *params
-            .eq
-            .get((index - effect_param::EQ_BAND_BASE) as usize)?,
-        _ => return None,
-    })
-}
-
-/// 写一个参数。旁通开关不在 `EffectParams` 上，交给调用方。
-fn write_param(params: &mut EffectParams, index: u32, value: f32) -> bool {
-    match index {
-        effect_param::LIMITER => params.limiter = value >= 0.5,
-        effect_param::THRESHOLD => params.threshold_db = value,
-        effect_param::RATIO => params.ratio = value,
-        effect_param::ATTACK => params.attack_ms = value,
-        effect_param::RELEASE => params.release_ms = value,
-        effect_param::MAKEUP => params.makeup_db = value,
-        effect_param::GATE_THRESHOLD => params.gate_threshold_db = value,
-        effect_param::GATE_RANGE => params.gate_range_db = value,
-        effect_param::GATE_ATTACK => params.gate_attack_ms = value,
-        effect_param::GATE_RELEASE => params.gate_release_ms = value,
-        effect_param::GAIN => params.gain_db = value,
-        index if index >= effect_param::EQ_BAND_BASE => {
-            let Some(gain) = params
-                .eq
-                .get_mut((index - effect_param::EQ_BAND_BASE) as usize)
-            else {
-                return false;
-            };
-            *gain = value;
-        }
-        _ => return false,
-    }
-    true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ngy_audio_engine::dsp::EQ_BANDS;
-
-    fn slot_params() -> EffectParams {
-        EffectParams::default()
-    }
-
-    fn slot(kind: EffectKind) -> EffectSlot {
-        EffectSlot::new(1, kind)
-    }
-
-    #[test]
-    fn bypassed_slots_return_the_input_unchanged() {
-        let mut stream = SlotStream::new(&slot(EffectKind::Eq), 48_000);
-        stream.enabled = false;
-        for value in [0.0, 0.25, -0.75, 1.0] {
-            assert_eq!(stream.process(value, -value, None), (value, -value));
-        }
-    }
-
-    #[test]
-    fn gain_slots_multiply_by_the_linear_factor() {
-        let mut slot = slot(EffectKind::Gain);
-        slot.params = slot_params();
-        slot.params.gain_db = 6.0;
-        let mut stream = SlotStream::new(&slot, 48_000);
-
-        let (left, right) = stream.process(0.5, -0.5, None);
-        let expected = 0.5 * db_to_factor(6.0);
-        assert!((left - expected).abs() < 1e-6);
-        assert!((right + expected).abs() < 1e-6);
-    }
-
-    #[test]
-    fn identity_change_forces_a_rebuild() {
-        let mut stream = SlotStream::new(&slot(EffectKind::Eq), 48_000);
-        // 同一个槽改参数：就地更新。
-        let mut next = slot(EffectKind::Eq);
-        next.params.eq[0] = 3.0;
-        assert!(stream.update_from(&next));
-        assert!(stream.dirty);
-
-        // 换成另一种效果：必须重建，Chain 的类型语义变了。
-        let other = slot(EffectKind::Compressor);
-        assert!(!stream.update_from(&other));
-    }
-
-    /// 一个插件参数描述。只有值会变，形状（id / 范围）在用例里按需改。
-    fn plugin_param(value: f32) -> PluginParam {
-        PluginParam {
-            id: 1,
-            name: "Gain".into(),
-            module: String::new(),
-            min: 0.0,
-            max: 4.0,
-            default: 1.0,
-            value,
-            stepped: false,
-            automatable: true,
-        }
-    }
-
-    fn plugin_slot(value: f32) -> EffectSlot {
-        let mut slot = EffectSlot::new(
-            4,
-            EffectKind::Plugin(crate::project::PluginRef::new("test.clap", "id", "插件")),
-        );
-        slot.plugin_params = vec![plugin_param(value)];
-        slot
-    }
-
-    #[test]
-    fn a_plugin_value_change_is_applied_in_place_but_a_range_change_rebuilds() {
-        let mut stream = SlotStream::new(&plugin_slot(1.0), 48_000);
-        assert_eq!(stream.plugin_param(0), Some(1.0));
-
-        // 只是值变了：就地同步，下一块推事件给插件。
-        let mut next = plugin_slot(2.0);
-        assert!(stream.update_from(&next));
-        assert!(stream.plugin_dirty, "值变了要标脏，否则事件永远不推");
-        assert_eq!(stream.plugin_param(0), Some(2.0));
-
-        // 范围变了：滑块与夹取规则都不一样，必须重建实例。
-        next.plugin_params[0].max = 8.0;
-        assert!(!stream.update_from(&next));
-    }
-
-    #[test]
-    fn plugin_parameters_resolve_by_clap_name_and_ignore_unknown_ids() {
-        let mut slot = plugin_slot(1.0);
-        slot.plugin_params[0].value = 3.5;
-        let stream = SlotStream::new(&slot, 48_000);
-
-        let name = crate::automation::effect::plugin_param(1);
-        assert_eq!(stream.resolve_param(&name), Some(SlotParam::Plugin(0)));
-        assert_eq!(stream.value_of(SlotParam::Plugin(0)), Some(3.5));
-        // 内置名字照旧走内置编号，两套命名空间不互相遮住。
-        assert_eq!(
-            stream.resolve_param(crate::automation::effect::ENABLED),
-            Some(SlotParam::Builtin(effect_param::ENABLED))
-        );
-        assert_eq!(
-            stream.resolve_param(&crate::automation::effect::plugin_param(99)),
-            None,
-            "参数表里没有的 id 不能猜成别的参数"
-        );
-    }
-
-    #[test]
-    fn eq_band_parameters_address_by_offset() {
-        let mut stream = SlotStream::new(&slot(EffectKind::Eq), 48_000);
-        stream.set_param(effect_param::EQ_BAND_BASE + 5, 6.0);
-        assert_eq!(stream.params.eq[5], 6.0);
-        assert_eq!(stream.params.eq[4], 0.0);
-
-        // 越界的段号要被忽略，不能 panic。
-        stream.set_param(effect_param::EQ_BAND_BASE + EQ_BANDS as u32 + 3, 6.0);
     }
 }
