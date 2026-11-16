@@ -82,11 +82,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - 超过就按职责拆成子模块，不要继续往上堆：新增代码时如果目标文件已经接近这个上限，
   先拆再改；拆分提交和功能提交要分开 `git commit`。
-- 现状提醒（2026-11-16 实测，按 `wc -l`）：最大的文件 649 行，都在 600～649 之间，
+- 现状提醒（2026-11-16 实测，按 `wc -l`）：最大的文件 628 行，都在 600～628 之间，
   下次动它们之前先拆：
-  `crates/app/src/ui/player_view/render/song_list.rs`（649）、
-  `crates/app/src/ui/player_view/spectral/actions.rs`（645）、
-  `crates/app/src/ui/player_view/editor.rs`（636）、
   `crates/app/src/ui/player_view/tests/rows.rs`（628）、
   `crates/app/src/ui/player_view/view.rs`（628）、
   `crates/app/src/ui/player_view/convert.rs`（616）、
@@ -100,7 +97,13 @@ cargo clippy --workspace --all-targets -- -D warnings
   `effect/`）、`crates/daw/src/project/model/project/`（聚合根拆成 `clips` / `tracks` /
   `effects` / `markers` / `ids`，`mod.rs` 只留结构体与发号器）、
   `crates/app/src/ui/player_view/spectral/render/`（`toolbar` / `canvas` / `sidebar` /
-  `status` 各一块，格式化函数在 `labels`）。
+  `status` 各一块，格式化函数在 `labels`）、
+  `crates/app/src/ui/player_view/spectral/actions/`（`analyze` / `repair` / `history` /
+  `preview` / `export` / `paths`；动作要跨模块调用，可见性写 `pub(in crate::ui::player_view)`）、
+  `crates/app/src/ui/player_view/render/song_list/`（`head` / `columns` / `rows`，
+  列宽常量与表头同住 `columns`）、
+  `crates/app/src/ui/player_view/editor/`（`panel` 留状态、`waveform` / `render` /
+  `export` / `dialog` 各一块）。
   `crates/app/src/ui/player_view/mixer/` 同理：动作在 `actions`、回读显示在
   `auto_values`、参数表在 `param_field`。
   新增逻辑放对应子模块，不要再往 `view.rs`、`plan.rs`、`mixdown.rs` 里堆。
