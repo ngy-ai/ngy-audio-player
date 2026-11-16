@@ -82,18 +82,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - 超过就按职责拆成子模块，不要继续往上堆：新增代码时如果目标文件已经接近这个上限，
   先拆再改；拆分提交和功能提交要分开 `git commit`。
-- 现状提醒（2026-11-15 实测，按 `wc -l`）：仍有 4 个文件**超过** 700 行，下次动它们
-  之前先拆：
-  `crates/app/src/ui/player_view/view.rs`（810）、
-  `crates/app/src/ui/player_view/timeline_edit.rs`（786）、
-  `crates/audio/src/state.rs`（771）、
-  `crates/daw/src/engine/mixer/mixdown.rs`（744）。
-  另有两个贴着上限：`crates/daw/src/engine/mixer/effect.rs`（694）、
-  `crates/app/src/ui/player_view/mixer/mod.rs`（691）。
-  `crates/audio/src/export/` 已经拆过（`mod.rs` 332 行 + `format` / `wav_sink` / `tests`），
-  拆分方式照它来：`crates/app/src/ui/player_view/`、`crates/app/src/shell/`、
-  `crates/daw/src/engine/mixer/` 也都按职责分成了多个文件，新增逻辑放对应子模块，
-  不要再往 `view.rs`、`plan.rs` 或 `mixdown.rs` 里堆。
+- 现状提醒（2026-11-16 实测，按 `wc -l`）：已经没有超过 700 行的文件，但下面这些
+  贴着上限，下次动它们之前先拆：
+  `crates/daw/src/engine/mixer/effect.rs`（694）、
+  `crates/app/src/ui/player_view/mixer/mod.rs`（691）、
+  `crates/daw/src/project/model/project.rs`（666）、
+  `crates/app/src/ui/player_view/view.rs`（628）。
+  已经拆过的几处可作参考：`crates/audio/src/export/`（`mod.rs` 332 + `format` /
+  `wav_sink` / `tests`）、`crates/audio/src/state/`（`types` / `shared` / `load` / `tests`）、
+  `crates/app/src/ui/player_view/`（`timeline_edit` 留下撤销栈与同步，片段 / 轨道动作在
+  `timeline_clip_ops`，工程的存开在 `project_files`，每拍的工作在 `tick`）、
+  `crates/daw/src/engine/mixer/`（界面状态对账在 `ui_sync`）。
+  新增逻辑放对应子模块，不要再往 `view.rs`、`plan.rs`、`mixdown.rs` 里堆。
 - 统计行数别用 `Get-Content | Measure-Object -Line`（PowerShell 下会少数）：
   `[System.IO.File]::ReadAllLines($p).Length` 或 `wc -l` 才准。
 - 拆分沿用现有布局（参考 `crates/app/src/ui/mod.rs`、`crates/audio/src/decode/mod.rs`）：
