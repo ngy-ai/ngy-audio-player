@@ -18,6 +18,7 @@ mod pdc;
 mod readback;
 mod routing;
 mod track;
+mod ui_sync;
 
 #[cfg(test)]
 mod tests;
