@@ -1,54 +1,29 @@
-//! 一条轨道：接受片段与淡化把手的拖放，并把片段画成带斜边的方块。
+//! 轨道行的拖放接线与片段循环：谁能在这一行落下什么、每个片段画成什么样。
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui_kit::ScrollWheelEvent;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use ngy_daw::project::{Clip, Track};
+use ngy_daw::project::Track;
 use ngy_daw::time::frames_to_seconds;
 
-use super::super::menu::{MenuAction, menu_item};
-use super::super::timeline_envelope::{EnvelopeDrag, render_envelope_handles};
-use super::super::timeline_rate::{pitch_text, rate_text};
-use super::super::view::PlayerView;
-use super::clip_preview::{envelope_line, envelope_polyline, fade_mask};
-use super::metrics::TRACK_HEIGHT;
-use super::types::{FadeDrag, FadeEdge};
-
-/// 拖动片段时带的数据。落点由轨道行的 `on_drag_move` 记下来。
-#[derive(Clone)]
-struct ClipDrag {
-    clip_id: u64,
-    title: String,
-    /// 鼠标在片段内的抓取位置（像素）。拖拽预览构造时才拿得到，靠共享单元回填，
-    /// 落点减去它，片段左边缘才不会跳到鼠标下面。
-    grab: Rc<Cell<f32>>,
-    /// 拖动中是否按住 `Shift`（临时关掉吸附）。`on_drop` 拿不到修饰键，
-    /// 只能从 `on_drag_move` 里记下来。
-    fine: Rc<Cell<bool>>,
-}
-
-impl Render for ClipDrag {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_xs()
-            .child(self.title.clone())
-    }
-}
+use super::super::super::menu::{MenuAction, menu_item};
+use super::super::super::timeline_envelope::{EnvelopeDrag, render_envelope_handles};
+use super::super::super::timeline_rate::{pitch_text, rate_text};
+use super::super::super::view::PlayerView;
+use super::super::clip_preview::{envelope_line, envelope_polyline, fade_mask};
+use super::super::metrics::TRACK_HEIGHT;
+use super::super::types::{FadeDrag, FadeEdge};
+use super::drag::ClipDrag;
+use super::fade::fade_handle;
+use super::label::clip_label;
 
 impl PlayerView {
-    pub(super) fn render_track_row(
+    pub(in crate::ui::player_view) fn render_track_row(
         &self,
         track: &Track,
         rate: u32,
@@ -466,93 +441,27 @@ impl PlayerView {
             // 太小时用户按住的是片段本身，一拖就把片段挪走了。
             let in_left = (fade_in_px - 6.0).clamp(0.0, (width - 12.0).max(0.0));
             let out_left = (width - fade_out_px - 6.0).clamp(0.0, (width - 12.0).max(0.0));
+            let view = cx.entity().downgrade();
 
             element = element
-                .child(
-                    div()
-                        .id(format!("daw-fade-in:{clip_id}"))
-                        .absolute()
-                        .left(px(in_left))
-                        .top(px(0.0))
-                        .w(px(12.0))
-                        .h(px(16.0))
-                        .rounded_md()
-                        .bg(primary)
-                        .cursor_pointer()
-                        .on_drag(
-                            FadeDrag {
-                                clip_id,
-                                edge: FadeEdge::In,
-                                start_x: Rc::new(Cell::new(None)),
-                                fine: Rc::new(Cell::new(false)),
-                            },
-                            {
-                                // position 是相对父元素（片段）的偏移，加上片段左边
-                                // 才是轨道行坐标。
-                                let clip_left = start;
-                                move |drag, position, _, cx| {
-                                    drag.start_x.set(Some(clip_left + f32::from(position.x)));
-                                    cx.new(|_| drag.clone())
-                                }
-                            },
-                        )
-                        .on_scroll_wheel({
-                            let view = cx.entity().downgrade();
-                            move |event, _, cx| {
-                                let steps = scroll_steps(event);
-                                if steps != 0 {
-                                    // 别让外层画布跟着滚，滚轮在这里只调长度。
-                                    cx.stop_propagation();
-                                    view.update(cx, |this, cx| {
-                                        this.nudge_fade(clip_id, FadeEdge::In, steps, cx)
-                                    })
-                                    .ok();
-                                }
-                            }
-                        }),
-                )
-                .child(
-                    div()
-                        .id(format!("daw-fade-out:{clip_id}"))
-                        .absolute()
-                        .left(px(out_left))
-                        .top(px(0.0))
-                        .w(px(12.0))
-                        .h(px(16.0))
-                        .rounded_md()
-                        .bg(primary)
-                        .cursor_pointer()
-                        .on_drag(
-                            FadeDrag {
-                                clip_id,
-                                edge: FadeEdge::Out,
-                                start_x: Rc::new(Cell::new(None)),
-                                fine: Rc::new(Cell::new(false)),
-                            },
-                            {
-                                // position 是相对父元素（片段）的偏移，加上片段左边
-                                // 才是轨道行坐标。
-                                let clip_left = start;
-                                move |drag, position, _, cx| {
-                                    drag.start_x.set(Some(clip_left + f32::from(position.x)));
-                                    cx.new(|_| drag.clone())
-                                }
-                            },
-                        )
-                        .on_scroll_wheel({
-                            let view = cx.entity().downgrade();
-                            move |event, _, cx| {
-                                let steps = scroll_steps(event);
-                                if steps != 0 {
-                                    cx.stop_propagation();
-                                    view.update(cx, |this, cx| {
-                                        this.nudge_fade(clip_id, FadeEdge::Out, steps, cx)
-                                    })
-                                    .ok();
-                                }
-                            }
-                        }),
-                )
+                .child(fade_handle(
+                    format!("daw-fade-in:{clip_id}"),
+                    FadeEdge::In,
+                    in_left,
+                    clip_id,
+                    start,
+                    primary,
+                    view.clone(),
+                ))
+                .child(fade_handle(
+                    format!("daw-fade-out:{clip_id}"),
+                    FadeEdge::Out,
+                    out_left,
+                    clip_id,
+                    start,
+                    primary,
+                    view,
+                ))
                 .child(div().px_2().text_xs().text_color(foreground).child(title));
 
             row = row.child(element);
@@ -577,35 +486,5 @@ impl PlayerView {
         }
 
         row.into_any_element()
-    }
-}
-
-fn clip_label(clip: &Clip) -> String {
-    let mut label = clip
-        .source
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_else(|| clip.source.display().to_string());
-    if (clip.rate - 1.0).abs() > 1e-3 {
-        label.push_str(&format!(" · {}×", rate_text(clip.rate)));
-    }
-    if clip.pitch_semitones.abs() > 1e-3 {
-        label.push_str(&format!(" · {}", pitch_text(clip.pitch_semitones)));
-    }
-    label
-}
-
-/// 滚轮一格算几步：上滚加长，下滚缩短。
-fn scroll_steps(event: &ScrollWheelEvent) -> i32 {
-    let dy = match event.delta {
-        ScrollDelta::Pixels(delta) => f32::from(delta.y),
-        ScrollDelta::Lines(delta) => delta.y * 20.0,
-    };
-    if dy > 0.0 {
-        1
-    } else if dy < 0.0 {
-        -1
-    } else {
-        0
     }
 }
