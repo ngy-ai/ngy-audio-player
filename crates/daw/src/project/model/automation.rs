@@ -90,8 +90,11 @@ impl AutomationPoint {
     }
 }
 
-/// 自动化读写模式。`Touch`/`Latch` 这类边听边写的模式到 A2-3 才真正生效，
-/// 先把枚举定下来，工程文件里存的是什么就是什么。
+/// 自动化读写模式。
+///
+/// 除 `Off` 之外的模式都回放曲线；`Touch` / `Latch` / `Write` 还额外接管写入，
+/// 三者的区别只在「什么时候起笔、什么时候收笔」，采样规则由混音线程统一按
+/// 当前的手动值来做。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AutomationMode {
     /// 不读也不写，参数保持手动值。
@@ -101,9 +104,9 @@ pub enum AutomationMode {
     Read,
     /// 按住时写、松手回到原曲线。
     Touch,
-    /// 一直写，直到手动停下。
+    /// 碰一下之后一直写，直到停播或者切走模式。
     Latch,
-    /// 从播放头开始一直覆盖。
+    /// 播放一开始就写，不用碰推子。
     Write,
 }
 

@@ -390,7 +390,7 @@ impl PlayerView {
                 self.automation_record_lane_slot(owner.owner_id(), slot_id, &field.automation_id());
             self.slot_param_drag = Some((slot_id, field.param_id(), lane.is_some()));
             if let Some(lane) = lane {
-                self.begin_automation_write(lane, false);
+                self.begin_automation_write(lane);
             }
         }
 

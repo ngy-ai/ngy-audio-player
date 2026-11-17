@@ -22,10 +22,36 @@ pub(super) struct WriteSession {
     /// 拖了一下又没真的改值，不该白留一步历史。
     pub(super) before: Project,
     pub(super) committed: bool,
-    /// 跟着「写」模式自动开的会话：播放停下就收笔。拖推子开的会话由松手收。
-    pub(super) automatic: bool,
+    /// 会话是怎么开的：决定谁来收笔。
+    pub(super) kind: WriteKind,
     /// 已经发了收笔命令，等下一拍把尾部的点取完再丢掉这个会话。
     pub(super) armed: bool,
+}
+
+/// 会话怎么开的，以及「什么时候算录完」。
+///
+/// 三种模式只在收笔条件上有差别：混音线程那边一视同仁地照着手动值采样，
+/// 所以采样规则不用跟着模式变。锁存和写入都是「一直写到手最后的位置」，
+/// 区别只在于前者要碰一下推子才起笔、后者播放就起笔。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WriteKind {
+    /// 「写」模式自动开的：播放中一直录，停播或模式被切走才收笔。
+    Automatic,
+    /// 「触摸」模式拖推子开的：松手就收笔，参数回到曲线。
+    Touch,
+    /// 「锁存」模式拖推子开的：松手不收笔，直到停播或模式被切走。
+    Latch,
+}
+
+impl WriteKind {
+    /// 这个会话对应的模式。用户把模式切走了就该收笔。
+    fn mode(self) -> AutomationMode {
+        match self {
+            Self::Automatic => AutomationMode::Write,
+            Self::Touch => AutomationMode::Touch,
+            Self::Latch => AutomationMode::Latch,
+        }
+    }
 }
 
 impl PlayerView {
@@ -36,6 +62,15 @@ impl PlayerView {
             .iter()
             .find(|lane| is_target(lane, track_id, param))
             .map_or(AutomationMode::Off, |lane| lane.mode)
+    }
+
+    /// 某条曲线现在的模式。曲线没了就当「关」。
+    fn lane_mode(&self, lane: u64) -> AutomationMode {
+        self.project
+            .automation
+            .iter()
+            .find(|item| item.id == lane)
+            .map_or(AutomationMode::Off, |item| item.mode)
     }
 
     /// 切换自动化模式。没有曲线就顺手建一条：用户想录，曲线总得先有。
@@ -77,9 +112,12 @@ impl PlayerView {
         {
             lane.mode = mode;
         }
-        // 正在录这条曲线、又切出了写入模式：立刻收笔，别停在一个「正在录」的假状态上。
-        let stopped = matches!(mode, AutomationMode::Touch | AutomationMode::Write);
-        if !stopped
+        // 切到不录的模式（关 / 只读）：立刻收笔，别停在一个「正在录」的假状态上。
+        let recording = matches!(
+            mode,
+            AutomationMode::Touch | AutomationMode::Latch | AutomationMode::Write
+        );
+        if !recording
             && self
                 .automation_write
                 .as_ref()
@@ -92,7 +130,7 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// 子轨道行头上的模式按钮：关 → 只读 → 触摸 → 写入 → 关。
+    /// 子轨道行头上的模式按钮：关 → 只读 → 触摸 → 锁存 → 写入 → 关。
     ///
     /// 槽级曲线没有轨道头右键菜单可用（那套菜单按 `gain` / `pan` 找曲线），
     /// 模式切换只能放在曲线自己的行头上。
@@ -109,10 +147,9 @@ impl PlayerView {
         let next = match current {
             AutomationMode::Off => AutomationMode::Read,
             AutomationMode::Read => AutomationMode::Touch,
-            AutomationMode::Touch => AutomationMode::Write,
+            AutomationMode::Touch => AutomationMode::Latch,
+            AutomationMode::Latch => AutomationMode::Write,
             AutomationMode::Write => AutomationMode::Off,
-            // `Latch` 只存不录：切回只读，别停在一个假状态上。
-            AutomationMode::Latch => AutomationMode::Read,
         };
         self.push_undo();
         if let Some(lane) = self
@@ -123,9 +160,12 @@ impl PlayerView {
         {
             lane.mode = next;
         }
-        // 正在录这条曲线、又切出了写入模式：立刻收笔。
-        let stopped = matches!(next, AutomationMode::Touch | AutomationMode::Write);
-        if !stopped
+        // 切到不录的模式：立刻收笔。
+        let recording = matches!(
+            next,
+            AutomationMode::Touch | AutomationMode::Latch | AutomationMode::Write
+        );
+        if !recording
             && self
                 .automation_write
                 .as_ref()
@@ -147,17 +187,21 @@ impl PlayerView {
         self.automation_record_target(track_id, param)
     }
 
-    /// 曲线存在，且模式是触摸 / 写入。不管有没有在播。
+    /// 曲线存在，且模式是触摸 / 锁存 / 写入。不管有没有在播。
     pub(super) fn automation_record_target(&self, track_id: u64, param: &str) -> Option<u64> {
         let lane = self
             .project
             .automation
             .iter()
             .find(|lane| is_target(lane, track_id, param))?;
-        matches!(lane.mode, AutomationMode::Touch | AutomationMode::Write).then_some(lane.id)
+        matches!(
+            lane.mode,
+            AutomationMode::Touch | AutomationMode::Latch | AutomationMode::Write
+        )
+        .then_some(lane.id)
     }
 
-    /// 槽参数的写入目标：曲线存在、模式是触摸 / 写入，而且还在播。
+    /// 槽参数的写入目标：曲线存在、模式是触摸 / 锁存 / 写入，而且还在播。
     ///
     /// 和轨道级的 [`Self::automation_record_lane`] 是同一条规则，只是多带了槽 id。
     pub(super) fn automation_record_lane_slot(
@@ -170,7 +214,7 @@ impl PlayerView {
         self.automation_record_target_slot(track_id, slot_id, param)
     }
 
-    /// 槽参数曲线存在，且模式是触摸 / 写入。不管有没有在播。
+    /// 槽参数曲线存在，且模式是触摸 / 锁存 / 写入。不管有没有在播。
     pub(super) fn automation_record_target_slot(
         &self,
         track_id: u64,
@@ -182,11 +226,15 @@ impl PlayerView {
             .automation
             .iter()
             .find(|lane| is_slot_target(lane, track_id, slot_id, param))?;
-        matches!(lane.mode, AutomationMode::Touch | AutomationMode::Write).then_some(lane.id)
+        matches!(
+            lane.mode,
+            AutomationMode::Touch | AutomationMode::Latch | AutomationMode::Write
+        )
+        .then_some(lane.id)
     }
 
-    /// 开始录制。`automatic` 表示这条会话跟着「写」模式走。
-    pub(super) fn begin_automation_write(&mut self, lane: u64, automatic: bool) {
+    /// 开始录制。收笔方式由曲线当前的模式决定，调用方不用自己判断。
+    pub(super) fn begin_automation_write(&mut self, lane: u64) {
         // 已经在录同一条曲线（写模式的自动会话）：拖推子只是改值，不重开一段，
         // 否则撤销栈会被「每按一次推子」切成好几段。
         if let Some(session) = &self.automation_write
@@ -195,13 +243,19 @@ impl PlayerView {
         {
             return;
         }
+        let kind = match self.lane_mode(lane) {
+            AutomationMode::Latch => WriteKind::Latch,
+            AutomationMode::Write => WriteKind::Automatic,
+            // 触摸，以及任何想不到的模式：按触摸处理，松手就收笔最保守。
+            _ => WriteKind::Touch,
+        };
         // 开录前抓快照：撤销要退回整段录制，而不是退一个点。
         let before = self.project.clone();
         self.automation_write = Some(WriteSession {
             lane,
             before,
             committed: false,
-            automatic,
+            kind,
             armed: true,
         });
         if let Some(engine) = &self.daw {
@@ -235,17 +289,24 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// 松手收笔。只收「拖推子开的」会话：写模式的自动会话要一直录到停止播放。
+    /// 松手收笔。触摸松手就收；锁存和写入要一直录到停止播放。
     ///
     /// 不按车道再查一次模式：松手这一刻可能已经停了播放，查出来是「不该录」，
     /// 会话就会一直挂着不放。
     pub(super) fn end_manual_write(&mut self, cx: &mut Context<Self>) {
-        let manual = self
-            .automation_write
-            .as_ref()
-            .is_some_and(|session| !session.automatic);
-        if manual {
-            self.finish_automation_write(cx);
+        let Some(kind) = self.automation_write.as_ref().map(|session| session.kind) else {
+            return;
+        };
+        match kind {
+            // 写模式的自动会话从起笔到停播都归 tick 管，松手什么都不做。
+            WriteKind::Automatic => {}
+            WriteKind::Touch => self.finish_automation_write(cx),
+            WriteKind::Latch => {
+                // 手留在原位：混音线程继续照这个值采样，曲线一路覆盖到停播。
+                self.daw_notice =
+                    Some(("锁存：松手后继续写，停止播放才收笔".into(), Instant::now()));
+                cx.notify();
+            }
         }
     }
 
@@ -263,15 +324,12 @@ impl PlayerView {
         self.poll_automation_writes(cx);
         let playing = self.daw.as_ref().is_some_and(|engine| engine.is_playing());
 
-        // 自动会话：播放停了、或者用户把模式切走了，就收笔。
-        let stale =
-            self.automation_write.as_ref().is_some_and(|session| {
-                session.automatic
-                    && (!playing
-                        || !self.project.automation.iter().any(|lane| {
-                            lane.id == session.lane && lane.mode == AutomationMode::Write
-                        }))
-            });
+        // 播放停了、或者用户把模式切走了，就收笔。触摸会话本来由松手收，
+        // 这条规则顺手兜住「松手之前就停了播放」的情况。
+        let stale = self
+            .automation_write
+            .as_ref()
+            .is_some_and(|session| !playing || self.lane_mode(session.lane) != session.kind.mode());
         if stale {
             self.finish_automation_write(cx);
         }
@@ -289,7 +347,7 @@ impl PlayerView {
                 .find(|lane| lane.mode == AutomationMode::Write)
                 .map(|lane| lane.id);
             if let Some(lane) = lane {
-                self.begin_automation_write(lane, true);
+                self.begin_automation_write(lane);
             }
         }
     }

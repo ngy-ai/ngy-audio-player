@@ -341,7 +341,7 @@ impl PlayerView {
                     .small()
                     .compact()
                     .label(mode_short(mode))
-                    .tooltip("点一下切模式：关 → 只读 → 触摸 → 写入")
+                    .tooltip("点一下切模式：关 → 只读 → 触摸 → 锁存 → 写入")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.cycle_automation_lane_mode(lane_id, cx)
                     })),
@@ -372,6 +372,6 @@ fn mode_short(mode: AutomationMode) -> &'static str {
         AutomationMode::Read => "读",
         AutomationMode::Touch => "触",
         AutomationMode::Write => "写",
-        AutomationMode::Latch => "保",
+        AutomationMode::Latch => "锁",
     }
 }

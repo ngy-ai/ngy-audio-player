@@ -101,6 +101,13 @@ impl PlayerView {
                     ))
                     .item(menu_item(
                         &view,
+                        MenuAction::SetAutomationMode(MASTER_OWNER, AutomationMode::Latch),
+                        "主推子自动化：锁存（碰一下之后一直写）",
+                        None,
+                        automation_mode == AutomationMode::Latch,
+                    ))
+                    .item(menu_item(
+                        &view,
                         MenuAction::SetAutomationMode(MASTER_OWNER, AutomationMode::Write),
                         "主推子自动化：写（播放中一直写）",
                         None,

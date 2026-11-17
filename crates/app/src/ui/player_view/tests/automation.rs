@@ -70,6 +70,13 @@ fn switching_modes_reuses_one_lane_and_undo_goes_back(cx: &mut TestAppContext) {
                 "触摸模式要能录"
             );
 
+            this.set_automation_mode(track, AutomationMode::Latch, cx);
+            assert_eq!(
+                this.automation_record_target(track, PARAM_GAIN),
+                Some(this.project.automation[0].id),
+                "锁存模式也要能录"
+            );
+
             this.set_automation_mode(track, AutomationMode::Write, cx);
             assert_eq!(this.project.automation.len(), 1, "同一条参数只该有一条曲线");
             assert_eq!(
@@ -443,6 +450,15 @@ fn a_slot_lane_mode_cycles_and_only_touch_or_write_records(cx: &mut TestAppConte
                 this.automation_record_target_slot(track, slot, "threshold"),
                 Some(lane),
                 "触摸模式要录"
+            );
+
+            // 关 → 只读 → 触摸 → 锁存 → 写入 → 关。
+            this.cycle_automation_lane_mode(lane, cx);
+            assert_eq!(this.project.automation[0].mode, AutomationMode::Latch);
+            assert_eq!(
+                this.automation_record_target_slot(track, slot, "threshold"),
+                Some(lane),
+                "锁存模式也要能录"
             );
 
             this.cycle_automation_lane_mode(lane, cx);

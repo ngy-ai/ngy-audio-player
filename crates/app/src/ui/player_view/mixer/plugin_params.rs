@@ -198,7 +198,7 @@ impl PlayerView {
                 .and_then(|param| self.automation_record_lane_slot(owner_id, slot_id, &param));
             self.slot_param_drag = Some((slot_id, drag_id, lane.is_some()));
             if let Some(lane) = lane {
-                self.begin_automation_write(lane, false);
+                self.begin_automation_write(lane);
             }
         }
 

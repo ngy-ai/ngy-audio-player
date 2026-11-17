@@ -10,6 +10,7 @@ use ngy_daw::engine::WritePoint;
 use ngy_daw::project::{AutomationMode, AutomationPoint, ParamTarget};
 use ngy_daw::time::seconds_to_frames;
 
+use super::super::automation_write::WriteKind;
 use super::super::view::PlayerView;
 use super::harness::window_with_view;
 
@@ -46,7 +47,7 @@ fn a_whole_take_lands_as_one_undo_step(cx: &mut TestAppContext) {
             let before = this.project.automation[0].points.clone();
             let undo_before = this.undo.len();
 
-            this.begin_automation_write(lane, true);
+            this.begin_automation_write(lane);
             // 每拍取一批，模拟录制过程中被取走三次。
             for step in 0..3 {
                 let seconds = 1.0 + step as f64;
@@ -98,7 +99,7 @@ fn writing_over_a_range_keeps_the_curve_outside_it(cx: &mut TestAppContext) {
                 AutomationPoint::new(seconds_to_frames(6.0, rate), -30.0),
             ];
 
-            this.begin_automation_write(lane, true);
+            this.begin_automation_write(lane);
             this.merge_write_points(
                 vec![
                     recorded(lane, rate, 2.0, -6.0),
@@ -132,6 +133,61 @@ fn writing_over_a_range_keeps_the_curve_outside_it(cx: &mut TestAppContext) {
                 (points[1].value, points[2].value, points[3].value),
                 (-6.0, -3.0, -1.0),
                 "区间内要按录到的值走"
+            );
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn latch_keeps_recording_after_the_fader_is_released(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |this, cx| {
+            let rate = this.project.sample_rate;
+            let lane = write_lane(this);
+            let track = this.project.tracks[0].id;
+            this.project.automation[0].mode = AutomationMode::Latch;
+
+            this.begin_automation_write(lane);
+            assert_eq!(
+                this.automation_write.as_ref().map(|session| session.kind),
+                Some(WriteKind::Latch),
+                "锁存模式起笔的会话要按锁存收笔"
+            );
+
+            this.merge_write_points(vec![recorded(lane, rate, 1.0, -12.0)], cx);
+            this.end_manual_write(cx);
+            assert!(
+                this.automation_write
+                    .as_ref()
+                    .is_some_and(|session| session.armed),
+                "锁存松手之后仍在录"
+            );
+            assert!(
+                this.daw_notice
+                    .as_ref()
+                    .is_some_and(|(text, _)| text.contains("锁存")),
+                "松手时要明确说清还在录"
+            );
+
+            // 再录一段仍是同一个会话：一次锁存录制只压一步撤销。
+            let undo_before = this.undo.len();
+            this.merge_write_points(vec![recorded(lane, rate, 3.0, -20.0)], cx);
+            assert_eq!(this.undo.len(), undo_before, "同一次锁存录制不重复压撤销");
+            assert_eq!(
+                this.project.automation[0].points.len(),
+                4,
+                "松手之后录到的点照样并进曲线"
+            );
+
+            // 切回只读：立刻发收笔命令。
+            this.set_automation_mode(track, AutomationMode::Read, cx);
+            assert!(
+                this.automation_write
+                    .as_ref()
+                    .is_some_and(|session| !session.armed),
+                "切走模式要立刻收笔"
             );
         });
     })

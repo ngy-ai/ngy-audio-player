@@ -130,7 +130,7 @@ impl PlayerView {
                 MixerParam::Pan => self.automation_record_lane(track_id, PARAM_PAN),
             };
             match lane {
-                Some(lane) => self.begin_automation_write(lane, false),
+                Some(lane) => self.begin_automation_write(lane),
                 None => self.push_undo(),
             }
         }
@@ -165,7 +165,7 @@ impl PlayerView {
             // 主推子也能录：曲线存在且是触摸 / 写入时，撤销快照交给录制压，
             // 它能覆盖整段动作。主总线不是轨道，定位用哨兵 owner。
             match self.automation_record_lane(MASTER_OWNER, PARAM_GAIN) {
-                Some(lane) => self.begin_automation_write(lane, false),
+                Some(lane) => self.begin_automation_write(lane),
                 None => self.push_undo(),
             }
         }

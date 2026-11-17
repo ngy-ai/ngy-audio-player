@@ -349,7 +349,7 @@ impl PlayerView {
                     if !released && !dragging.replace(true) {
                         // 要录自动化时，撤销快照由录制自己压一份（它能覆盖整段动作）。
                         match this.automation_record_lane(track_id, PARAM_GAIN) {
-                            Some(lane) => this.begin_automation_write(lane, false),
+                            Some(lane) => this.begin_automation_write(lane),
                             None => this.push_undo(),
                         }
                     }
@@ -385,7 +385,7 @@ impl PlayerView {
                     }
                     if !released && !dragging.replace(true) {
                         match this.automation_record_lane(track_id, PARAM_PAN) {
-                            Some(lane) => this.begin_automation_write(lane, false),
+                            Some(lane) => this.begin_automation_write(lane),
                             None => this.push_undo(),
                         }
                     }
