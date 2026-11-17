@@ -82,13 +82,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - 超过就按职责拆成子模块，不要继续往上堆：新增代码时如果目标文件已经接近这个上限，
   先拆再改；拆分提交和功能提交要分开 `git commit`。
-- 现状提醒（2026-11-16 实测，按 `wc -l`）：最大的文件 628 行，都在 600～628 之间，
-  下次动它们之前先拆：
-  `crates/app/src/ui/player_view/tests/rows.rs`（628）、
-  `crates/app/src/ui/player_view/view.rs`（628）、
-  `crates/app/src/ui/player_view/convert.rs`（616）、
-  `crates/app/src/ui/player_view/timeline/clip_row.rs`（611）、
-  `crates/app/src/ui/player_view/spectral/mod.rs`（610）。
+- 现状提醒（2026-11-17 实测，按 `wc -l`）：全部源码都在 600 行以内，最大的 565 行，
+  没有文件需要「先拆再改」了；下次堆到 550 以上就该留神：
+  `crates/daw/src/plugin/tests.rs`（565）、
+  `crates/app/src/ui/player_view/timeline_markers.rs`（560）、
+  `crates/daw/src/engine/run.rs`（557）、
+  `crates/app/src/ui/player_view/tests/automation.rs`（555）、
+  `crates/app/src/ui/player_view/tests/mixer.rs`（522）。
   已经拆过的几处可作参考：`crates/audio/src/export/`（`mod.rs` 332 + `format` /
   `wav_sink` / `tests`）、`crates/audio/src/state/`（`types` / `shared` / `load` / `tests`）、
   `crates/app/src/ui/player_view/`（`timeline_edit` 留下撤销栈与同步，片段 / 轨道动作在
@@ -96,6 +96,9 @@ cargo clippy --workspace --all-targets -- -D warnings
   `crates/daw/src/engine/mixer/`（界面状态对账在 `ui_sync`，效果槽的参数表与单测在
   `effect/`）、`crates/daw/src/project/model/project/`（聚合根拆成 `clips` / `tracks` /
   `effects` / `markers` / `ids`，`mod.rs` 只留结构体与发号器）、
+  `crates/app/src/ui/player_view/view/`（`state` 留字段与常量、`init` 是构造、`query` 是只读查询）、
+  `crates/app/src/ui/player_view/spectral/`（`panel` / `types` / `session` / `notice` /
+  `slider`，`mod.rs` 只剩声明与导出）、
   `crates/app/src/ui/player_view/spectral/render/`（`toolbar` / `canvas` / `sidebar` /
   `status` 各一块，格式化函数在 `labels`）、
   `crates/app/src/ui/player_view/spectral/actions/`（`analyze` / `repair` / `history` /
@@ -103,10 +106,15 @@ cargo clippy --workspace --all-targets -- -D warnings
   `crates/app/src/ui/player_view/render/song_list/`（`head` / `columns` / `rows`，
   列宽常量与表头同住 `columns`）、
   `crates/app/src/ui/player_view/editor/`（`panel` 留状态、`waveform` / `render` /
-  `export` / `dialog` 各一块）。
+  `export` / `dialog` 各一块）、
+  `crates/app/src/ui/player_view/convert/`（`job` / `panel` / `actions` / `render` / `dialog`）、
+  `crates/app/src/ui/player_view/timeline/clip_row/`（`row` 接线、`drag` / `fade` /
+  `label` 各一块）、`crates/app/src/ui/player_view/tests/rows/`（按主题拆成 `render` /
+  `order` / `menu` / `search` / `sort`；每个测试文件都要 `use core::prelude::v1::test;`
+  把 std 的 `#[test]` 拿回来，否则 `#[gpui_kit::test]` 会自我递归）。
   `crates/app/src/ui/player_view/mixer/` 同理：动作在 `actions`、回读显示在
   `auto_values`、参数表在 `param_field`。
-  新增逻辑放对应子模块，不要再往 `view.rs`、`plan.rs`、`mixdown.rs` 里堆。
+  新增逻辑放对应子模块，不要再往 `view/state.rs`、`plan.rs`、`mixdown.rs` 里堆。
 - 统计行数别用 `Get-Content | Measure-Object -Line`（PowerShell 下会少数）：
   `[System.IO.File]::ReadAllLines($p).Length` 或 `wc -l` 才准。
 - 拆分沿用现有布局（参考 `crates/app/src/ui/mod.rs`、`crates/audio/src/decode/mod.rs`）：
