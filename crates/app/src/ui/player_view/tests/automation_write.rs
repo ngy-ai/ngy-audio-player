@@ -5,7 +5,7 @@
 
 use gpui_kit::{AppContext, TestAppContext};
 
-use ngy_daw::automation::PARAM_GAIN;
+use ngy_daw::automation::{PARAM_GAIN, PARAM_PAN};
 use ngy_daw::engine::WritePoint;
 use ngy_daw::project::{AutomationMode, AutomationPoint, ParamTarget};
 use ngy_daw::time::seconds_to_frames;
@@ -133,6 +133,70 @@ fn writing_over_a_range_keeps_the_curve_outside_it(cx: &mut TestAppContext) {
                 (points[1].value, points[2].value, points[3].value),
                 (-6.0, -3.0, -1.0),
                 "区间内要按录到的值走"
+            );
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn write_mode_records_every_write_lane_in_one_take(cx: &mut TestAppContext) {
+    let (handle, view) = window_with_view(cx);
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |this, cx| {
+            let rate = this.project.sample_rate;
+            let gain = write_lane(this);
+            let track = this.project.tracks[0].id;
+            let pan = this
+                .project
+                .add_automation(ParamTarget::track_param(track, PARAM_PAN));
+            this.project.automation[1].mode = AutomationMode::Write;
+            // 第三条是只读：不该被拉进这一趟。
+            let other = this.project.add_track("B");
+            let quiet = this
+                .project
+                .add_automation(ParamTarget::track_param(other, PARAM_GAIN));
+            this.project.automation[2].mode = AutomationMode::Read;
+
+            this.begin_automatic_write();
+            let session = this.automation_write.as_ref().expect("写模式要起录");
+            assert_eq!(session.kind, WriteKind::Automatic);
+            assert_eq!(session.lanes, vec![gain, pan], "只拉写曲线，只读的不碰");
+            assert!(!session.lanes.contains(&quiet), "只读曲线不该进这一趟");
+
+            // 两条曲线的点在同一批里并进工程，只压一步撤销。
+            let undo_before = this.undo.len();
+            this.merge_write_points(
+                vec![
+                    recorded(gain, rate, 1.0, -10.0),
+                    recorded(pan, rate, 1.0, 0.4),
+                ],
+                cx,
+            );
+            assert_eq!(this.undo.len(), undo_before + 1, "一趟只压一步撤销");
+            assert_eq!(
+                this.project.automation[0].points.len(),
+                3,
+                "增益曲线：原有两点 + 录到一点"
+            );
+            assert_eq!(
+                this.project.automation[1].points.len(),
+                1,
+                "声像曲线也录到了"
+            );
+            assert!(
+                this.project.automation[2].points.is_empty(),
+                "只读曲线不该被写"
+            );
+
+            // 会话已经在录，再叫一次不该重开。
+            this.begin_automatic_write();
+            assert_eq!(
+                this.automation_write
+                    .as_ref()
+                    .map(|session| session.lanes.len()),
+                Some(2),
+                "同一趟会话里不该重复起录"
             );
         });
     })

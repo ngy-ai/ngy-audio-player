@@ -15,9 +15,11 @@ use super::view::PlayerView;
 
 /// 一次录制。
 ///
-/// 同一时刻只录一条曲线：两条同时录的话，「撤销一步」退到哪里就说不清了。
+/// 同一时刻只有一趟会话：触摸和写模式同时起笔的话，「撤销一步」退到哪里就说不清了。
+/// 一趟可以带多条曲线（写模式就是所有写曲线一起录），撤销仍按整趟退回。
 pub(super) struct WriteSession {
-    pub(super) lane: u64,
+    /// 这一趟要录的曲线。触摸 / 锁存只有一条；写模式是「所有写曲线一起录」。
+    pub(super) lanes: Vec<u64>,
     /// 开录前的工程快照。第一次把点并进工程时才压进撤销栈——
     /// 拖了一下又没真的改值，不该白留一步历史。
     pub(super) before: Project,
@@ -121,7 +123,7 @@ impl PlayerView {
             && self
                 .automation_write
                 .as_ref()
-                .is_some_and(|session| session.lane == lane)
+                .is_some_and(|session| session.lanes.contains(&lane))
         {
             self.finish_automation_write(cx);
         }
@@ -169,7 +171,7 @@ impl PlayerView {
             && self
                 .automation_write
                 .as_ref()
-                .is_some_and(|session| session.lane == lane_id)
+                .is_some_and(|session| session.lanes.contains(&lane_id))
         {
             self.finish_automation_write(cx);
         }
@@ -238,8 +240,8 @@ impl PlayerView {
         // 已经在录同一条曲线（写模式的自动会话）：拖推子只是改值，不重开一段，
         // 否则撤销栈会被「每按一次推子」切成好几段。
         if let Some(session) = &self.automation_write
-            && session.lane == lane
             && session.armed
+            && session.lanes.contains(&lane)
         {
             return;
         }
@@ -249,17 +251,45 @@ impl PlayerView {
             // 触摸，以及任何想不到的模式：按触摸处理，松手就收笔最保守。
             _ => WriteKind::Touch,
         };
+        self.begin_write(vec![lane], kind);
+    }
+
+    /// 写模式：把所有「写」曲线一起开录。
+    ///
+    /// 一次一趟会话、但可以带多条曲线：混音线程本来就按 lane 分点记录下来，
+    /// 轮流录只会让用户看到「后面几条要等前一条收笔」这种没道理的行为。
+    pub(super) fn begin_automatic_write(&mut self) {
+        if self.automation_write.is_some() {
+            return;
+        }
+        let lanes: Vec<u64> = self
+            .project
+            .automation
+            .iter()
+            .filter(|lane| lane.mode == AutomationMode::Write)
+            .map(|lane| lane.id)
+            .collect();
+        if lanes.is_empty() {
+            return;
+        }
+        self.begin_write(lanes, WriteKind::Automatic);
+    }
+
+    fn begin_write(&mut self, lanes: Vec<u64>, kind: WriteKind) {
+        if lanes.is_empty() {
+            return;
+        }
         // 开录前抓快照：撤销要退回整段录制，而不是退一个点。
         let before = self.project.clone();
         self.automation_write = Some(WriteSession {
-            lane,
+            lanes: lanes.clone(),
             before,
             committed: false,
             kind,
             armed: true,
         });
         if let Some(engine) = &self.daw {
-            engine.set_automation_write(vec![lane]);
+            engine.set_automation_write(lanes);
         }
         self.daw_notice = Some(("正在写入自动化".into(), Instant::now()));
     }
@@ -273,18 +303,20 @@ impl PlayerView {
             return;
         }
         session.armed = false;
-        let lane = session.lane;
+        let lanes = session.lanes.clone();
         self.poll_automation_writes(cx);
         if let Some(engine) = &self.daw {
             engine.set_automation_write(Vec::new());
         }
         // 录到几个点如实说出来：没有曲线视图（A2-4）时，这是用户唯一的确认。
-        let points = self
+        // 一趟可能录了好几条曲线，点数是它们加起来的。
+        let points: usize = self
             .project
             .automation
             .iter()
-            .find(|item| item.id == lane)
-            .map_or(0, |item| item.points.len());
+            .filter(|item| lanes.contains(&item.id))
+            .map(|item| item.points.len())
+            .sum();
         self.daw_notice = Some((format!("自动化写入结束：{points} 个点"), Instant::now()));
         cx.notify();
     }
@@ -326,29 +358,20 @@ impl PlayerView {
 
         // 播放停了、或者用户把模式切走了，就收笔。触摸会话本来由松手收，
         // 这条规则顺手兜住「松手之前就停了播放」的情况。
-        let stale = self
-            .automation_write
-            .as_ref()
-            .is_some_and(|session| !playing || self.lane_mode(session.lane) != session.kind.mode());
+        let stale = self.automation_write.as_ref().is_some_and(|session| {
+            !playing
+                || session
+                    .lanes
+                    .iter()
+                    .any(|lane| self.lane_mode(*lane) != session.kind.mode())
+        });
         if stale {
             self.finish_automation_write(cx);
         }
 
-        // 写模式：播放中一直录，不用拖推子。
-        //
-        // 一次只录一条（`WriteSession` 只带一个 lane）：多条写模式曲线同时存在时，
-        // 先录第一条，收笔后再轮到下一条。真要同时录多条，得把会话扩成一组，
-        // 那是另一件事。
-        if playing && self.automation_write.is_none() {
-            let lane = self
-                .project
-                .automation
-                .iter()
-                .find(|lane| lane.mode == AutomationMode::Write)
-                .map(|lane| lane.id);
-            if let Some(lane) = lane {
-                self.begin_automation_write(lane);
-            }
+        // 写模式：播放中一直录，不用拖推子；几条写曲线一起录。
+        if playing {
+            self.begin_automatic_write();
         }
     }
 
