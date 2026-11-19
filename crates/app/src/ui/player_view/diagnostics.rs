@@ -25,10 +25,22 @@ impl PlayerView {
                     config.device, config.rate, config.channels, config.sample_format
                 ));
                 lines.push(format!(
-                    "输出模式：共享（跟随系统混音）· 块 {} 帧 · {:.1} ms",
+                    "输出模式：{}{} · 块 {} 帧 · {:.1} ms",
+                    config.mode.label(),
+                    match (config.buffer_ms, config.event_driven) {
+                        (Some(buffer), Some(event)) => format!(
+                            " · 设备缓冲 {buffer} ms · {}",
+                            if event { "事件驱动" } else { "轮询" }
+                        ),
+                        _ => String::new(),
+                    },
                     BLOCK_FRAMES_HINT,
                     BLOCK_FRAMES_HINT as f64 * 1000.0 / f64::from(config.rate.max(1))
                 ));
+                // 独占没打开时，原因比模式本身更重要：用户点过开关就得知道为什么没生效。
+                if let Some(note) = &config.note {
+                    lines.push(format!("输出回退：{note}"));
+                }
                 lines.push(format!(
                     "设备采样率 → 工程采样率：{} → {}{}",
                     config.rate,

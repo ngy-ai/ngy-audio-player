@@ -159,6 +159,8 @@ pub(in crate::ui::player_view) enum MenuAction {
     SpectralRepair,
     /// 重新扫描系统里的 CLAP 插件并刷新目录缓存。
     ScanPlugins,
+    /// 在共享 / 独占输出之间切换。独占失败会自动回退共享并提示原因。
+    ToggleExclusiveOutput,
     Quit,
     /// 列表行的右键菜单：删掉第 N 首（N 是列表里的真实下标）。
     RemoveTrack(usize),

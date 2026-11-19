@@ -6,6 +6,7 @@ use gpui_kit::component::slider::SliderValue;
 use gpui_kit::*;
 
 use ngy_audio_engine::engine::same_track;
+use ngy_audio_engine::output::OutputMode;
 use ngy_audio_engine::{PlaybackState, Player, output};
 
 use super::effects::restore_fx;
@@ -77,7 +78,7 @@ impl PlayerView {
         let result = if let Some(player) = self.player.as_mut() {
             player.reopen_output()
         } else {
-            Player::new().map(|player| {
+            Player::new_with_mode(self.output_mode).map(|player| {
                 self.restore_new_player(&player, cx);
                 self.player = Some(player);
             })
@@ -92,6 +93,58 @@ impl PlayerView {
                 self.device_error = Some(format!("输出设备仍不可用：{error:#}；每秒自动重试。"));
             }
         }
+    }
+
+    /// 切换输出模式，并当场按新模式重开设备。
+    ///
+    /// 位置与播放状态由引擎保留（走的是同一条 `reopen_output` 路径，与掉线恢复共用），
+    /// 所以这里不需要自己算 seek。独占打不开**不算失败**：引擎已经回退共享，
+    /// 这里只把「实际用的模式 + 为什么没用上独占」如实说出来。
+    pub(super) fn apply_output_mode(&mut self, mode: OutputMode, cx: &mut Context<Self>) {
+        let mut failures: Vec<String> = Vec::new();
+        if let Some(player) = self.player.as_mut()
+            && let Err(error) = player.set_output_mode(mode)
+        {
+            failures.push(format!("播放器：{error:#}"));
+        }
+        if let Some(engine) = self.daw.as_mut()
+            && let Err(error) = engine.set_output_mode(mode)
+        {
+            failures.push(format!("多轨引擎：{error:#}"));
+        }
+        self.seek_pending = None;
+
+        let text = if failures.is_empty() {
+            self.output_mode_notice()
+        } else {
+            format!("切换输出模式失败：{}", failures.join("；"))
+        };
+        let now = Instant::now();
+        self.notice = Some((text.clone(), now));
+        self.daw_notice = Some((text, now));
+        cx.notify();
+    }
+
+    /// 当前**实际**输出模式的一句话，回退原因照实附上。
+    fn output_mode_notice(&self) -> String {
+        let config = match (&self.daw, &self.player) {
+            (Some(engine), _) => engine.config(),
+            (None, Some(player)) => player.config(),
+            (None, None) => {
+                return format!(
+                    "输出模式：{}（没有可用的输出设备）",
+                    self.output_mode.label()
+                );
+            }
+        };
+        let mut text = format!("输出模式：{}", config.mode.label());
+        if let Some(buffer) = config.buffer_ms {
+            text.push_str(&format!(" · 设备缓冲 {buffer} ms"));
+        }
+        if let Some(note) = &config.note {
+            text.push_str(&format!(" · {note}"));
+        }
+        text
     }
 
     /// 只有启动时就没设备才走这里；正常热恢复在原 Player 内完成，不会重置随机队列。

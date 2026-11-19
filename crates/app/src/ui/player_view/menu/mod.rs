@@ -12,6 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use ngy_audio_engine::export::{BitDepth, ExportFormat};
+use ngy_audio_engine::output::OutputMode;
 use ngy_daw::engine::{CustomPreset, Normalize, RenderPreset};
 
 use crate::shell;
@@ -335,6 +336,15 @@ impl PlayerView {
             MenuAction::WaveformEditor => self.open_editor_dialog(window, cx),
             MenuAction::SpectralRepair => self.open_spectral(window, cx),
             MenuAction::ScanPlugins => self.scan_plugins(cx),
+            MenuAction::ToggleExclusiveOutput => {
+                let next = match self.output_mode {
+                    OutputMode::Shared => OutputMode::Exclusive,
+                    OutputMode::Exclusive => OutputMode::Shared,
+                };
+                self.output_mode = next;
+                write_setting("output.exclusive", next.to_setting());
+                self.apply_output_mode(next, cx);
+            }
             MenuAction::RemoveTrack(index) => self.remove_track(index, cx),
             MenuAction::RevealTrack(index) => self.reveal_track(index, cx),
             MenuAction::DeleteTrackFile(index) => self.confirm_delete_track_file(index, window, cx),

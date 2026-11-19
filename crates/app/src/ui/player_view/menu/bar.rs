@@ -3,6 +3,8 @@
 
 use super::*;
 
+use ngy_audio_engine::output::OutputMode;
+
 use super::super::ab_loop::AbPoint;
 
 impl PlayerView {
@@ -402,6 +404,7 @@ impl PlayerView {
         });
 
         let settings_view = view;
+        let exclusive_output = self.output_mode == OutputMode::Exclusive;
         let settings_menu = top("menu-settings-button", "设置").dropdown_menu(move |menu, _, _| {
             menu.item(menu_item(
                 &settings_view,
@@ -432,6 +435,18 @@ impl PlayerView {
                 "启动时自动维护关联",
                 None,
                 auto_maintain,
+            ))
+            .separator()
+            .item(menu_item(
+                &settings_view,
+                MenuAction::ToggleExclusiveOutput,
+                if exclusive_output {
+                    "独占输出：开（设备被本程序独占）"
+                } else {
+                    "独占输出：关（跟随系统混音）"
+                },
+                None,
+                exclusive_output,
             ))
             .separator()
             .item(menu_item(

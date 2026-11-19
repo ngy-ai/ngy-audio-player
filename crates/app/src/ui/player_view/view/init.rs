@@ -9,6 +9,7 @@ use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 
 use ngy_audio_engine::Player;
+use ngy_audio_engine::output::OutputMode;
 use ngy_daw::project::Project;
 use ngy_daw::time::frames_to_seconds;
 
@@ -31,8 +32,14 @@ use super::state::{PlayerView, SPECTRUM_BANDS, TICK};
 
 impl PlayerView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // 输出模式先读设置：开设备的时候就要知道要不要试独占。
+        let output_mode = OutputMode::from_setting(
+            read_setting("output.exclusive")
+                .unwrap_or_else(|| OutputMode::Shared.to_setting().to_string())
+                .as_str(),
+        );
         // 没有声卡也要能开界面看列表、读标签，否则用户连问题在哪都看不到。
-        let (player, device_error) = match Player::new() {
+        let (player, device_error) = match Player::new_with_mode(output_mode) {
             Ok(player) => (Some(player), None),
             Err(error) => {
                 eprintln!("[audio] 打开输出设备失败: {error:#}");
@@ -279,6 +286,7 @@ impl PlayerView {
             stem_include_bus: timeline_export::saved_stem_bus(),
             // 吸附默认开：绝大多数拖动都该对齐，关掉要走菜单。
             timeline_snap: read_setting("daw.snap").as_deref() != Some("0"),
+            output_mode,
             export_dither: timeline_export::saved_dither(),
             last_export: None,
             range_anchor: None,

@@ -14,6 +14,7 @@ use gpui_kit::*;
 
 use ngy_audio_engine::export::BitDepth;
 use ngy_audio_engine::meta::TrackMeta;
+use ngy_audio_engine::output::OutputMode;
 use ngy_audio_engine::spectral::EditSet;
 use ngy_audio_engine::{Player, Snapshot};
 use ngy_daw::engine::{DawEngine, Dither, Normalize, RenderPreset};
@@ -209,6 +210,9 @@ pub struct PlayerView {
     pub(in crate::ui::player_view) stem_include_bus: bool,
     /// 时间线上拖动片段时是否吸附到标记 / 片段边界 / 播放头 / 整秒。
     pub(in crate::ui::player_view) timeline_snap: bool,
+    /// 请求的输出模式（独占 / 共享）。实际用的模式看引擎的 `config().mode`：
+    /// 独占打不开会回退共享，界面照实显示原因。
+    pub(in crate::ui::player_view) output_mode: OutputMode,
     /// 导出量化时的抖动档位。
     pub(in crate::ui::player_view) export_dither: Dither,
     /// 上一次成功导出的文件，用来「定位」。

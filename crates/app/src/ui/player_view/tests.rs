@@ -21,6 +21,7 @@ mod markers;
 mod menu;
 mod mixer;
 mod monitor;
+mod output_mode;
 mod playback;
 mod playlists;
 mod playqueue;

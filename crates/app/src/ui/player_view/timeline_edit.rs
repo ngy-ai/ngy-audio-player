@@ -163,14 +163,19 @@ impl PlayerView {
         if self.daw.is_some() {
             return;
         }
-        match DawEngine::new(self.project.sample_rate) {
+        match DawEngine::new_with_mode(self.project.sample_rate, self.output_mode) {
             Ok(engine) => {
                 engine.set_project(self.project.clone());
                 if self.loop_selection {
                     engine.set_loop(self.export_range);
                 }
+                // 独占没打开时如实提示：用户点过开关，就该知道实际用的哪种模式。
+                self.daw_notice = engine
+                    .config()
+                    .note
+                    .clone()
+                    .map(|note| (note, Instant::now()));
                 self.daw = Some(engine);
-                self.daw_notice = None;
             }
             Err(error) => {
                 self.daw_notice = Some((format!("打开音频输出失败：{error:#}"), Instant::now()));
