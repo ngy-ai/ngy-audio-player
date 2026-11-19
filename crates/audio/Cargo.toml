@@ -34,3 +34,16 @@ encoding_rs = "0.8"
 # 频谱分析与重建：纯 Rust，已经在依赖树里（界面的频谱条也在用）。
 # 它属于内核而不是界面 —— 修复必须在没有窗口的环境下可测。
 rustfft = "6"
+
+# 独占输出（X7-1，见 `docs/adr/0010-exclusive-output.md`）：cpal 只做共享模式，
+# WASAPI 独占要自己开流。这里的 `windows` 已在依赖树里（cpal 与界面都在用），
+# 按目标平台条件编译，不新增要三平台打包的原生产物。
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+] }

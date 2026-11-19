@@ -13,7 +13,7 @@ use ringbuf::HeapRb;
 use crate::state::Shared;
 
 use super::core::RenderCore;
-use super::{OutputConfig, OutputConsumer, OutputProducer};
+use super::{OutputConfig, OutputConsumer, OutputMode, OutputProducer};
 
 /// 环形缓冲能存多少秒。2 秒足够吸收解码抖动，又不会让 seek 之后拖太久。
 const BUFFER_SECONDS: f32 = 2.0;
@@ -71,6 +71,10 @@ pub(super) fn open(
             rate,
             channels,
             sample_format: format!("{sample_format:?}"),
+            mode: OutputMode::Shared,
+            note: None,
+            buffer_ms: None,
+            event_driven: None,
         },
         producer,
     ))

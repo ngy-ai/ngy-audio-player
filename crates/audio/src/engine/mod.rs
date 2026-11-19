@@ -15,7 +15,7 @@ use anyhow::Context;
 
 use crate::decode;
 use crate::meta::TrackMeta;
-use crate::output::{self, OutputConfig, OutputProducer};
+use crate::output::{self, OutputConfig, OutputMode, OutputProducer, OutputStream};
 use crate::state::{PlaybackState, QueueMode, Shared, Snapshot};
 
 mod queue;
@@ -62,16 +62,24 @@ pub(super) enum Command {
 pub struct Player {
     shared: Arc<Shared>,
     command_tx: Sender<Command>,
-    /// cpal 的 stream 必须在整个播放期间存活，drop 即停声。
-    _stream: cpal::Stream,
+    /// 输出流必须在整个播放期间存活，drop 即停声。
+    /// `None` 只在「正在换设备」的一瞬间存在：独占要求旧流先放掉。
+    _stream: Option<OutputStream>,
+    /// 请求的输出模式。独占打不开时会回退共享，实际模式看 `config().mode`。
+    mode: OutputMode,
     config: OutputConfig,
 }
 
 impl Player {
-    /// 打开默认输出设备并启动解码线程。
+    /// 打开默认输出设备（共享模式）并启动解码线程。
     pub fn new() -> anyhow::Result<Self> {
+        Self::new_with_mode(OutputMode::Shared)
+    }
+
+    /// 按指定输出模式打开设备。独占失败会自动回退共享，原因在 `config().note`。
+    pub fn new_with_mode(mode: OutputMode) -> anyhow::Result<Self> {
         let shared = Arc::new(Shared::new("默认设备".into()));
-        let (stream, config, producer) = output::open(&shared)?;
+        let (stream, config, producer) = output::open_with(&shared, mode)?;
         shared.set_device(config.rate, config.channels, config.device.clone());
 
         let (command_tx, command_rx) = channel();
@@ -85,7 +93,8 @@ impl Player {
         Ok(Self {
             shared,
             command_tx,
-            _stream: stream,
+            _stream: Some(stream),
+            mode,
             config,
         })
     }
@@ -94,8 +103,21 @@ impl Player {
         &self.config
     }
 
+    /// 请求的输出模式（可能因独占失败而回退；实际模式看 `config().mode`）。
+    pub fn output_mode(&self) -> OutputMode {
+        self.mode
+    }
+
     pub fn take_output_error(&self) -> Option<String> {
         self.shared.take_output_error()
+    }
+
+    /// 切换输出模式：按新模式重开设备，位置与播放状态都保留。
+    ///
+    /// 独占打不开不会报错 —— 会回退共享并在 `config().note` 里说明，界面照实显示。
+    pub fn set_output_mode(&mut self, mode: OutputMode) -> anyhow::Result<()> {
+        self.mode = mode;
+        self.reopen_output()
     }
 
     /// 重开默认输出设备，保留队列、效果参数和当前位置；是否继续播放由故障前状态决定。
@@ -109,7 +131,10 @@ impl Player {
         self.shared
             .paused
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        let (stream, config, producer) = match output::open(&self.shared) {
+        // 先放掉旧流再开新的：独占模式下同一个设备容不下两条流，
+        // 旧流还活着时新流会拿到「设备被占用」，界面就会看到一次假掉线。
+        self._stream = None;
+        let (stream, config, producer) = match output::open_with(&self.shared, self.mode) {
             Ok(opened) => opened,
             Err(error) => {
                 self.shared
@@ -132,7 +157,7 @@ impl Player {
                 .store(!resume, std::sync::atomic::Ordering::Relaxed);
             return Err(anyhow::anyhow!("解码线程已经退出，无法恢复输出：{error}"));
         }
-        self._stream = stream;
+        self._stream = Some(stream);
         self.config = config;
         Ok(())
     }

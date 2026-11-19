@@ -4553,6 +4553,7 @@ dependencies = [
  "rubato",
  "rustfft",
  "symphonia",
+ "windows 0.62.2",
 ]
 
 [[package]]

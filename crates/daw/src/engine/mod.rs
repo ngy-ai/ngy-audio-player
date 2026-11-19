@@ -35,7 +35,7 @@ use anyhow::{Context, bail};
 use ringbuf::traits::Consumer as _;
 
 use ngy_audio_engine::input::{self, InputProducer};
-use ngy_audio_engine::output::{self, OutputConfig, OutputProducer};
+use ngy_audio_engine::output::{self, OutputConfig, OutputMode, OutputProducer, OutputStream};
 use ngy_audio_engine::state::Shared;
 
 use crate::project::Project;
@@ -133,8 +133,11 @@ pub struct DawEngine {
     meters: Arc<MeterBank>,
     /// 自动化这一块真正生效的值。同样是混音线程写、界面读。
     readback: Arc<AutoReadback>,
-    /// cpal 的 stream 必须在整个播放期间存活，drop 即停声。
-    _stream: cpal::Stream,
+    /// 输出流必须在整个播放期间存活，drop 即停声。
+    /// `None` 只在「正在换设备」的一瞬间存在：独占要求旧流先放掉。
+    _stream: Option<OutputStream>,
+    /// 请求的输出模式。独占打不开会回退共享，实际模式看 `config().mode`。
+    mode: OutputMode,
     config: OutputConfig,
     project_rate: u32,
     /// 自动化录制点。混音线程写、UI 线程读，中间是无锁环形队列。
@@ -153,13 +156,18 @@ pub struct DawEngine {
 }
 
 impl DawEngine {
-    /// 打开默认输出设备并启动混音线程。
+    /// 打开默认输出设备（共享模式）并启动混音线程。
     ///
     /// `project_rate` 是工程的采样率；设备和它不一致时，总线上再做一次整体重采样。
     pub fn new(project_rate: u32) -> anyhow::Result<Self> {
+        Self::new_with_mode(project_rate, OutputMode::Shared)
+    }
+
+    /// 按指定输出模式打开设备。独占失败会自动回退共享，原因在 `config().note`。
+    pub fn new_with_mode(project_rate: u32, mode: OutputMode) -> anyhow::Result<Self> {
         let project_rate = project_rate.max(1);
         let shared = Arc::new(Shared::new("默认设备".into()));
-        let (stream, config, producer) = output::open(&shared)?;
+        let (stream, config, producer) = output::open_with(&shared, mode)?;
         shared.set_device(config.rate, config.channels, config.device.clone());
         // 没播放之前别让回调空转消费：先暂停，等第一次 Play 再打开。
         shared.paused.store(true, Ordering::Relaxed);
@@ -206,7 +214,8 @@ impl DawEngine {
             params,
             meters,
             readback,
-            _stream: stream,
+            _stream: Some(stream),
+            mode,
             config,
             project_rate,
             writes,
@@ -223,8 +232,21 @@ impl DawEngine {
         &self.config
     }
 
+    /// 请求的输出模式（可能因独占失败而回退；实际模式看 `config().mode`）。
+    pub fn output_mode(&self) -> OutputMode {
+        self.mode
+    }
+
     pub fn take_output_error(&self) -> Option<String> {
         self.shared.take_output_error()
+    }
+
+    /// 切换输出模式：按新模式重开设备，位置与播放状态都保留。
+    ///
+    /// 独占打不开不会报错 —— 会回退共享并在 `config().note` 里说明。
+    pub fn set_output_mode(&mut self, mode: OutputMode) -> anyhow::Result<()> {
+        self.mode = mode;
+        self.reopen_output()
     }
 
     /// 重开默认输出设备，保留工程、循环区间、播放位置和暂停 / 结束状态。
@@ -233,7 +255,10 @@ impl DawEngine {
         let resume = self.is_playing();
         let ended = self.ended();
         self.shared.paused.store(true, Ordering::Relaxed);
-        let (stream, config, producer) = match output::open(&self.shared) {
+        // 先放掉旧流再开新的：独占模式下同一个设备容不下两条流，
+        // 旧流还活着时新流会拿到「设备被占用」，界面就会看到一次假掉线。
+        self._stream = None;
+        let (stream, config, producer) = match output::open_with(&self.shared, self.mode) {
             Ok(opened) => opened,
             Err(error) => {
                 self.shared.paused.store(!resume, Ordering::Relaxed);
@@ -252,7 +277,7 @@ impl DawEngine {
             self.shared.paused.store(!resume, Ordering::Relaxed);
             return Err(anyhow::anyhow!("混音线程已经退出，无法恢复输出：{error}"));
         }
-        self._stream = stream;
+        self._stream = Some(stream);
         self.config = config;
         Ok(())
     }
