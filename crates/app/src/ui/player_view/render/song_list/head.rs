@@ -1,7 +1,8 @@
-//! 歌单信息头与它下面那排工具：平常一排（播放全部 / 搜索 / 更多），多选时换成批量操作条。
+//! 歌单信息头与它下面那排工具：平常一排（播放全部 / 搜索框 / 更多），多选时换成批量操作条。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -98,10 +99,9 @@ impl PlayerView {
             .into_any_element()
     }
 
-    /// 平常那一排：播放全部（换掉播放列表）、搜索、更多。
+    /// 平常那一排：播放全部（换掉播放列表）、搜索框、更多。
     fn render_head_tools(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let primary = theme.primary;
+        let muted_foreground = cx.theme().muted_foreground;
         let view = cx.entity().downgrade();
 
         let mut tools = h_flex().gap_2().items_center();
@@ -117,18 +117,28 @@ impl PlayerView {
                     })),
             );
         }
+        // 就地输入：过滤是随手动作，弹对话框再点「应用」多绕一步。
         tools = tools.child(
             div()
                 .id("search-tracks")
                 .test_support()
                 .child(
-                    Button::new("search-tracks-button")
-                        .ghost()
+                    Input::new(&self.search_input)
                         .small()
-                        .icon(IconName::Search)
-                        .tooltip("搜索当前歌单"),
+                        .cleanable(true)
+                        .w(px(200.0))
+                        .prefix(
+                            Icon::new(IconName::Search)
+                                .size(px(14.0))
+                                .text_color(muted_foreground),
+                        ),
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.open_search_dialog(window, cx))),
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    // Esc 把键盘还给主界面：不然空格、方向键一直被输入框吃着。
+                    if event.keystroke.key == "escape" {
+                        window.focus(&this.focus, cx);
+                    }
+                })),
         );
         // 三点菜单：整单级的动作都收这里，工具条上只留最常用的播放与搜索。
         tools = tools.child(
@@ -157,43 +167,7 @@ impl PlayerView {
             ),
         );
 
-        // 过滤生效时留一个能一键清掉的标记：列表里少了几首，看起来会像丢了数据。
-        if !self.query.is_empty() {
-            tools = tools.child(
-                h_flex()
-                    .id("search-filter")
-                    .test_support()
-                    .h(px(26.0))
-                    .px_2()
-                    .gap_1()
-                    .rounded_full()
-                    .items_center()
-                    .text_xs()
-                    .bg(primary.opacity(0.14))
-                    .text_color(primary)
-                    .child(
-                        div()
-                            .max_w(px(160.0))
-                            .truncate()
-                            .child(format!("搜索：{}", self.query)),
-                    )
-                    .child(
-                        div()
-                            .id("search-clear")
-                            .test_support()
-                            .size(px(16.0))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .child(Icon::new(IconName::X).size(px(12.0)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.query.clear();
-                                this.batch = None;
-                                this.refresh_view();
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
+        // 关键字就在输入框里，清空靠它自己的清除键，不再另挂一个标记。
         tools.into_any_element()
     }
 

@@ -1,7 +1,7 @@
-//! 命名对话框与歌单内搜索框。
+//! 命名对话框：新建歌单、给歌单改名。
 //!
-//! 两者都走 `open_alert_dialog`：输入框的事件在 gpui-component 里没有稳定的公开
-//! 订阅面，用对话框拿「确认后的值」最稳。
+//! 走 `open_alert_dialog` 拿「确认后的值」。歌单内的搜索不走对话框，它是常驻在
+//! 歌单头部的输入框（见 `render/song_list/head.rs`）。
 
 use std::cell::Cell;
 use std::time::Instant;
@@ -20,43 +20,6 @@ pub(super) enum NameTarget {
 }
 
 impl PlayerView {
-    /// 搜索当前歌单。
-    pub(super) fn open_search_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 带着当前关键字打开：再点一次搜索能看见、也能改掉现在的过滤条件。
-        let current = self.query.clone();
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(current)
-                .placeholder("标题、艺人或专辑，留空恢复全部")
-        });
-        let view = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            alert
-                .confirm()
-                .close_button(true)
-                .title("搜索当前歌单")
-                .description("只过滤你看到的这份歌单，不改动文件。")
-                .ok_text("应用")
-                .cancel_text("取消")
-                .child(Input::new(&input))
-                .on_ok({
-                    let input = input.clone();
-                    let view = view.clone();
-                    move |_, _, cx| {
-                        let query = input.read(cx).value().to_string();
-                        if let Some(view) = view.upgrade() {
-                            view.update(cx, |this, cx| {
-                                this.query = query.trim().to_string();
-                                this.refresh_view();
-                                cx.notify();
-                            });
-                        }
-                        true
-                    }
-                })
-        });
-    }
-
     /// 打开新建 / 重命名的输入对话框。
     pub(super) fn open_name_dialog(
         &mut self,

@@ -36,6 +36,16 @@ impl Render for PlayerView {
             .text_color(foreground)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // 焦点在歌单头的搜索框里时键盘归它：否则搜 "new" 会顺手切歌、
+                // 退格会移出曲目。Esc 由搜索框自己把焦点还回来。
+                if this
+                    .search_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+                {
+                    return;
+                }
                 // 全仓库只有这一个键盘入口：把 gpui 的修饰键归一化成四个 bool，
                 // 剩下的交给键位表。改键、恢复默认、导入都在 `keymap` 模块里。
                 let modifiers = &event.keystroke.modifiers;

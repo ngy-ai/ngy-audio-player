@@ -66,7 +66,7 @@ impl PlayerView {
                         .p_6()
                         .text_xs()
                         .text_color(muted_foreground)
-                        .child("没有匹配的曲目。换个关键字，或者点上面的搜索标记清掉过滤。"),
+                        .child("没有匹配的曲目。换个关键字，或者清空上面的搜索框。"),
                 )
                 .into_any_element();
         }

@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::*;
 
@@ -111,6 +112,8 @@ pub struct PlayerView {
     pub(in crate::ui::player_view) now_playing_open: bool,
     /// 列表内搜索的关键字。空表示不过滤。
     pub(in crate::ui::player_view) query: String,
+    /// 歌单头部常驻的搜索框。改动即时写回 `query`，不经对话框。
+    pub(in crate::ui::player_view) search_input: Entity<InputState>,
     pub(in crate::ui::player_view) has_ffmpeg: bool,
     pub(in crate::ui::player_view) dark: bool,
     /// 一次性提示（例如「这个格式需要 ffmpeg」），过几秒自动消失。

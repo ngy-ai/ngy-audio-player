@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 
@@ -141,6 +142,23 @@ impl PlayerView {
         )
         .detach();
 
+        // 搜索框常驻在歌单头部：边输边过滤，比弹对话框少一次「应用」。
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索标题、艺人或专辑"));
+        cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            let query = input.read(cx).value().trim().to_string();
+            if query == this.query {
+                return;
+            }
+            this.query = query;
+            this.refresh_view();
+            cx.notify();
+        })
+        .detach();
+
         cx.subscribe_in(&volume, window, |this, _, event: &SliderEvent, _, cx| {
             let value = match event {
                 SliderEvent::Change(value) | SliderEvent::Release(value) => value_value(value),
@@ -201,6 +219,7 @@ impl PlayerView {
             snapshot: None,
             progress,
             volume,
+            search_input,
             scrubbing: false,
             seek_pending: None,
             spectrum: Spectrum::new(SPECTRUM_BANDS),

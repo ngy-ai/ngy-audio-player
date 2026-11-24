@@ -50,17 +50,35 @@ fn searching_filters_rows_and_clearing_restores_them(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("track:2").is_some(), "没过滤时三行都在");
+        assert!(
+            window.try_find("search-tracks").is_some(),
+            "歌单头上应当有常驻的搜索框"
+        );
     })
     .unwrap();
 
     let view = slot.borrow().clone().expect("视图没有建出来");
 
+    // 就地输入：点一下搜索框、敲关键字，不用再点「应用」。
+    // 关键字是走 Change 事件回写的，事件在一轮更新结束才派发，所以断言要放到下一轮。
     cx.update_window(handle.into(), |_, window, cx| {
-        view.update(cx, |view, cx| {
-            view.query = "周杰伦".into();
-            view.refresh_view();
-            cx.notify();
-        });
+        window.click("search-tracks", cx);
+        // 键盘焦点确实落在搜索框里：主界面的快捷键就是靠这一点让开的。
+        let focused = view
+            .read(cx)
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        assert!(focused, "点搜索框之后键盘焦点应当在输入框里");
+        window.input("周杰伦", cx);
+    })
+    .unwrap();
+
+    let query = cx.update(|app| view.read(app).query.clone());
+    assert_eq!(query, "周杰伦", "敲进搜索框的字应当写回关键字");
+
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("track:0").is_some());
         assert!(
@@ -79,8 +97,9 @@ fn searching_filters_rows_and_clearing_restores_them(cx: &mut TestAppContext) {
     );
 
     cx.update_window(handle.into(), |_, window, cx| {
-        window.click("search-clear", cx);
-        window.render_frame(cx);
+        for _ in 0..3 {
+            window.press("backspace", cx);
+        }
     })
     .unwrap();
 
@@ -88,6 +107,6 @@ fn searching_filters_rows_and_clearing_restores_them(cx: &mut TestAppContext) {
         let view = view.read(app);
         (view.query.clone(), view.visible_tracks().len())
     });
-    assert!(state.0.is_empty(), "点标记应当清掉关键字");
+    assert!(state.0.is_empty(), "删掉关键字应当清掉过滤");
     assert_eq!(state.1, 3, "清掉之后三首都要回来");
 }
