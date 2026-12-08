@@ -38,6 +38,10 @@ pub(super) const WIDTH_KEY: &str = "desktop-lyrics.width";
 pub(super) const HEIGHT_KEY: &str = "desktop-lyrics.height";
 /// 底板颜色：半透明深色（`0xRRGGBBAA`）。鼠标移上来才铺，平时透明。
 const BACKDROP: u32 = 0x1010_14B4;
+/// 描边色：半透明黑。平时没有底板，白字压在浅色壁纸上全靠它勾出轮廓。
+const STROKE: u32 = 0x0000_0099;
+/// 描边偏移（逻辑像素）。一个像素就够，再多会糊成一团。
+const STROKE_SHIFT: f32 = 1.0;
 
 /// 拖右下角调整大小时的起点：按下那一刻的鼠标位置与窗口尺寸。
 struct Resizing {
@@ -283,23 +287,59 @@ impl DesktopLyrics {
             .when(align == LyricAlign::Left, |this| this.items_start())
             .when(align == LyricAlign::Center, |this| this.items_center())
             .when(align == LyricAlign::Right, |this| this.items_end())
-            .child(
-                div()
-                    .text_size(current_size)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(current_color)
-                    .child(current),
-            )
+            .child(stroked_text(
+                current,
+                current_size,
+                FontWeight::SEMIBOLD,
+                current_color,
+            ))
             .when(!next.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_size(next_size)
-                        .text_color(next_color)
-                        .child(next),
-                )
+                this.child(stroked_text(
+                    next.clone(),
+                    next_size,
+                    FontWeight::NORMAL,
+                    next_color,
+                ))
             })
             .into_any_element()
     }
+}
+
+/// 带描边的歌词。平时底板是透明的，白字压在浅色壁纸上会糊在一起；
+/// gpui 没有文字描边，只能把同样的字按四个方向各画一遍垫在主字下面。
+///
+/// 偏移层用绝对定位：不参与布局，主字撑多高就多高，对齐仍由外层决定。
+fn stroked_text(text: String, size: Pixels, weight: FontWeight, color: Hsla) -> AnyElement {
+    let mut layers: Vec<AnyElement> = Vec::new();
+    for (dx, dy) in [
+        (-STROKE_SHIFT, 0.0),
+        (STROKE_SHIFT, 0.0),
+        (0.0, -STROKE_SHIFT),
+        (0.0, STROKE_SHIFT),
+    ] {
+        layers.push(
+            div()
+                .absolute()
+                .left(px(dx))
+                .top(px(dy))
+                .text_size(size)
+                .font_weight(weight)
+                .text_color(rgba(STROKE))
+                .child(text.clone())
+                .into_any_element(),
+        );
+    }
+    div()
+        .relative()
+        .children(layers)
+        .child(
+            div()
+                .text_size(size)
+                .font_weight(weight)
+                .text_color(color)
+                .child(text),
+        )
+        .into_any_element()
 }
 
 impl Render for DesktopLyrics {
