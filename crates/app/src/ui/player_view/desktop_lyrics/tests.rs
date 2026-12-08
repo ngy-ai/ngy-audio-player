@@ -6,6 +6,7 @@ use std::time::Duration;
 use ngy_audio_engine::meta::TrackMeta;
 
 use super::super::lyrics::{LyricLine, Lyrics};
+use super::config::{LyricAlign, Palette};
 use super::view::{DEFAULT_HEIGHT, DEFAULT_WIDTH, MAX_HEIGHT, MIN_WIDTH};
 use super::window::{lines_for, size_or_default};
 
@@ -59,6 +60,30 @@ fn intro_shows_the_first_line_as_next() {
 fn blank_line_keeps_a_placeholder() {
     let lyrics = lyrics_of(&[(2, ""), (5, "第二句")]);
     assert_eq!(lines_for(Some(&lyrics), Some(0), None).0, "♪");
+}
+
+#[test]
+fn config_keys_round_trip_and_reject_junk() {
+    // 设置文件里存的是 key，读回来必须还是同一项。
+    for align in LyricAlign::ALL {
+        assert_eq!(LyricAlign::from_key(align.key()), Some(*align));
+    }
+    // 手改坏的、旧版本留下的值都当作没设过。
+    assert_eq!(LyricAlign::from_key("斜着"), None);
+
+    for palette in Palette::ALL {
+        assert_eq!(Palette::from_key(palette.key()), Some(*palette));
+    }
+    assert_eq!(Palette::from_key("彩虹"), None);
+}
+
+#[test]
+fn palette_keeps_the_next_line_dim() {
+    // 下一句要比当前句暗，否则两行歌词抢注意力。
+    for palette in Palette::ALL {
+        let (current, next) = palette.colors();
+        assert!(next.a < current.a, "{:?} 的下一句没有比当前句更暗", palette);
+    }
 }
 
 #[test]

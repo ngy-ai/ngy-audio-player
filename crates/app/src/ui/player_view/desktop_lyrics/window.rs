@@ -12,13 +12,13 @@ use ngy_audio_engine::meta::TrackMeta;
 use super::super::lyrics::Lyrics;
 use super::super::settings::read_setting;
 use super::super::view::PlayerView;
+use super::config;
+use super::topmost::{WINDOW_TITLE, apply_topmost};
 use super::view::{
     DEFAULT_HEIGHT, DEFAULT_SCALE, DEFAULT_WIDTH, DesktopLyrics, HEIGHT_KEY, MAX_SCALE, MIN_SCALE,
     SCALE_KEY, WIDTH_KEY, clamp_size,
 };
 
-/// 窗口没有边框，标题只给系统与调试看。
-const TITLE: &str = "声波 · 桌面歌词";
 /// 距屏幕底边的留白：压在任务栏上面一点，不跟它打架。
 const BOTTOM_GAP: f32 = 96.0;
 
@@ -35,11 +35,12 @@ impl PlayerView {
         }
         let (current, next) = self.desktop_lyrics_lines();
         let scale = desktop_lyrics_scale();
+        let settings = config::read();
         let owner = cx.entity().downgrade();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(desktop_lyrics_bounds(cx))),
             titlebar: Some(TitlebarOptions {
-                title: Some(TITLE.into()),
+                title: Some(WINDOW_TITLE.into()),
                 // 自绘：不要系统标题栏，整块窗口都归歌词。
                 appears_transparent: true,
                 traffic_light_position: None,
@@ -56,7 +57,7 @@ impl PlayerView {
             ..WindowOptions::default()
         };
         let opened = cx.open_window(options, move |_window, cx| {
-            cx.new(|cx| DesktopLyrics::new(owner, current, next, scale, cx))
+            cx.new(|cx| DesktopLyrics::new(owner, current, next, scale, settings, cx))
         });
         let handle = match opened {
             Ok(handle) => handle,
@@ -67,6 +68,10 @@ impl PlayerView {
             }
         };
         self.desktop_lyrics = handle.entity(cx).ok();
+        // PopUp 窗口天生是置顶的；用户把「总在最前」关掉过，开窗后要立刻取消。
+        if !settings.topmost {
+            apply_topmost(false);
+        }
         let handle: AnyWindowHandle = handle.into();
         self.desktop_lyrics_window = Some(handle);
         // 主窗口关掉时把歌词窗一起带走：否则应用会剩一个只有歌词的窗口不肯退出。

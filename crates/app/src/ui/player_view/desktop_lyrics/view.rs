@@ -12,6 +12,7 @@ use gpui_kit::{Size, rgba, white, *};
 
 use super::super::settings::write_setting;
 use super::super::view::PlayerView;
+use super::config::{Config, LyricAlign};
 
 /// 当前句 / 下一句的基准字号。桌面歌词离眼睛远，比界面正文大一圈。
 const CURRENT_SIZE: f32 = 26.0;
@@ -59,6 +60,10 @@ pub(in crate::ui::player_view) struct DesktopLyrics {
     hovered: bool,
     /// 正在拖右下角改尺寸。`None` 表示没在拖。
     resizing: Option<Resizing>,
+    /// 总在最前、对齐方式、配色。
+    pub(super) config: Config,
+    /// 设置面板开着：这时窗口内容整个换成设置，不再画歌词。
+    pub(super) config_open: bool,
 }
 
 impl DesktopLyrics {
@@ -67,6 +72,7 @@ impl DesktopLyrics {
         current: String,
         next: String,
         scale: f32,
+        config: Config,
         _cx: &mut Context<Self>,
     ) -> Self {
         Self {
@@ -77,6 +83,8 @@ impl DesktopLyrics {
             scale,
             hovered: false,
             resizing: None,
+            config,
+            config_open: false,
         }
     }
 
@@ -184,23 +192,25 @@ impl DesktopLyrics {
             .into_any_element()
     }
 
+    /// 工具条固定在窗口底边。它不参与上面的垂直居中布局 ——
+    /// 否则改字号、换行把歌词撑高撑矮时，按钮会跟着上下跳。
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut row = h_flex()
-            .id("desktop-lyrics-toolbar")
-            .h(px(TOOLBAR_HEIGHT))
-            .w_full()
-            .gap_1()
-            .items_center()
-            .justify_center();
-        if !self.hovered {
-            return row.into_any_element();
-        }
         let lock = if self.locked {
             IconName::LockKeyhole
         } else {
             IconName::LockKeyholeOpen
         };
-        row = row
+        h_flex()
+            .id("desktop-lyrics-toolbar")
+            .test_support()
+            .absolute()
+            .bottom(px(2.0))
+            .left_0()
+            .right_0()
+            .h(px(TOOLBAR_HEIGHT))
+            .gap_1()
+            .items_center()
+            .justify_center()
             .child(tool_button(
                 cx,
                 "desktop-lyrics-lock",
@@ -237,34 +247,78 @@ impl DesktopLyrics {
                     }
                     window.remove_window();
                 },
-            ));
-        row.into_any_element()
+            ))
+            .child(tool_button(
+                cx,
+                "desktop-lyrics-config",
+                icon(IconName::Settings),
+                |this, _, _, cx| {
+                    this.config_open = true;
+                    cx.notify();
+                },
+            ))
+            .into_any_element()
+    }
+
+    /// 两行歌词。对齐方式只影响这里，工具条和缩放手柄不动。
+    fn render_lyrics(&self) -> AnyElement {
+        let current_size = px(CURRENT_SIZE * self.scale);
+        let next_size = px(NEXT_SIZE * self.scale);
+        let (current_color, next_color) = self.config.palette.colors();
+        let locked = self.locked;
+        let current = self.current.clone();
+        let next = self.next.clone();
+        let align = self.config.align;
+
+        v_flex()
+            .id("desktop-lyrics-drag")
+            .test_support()
+            .w_full()
+            .gap_1()
+            .py_1()
+            // 锁着就不挂拖动热区：这时用户是在看词，不是挪窗口。
+            .when(!locked, |this| {
+                this.window_control_area(WindowControlArea::Drag)
+            })
+            .when(align == LyricAlign::Left, |this| this.items_start())
+            .when(align == LyricAlign::Center, |this| this.items_center())
+            .when(align == LyricAlign::Right, |this| this.items_end())
+            .child(
+                div()
+                    .text_size(current_size)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(current_color)
+                    .child(current),
+            )
+            .when(!next.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_size(next_size)
+                        .text_color(next_color)
+                        .child(next),
+                )
+            })
+            .into_any_element()
     }
 }
 
 impl Render for DesktopLyrics {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let current_size = px(CURRENT_SIZE * self.scale);
-        let next_size = px(NEXT_SIZE * self.scale);
-        let dim = white().opacity(0.7);
-        let locked = self.locked;
         let hovered = self.hovered;
-        let current = self.current.clone();
-        let next = self.next.clone();
+        let config_open = self.config_open;
 
-        v_flex()
+        let root = v_flex()
             .id("desktop-lyrics")
             .test_support()
             .relative()
             .size_full()
-            .items_center()
             .justify_center()
             .px_6()
             .py_2()
             .rounded_lg()
             // 平时透明：歌词贴着桌面，不挡壁纸。鼠标移上来才铺底板，
-            // 让人看清边界，也方便点工具条和缩放手柄。
-            .when(hovered, |this| this.bg(rgba(BACKDROP)))
+            // 让人看清边界，也方便点工具条和缩放手柄。设置面板始终要底板。
+            .when(hovered || config_open, |this| this.bg(rgba(BACKDROP)))
             .text_color(white())
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 if !*hovered {
@@ -278,31 +332,19 @@ impl Render for DesktopLyrics {
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(Self::drag_resize))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_resize))
-            .child(
-                v_flex()
-                    .id("desktop-lyrics-drag")
-                    .test_support()
-                    .w_full()
-                    .items_center()
-                    .gap_1()
-                    .py_1()
-                    // 锁着就不挂拖动热区：这时用户是在看词，不是挪窗口。
-                    .when(!locked, |this| {
-                        this.window_control_area(WindowControlArea::Drag)
-                    })
-                    .child(
-                        div()
-                            .text_size(current_size)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(current),
-                    )
-                    .when(!next.is_empty(), |this| {
-                        this.child(div().text_size(next_size).text_color(dim).child(next))
-                    }),
-            )
-            .child(self.render_toolbar(cx))
-            .when(hovered, |this| this.child(self.render_resize_handle(cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_resize));
+
+        if config_open {
+            // 设置面板盖住歌词：窗口本来就小，挤在一起既看不清也不好点。
+            return root.child(self.render_config(cx)).into_any_element();
+        }
+
+        root.child(self.render_lyrics())
+            .when(hovered, |this| {
+                this.child(self.render_toolbar(cx))
+                    .child(self.render_resize_handle(cx))
+            })
+            .into_any_element()
     }
 }
 
@@ -315,7 +357,7 @@ pub(super) fn clamp_size(width: f32, height: f32) -> Size<Pixels> {
 }
 
 /// 工具条上的一个小按钮：深色底上的一点白，悬停才亮。
-fn tool_button(
+pub(super) fn tool_button(
     cx: &mut Context<DesktopLyrics>,
     id: &'static str,
     child: AnyElement,
@@ -335,7 +377,7 @@ fn tool_button(
         .into_any_element()
 }
 
-fn icon(name: IconName) -> AnyElement {
+pub(super) fn icon(name: IconName) -> AnyElement {
     Icon::new(name)
         .size(px(14.0))
         .text_color(white().opacity(0.85))
