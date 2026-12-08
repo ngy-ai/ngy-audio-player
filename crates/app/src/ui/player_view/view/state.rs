@@ -28,6 +28,7 @@ use crate::ui::spectrum::Spectrum;
 use super::super::automation_write::WriteSession;
 use super::super::collect::CollectJob;
 use super::super::convert::Job;
+use super::super::desktop_lyrics::DesktopLyrics;
 use super::super::keymap::KeyMap;
 use super::super::lyrics::Lyrics;
 use super::super::mixer::{MeterDisplay, MixerParam, MixerSliders};
@@ -89,6 +90,10 @@ pub struct PlayerView {
     pub(in crate::ui::player_view) lyrics_scroll: ScrollHandle,
     /// 歌词加载序号：异步读文件回来时用来丢弃过期的结果。
     pub(in crate::ui::player_view) lyrics_seq: u64,
+    /// 桌面歌词那个置顶小窗的内容。`None` 表示没开。
+    pub(in crate::ui::player_view) desktop_lyrics: Option<Entity<DesktopLyrics>>,
+    /// 它的窗口句柄。关窗要靠它，底栏按钮的亮灯也看它。
+    pub(in crate::ui::player_view) desktop_lyrics_window: Option<AnyWindowHandle>,
 
     /// 播放方式：随机 / 列表循环 / 单曲循环 / 顺序播放，一个按钮循环切换。
     pub(in crate::ui::player_view) play_mode: PlayMode,

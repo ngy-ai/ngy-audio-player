@@ -7,6 +7,7 @@ mod automation;
 mod automation_write;
 mod collect;
 mod convert;
+mod desktop_lyrics;
 mod diagnostics;
 mod edits;
 mod envelope;

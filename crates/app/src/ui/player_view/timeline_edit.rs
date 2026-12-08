@@ -139,6 +139,8 @@ impl PlayerView {
         }
         match mode {
             ViewMode::Timeline => {
+                // 时间线没有「当前播放的这首」，歌词窗留着只会挂住上一首的句子。
+                self.close_desktop_lyrics(cx);
                 self.ensure_daw(cx);
                 self.sync_track_sliders(window, cx);
             }

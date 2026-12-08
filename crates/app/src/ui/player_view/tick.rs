@@ -146,6 +146,8 @@ impl PlayerView {
         let lyric_line = self.lyric_line;
         self.follow_lyrics(snapshot.position);
         let lyric_moved = self.lyric_line != lyric_line;
+        // 桌面歌词是另一个窗口，主界面重绘带不动它：每拍单独推一次文字。
+        self.sync_desktop_lyrics(cx);
 
         // 进度滑块：用户没在拖的时候才跟随播放位置。
         if !self.scrubbing {

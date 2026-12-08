@@ -1,0 +1,79 @@
+//! 桌面歌词写哪两行：跟着高亮行走，没词的时候拿曲名顶上。
+
+use std::path::Path;
+use std::time::Duration;
+
+use ngy_audio_engine::meta::TrackMeta;
+
+use super::super::lyrics::{LyricLine, Lyrics};
+use super::window::lines_for;
+
+fn lyrics_of(lines: &[(u64, &str)]) -> Lyrics {
+    Lyrics::new(
+        "song.lrc".into(),
+        lines
+            .iter()
+            .map(|(seconds, text)| LyricLine {
+                time: Some(Duration::from_secs(*seconds)),
+                text: (*text).to_string(),
+            })
+            .collect(),
+    )
+}
+
+fn track(title: &str) -> TrackMeta {
+    let mut meta = TrackMeta::placeholder(Path::new("a.flac"));
+    meta.title = title.into();
+    meta
+}
+
+#[test]
+fn follows_the_highlighted_line() {
+    let lyrics = lyrics_of(&[(2, "第一句"), (5, "第二句")]);
+    assert_eq!(
+        lines_for(Some(&lyrics), Some(0), Some(&track("歌名"))),
+        ("第一句".to_string(), "第二句".to_string())
+    );
+}
+
+#[test]
+fn last_line_has_no_next() {
+    let lyrics = lyrics_of(&[(2, "第一句"), (5, "第二句")]);
+    assert_eq!(
+        lines_for(Some(&lyrics), Some(1), None),
+        ("第二句".to_string(), String::new())
+    );
+}
+
+#[test]
+fn intro_shows_the_first_line_as_next() {
+    let lyrics = lyrics_of(&[(2, "第一句"), (5, "第二句")]);
+    assert_eq!(
+        lines_for(Some(&lyrics), None, None),
+        (String::new(), "第一句".to_string())
+    );
+}
+
+#[test]
+fn blank_line_keeps_a_placeholder() {
+    let lyrics = lyrics_of(&[(2, ""), (5, "第二句")]);
+    assert_eq!(lines_for(Some(&lyrics), Some(0), None).0, "♪");
+}
+
+#[test]
+fn without_lyrics_the_title_stands_in() {
+    assert_eq!(
+        lines_for(None, None, Some(&track("歌名"))),
+        ("歌名".to_string(), "暂无歌词".to_string())
+    );
+    // 空歌词（读到了文件但一行都没裁出来）同样按「没有歌词」处理。
+    let empty = lyrics_of(&[]);
+    assert_eq!(
+        lines_for(Some(&empty), None, Some(&track("歌名"))).1,
+        "暂无歌词"
+    );
+    assert_eq!(
+        lines_for(None, None, None),
+        ("未在播放".to_string(), String::new())
+    );
+}

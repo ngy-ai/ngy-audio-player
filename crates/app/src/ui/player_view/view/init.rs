@@ -232,6 +232,8 @@ impl PlayerView {
             lyric_line: None,
             lyrics_scroll: ScrollHandle::new(),
             lyrics_seq: 0,
+            desktop_lyrics: None,
+            desktop_lyrics_window: None,
             play_mode: PlayMode::All,
             queue: Vec::new(),
             view: Vec::new(),

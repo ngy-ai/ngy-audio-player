@@ -1,0 +1,236 @@
+//! 置顶小窗里的内容：当前句、下一句，以及悬停时才露出的工具条。
+//!
+//! 拖动不做鼠标跟随：给文字块挂一块「窗口拖动热区」，Windows 会把它当成标题栏
+//! （`HTCAPTION`）交给系统处理，DPI 换算和贴边都由系统负责。代价是热区不能盖住
+//! 工具条上的按钮 —— 盖住的话点按钮也会变成拖窗口，所以工具条放在热区外面。
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
+// `gpui_kit::*` 与 `component::*` 各带一个 `white`，这里点名要 gpui 那个。
+use gpui_kit::{rgba, white, *};
+
+use super::super::settings::write_setting;
+use super::super::view::PlayerView;
+
+/// 当前句 / 下一句的基准字号。桌面歌词离眼睛远，比界面正文大一圈。
+const CURRENT_SIZE: f32 = 26.0;
+const NEXT_SIZE: f32 = 17.0;
+/// 工具条高度固定：出现 / 消失时不牵动上面两行字的位置。
+const TOOLBAR_HEIGHT: f32 = 24.0;
+/// 字号倍数的上下限与步长。太小看不清，太大会把窗口撑出屏幕。
+pub(super) const MIN_SCALE: f32 = 0.7;
+pub(super) const MAX_SCALE: f32 = 1.6;
+pub(super) const DEFAULT_SCALE: f32 = 1.0;
+const SCALE_STEP: f32 = 0.1;
+/// 字号倍数存进设置，下次开窗沿用。
+pub(super) const SCALE_KEY: &str = "desktop-lyrics.size";
+/// 底板颜色：半透明深色（`0xRRGGBBAA`）。压在任何壁纸上白字都能看清。
+const BACKDROP: u32 = 0x1010_14B4;
+
+pub(in crate::ui::player_view) struct DesktopLyrics {
+    /// 主视图。这个小窗关不掉主界面上的开关，点 ✕ 时回头把开关一起清掉。
+    owner: WeakEntity<PlayerView>,
+    /// 当前这一句。前奏时是空的：只亮下一句，用户也知道有词。
+    current: String,
+    /// 下一句，没有就留空（最后一句之后不再显示东西）。
+    next: String,
+    /// 锁住：不再挂拖动热区，看词时手一抖不会把窗口挪走。
+    locked: bool,
+    /// 字号倍数，`1.0` 是基准字号。
+    scale: f32,
+    /// 鼠标在窗口里：工具条只在这时候出现，平时只剩歌词。
+    hovered: bool,
+}
+
+impl DesktopLyrics {
+    pub(super) fn new(
+        owner: WeakEntity<PlayerView>,
+        current: String,
+        next: String,
+        scale: f32,
+        _cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            owner,
+            current,
+            next,
+            locked: false,
+            scale,
+            hovered: false,
+        }
+    }
+
+    /// 主视图每拍推一次。文字没变就不重绘，别让一个静止的窗口白烧 CPU。
+    pub(super) fn set_lines(&mut self, current: String, next: String, cx: &mut Context<Self>) {
+        if self.current == current && self.next == next {
+            return;
+        }
+        self.current = current;
+        self.next = next;
+        cx.notify();
+    }
+
+    /// 现在写着的两行（当前句、下一句）。只有测试要核对，正式代码用不到。
+    #[cfg(test)]
+    pub(in crate::ui::player_view) fn lines(&self) -> (&str, &str) {
+        (&self.current, &self.next)
+    }
+
+    /// 改字号并记住：桌面歌词的观感因人而异，重开窗口不该退回默认值。
+    fn nudge_scale(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let scale = (self.scale + delta).clamp(MIN_SCALE, MAX_SCALE);
+        if (scale - self.scale).abs() < 0.001 {
+            return;
+        }
+        self.scale = scale;
+        write_setting(SCALE_KEY, &format!("{scale:.2}"));
+        cx.notify();
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut row = h_flex()
+            .id("desktop-lyrics-toolbar")
+            .h(px(TOOLBAR_HEIGHT))
+            .w_full()
+            .gap_1()
+            .items_center()
+            .justify_center();
+        if !self.hovered {
+            return row.into_any_element();
+        }
+        let lock = if self.locked {
+            IconName::LockKeyhole
+        } else {
+            IconName::LockKeyholeOpen
+        };
+        row = row
+            .child(tool_button(
+                cx,
+                "desktop-lyrics-lock",
+                icon(lock),
+                |this, _, _, cx| {
+                    this.locked = !this.locked;
+                    cx.notify();
+                },
+            ))
+            .child(tool_button(
+                cx,
+                "desktop-lyrics-smaller",
+                label("A-"),
+                |this, _, _, cx| {
+                    this.nudge_scale(-SCALE_STEP, cx);
+                },
+            ))
+            .child(tool_button(
+                cx,
+                "desktop-lyrics-larger",
+                label("A+"),
+                |this, _, _, cx| {
+                    this.nudge_scale(SCALE_STEP, cx);
+                },
+            ))
+            .child(tool_button(
+                cx,
+                "desktop-lyrics-close",
+                icon(IconName::X),
+                |this, _, window, cx| {
+                    // 窗口只能关掉自己这一个；主界面上的开关由它自己清。
+                    if let Some(owner) = this.owner.upgrade() {
+                        owner.update(cx, |view, cx| view.forget_desktop_lyrics(cx));
+                    }
+                    window.remove_window();
+                },
+            ));
+        row.into_any_element()
+    }
+}
+
+impl Render for DesktopLyrics {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let current_size = px(CURRENT_SIZE * self.scale);
+        let next_size = px(NEXT_SIZE * self.scale);
+        let dim = white().opacity(0.7);
+        let locked = self.locked;
+        let current = self.current.clone();
+        let next = self.next.clone();
+
+        v_flex()
+            .id("desktop-lyrics")
+            .test_support()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .px_6()
+            .py_2()
+            .rounded_lg()
+            .bg(rgba(BACKDROP))
+            .text_color(white())
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.hovered == *hovered {
+                    return;
+                }
+                this.hovered = *hovered;
+                cx.notify();
+            }))
+            .child(
+                v_flex()
+                    .id("desktop-lyrics-drag")
+                    .test_support()
+                    .w_full()
+                    .items_center()
+                    .gap_1()
+                    .py_1()
+                    // 锁着就不挂拖动热区：这时用户是在看词，不是挪窗口。
+                    .when(!locked, |this| {
+                        this.window_control_area(WindowControlArea::Drag)
+                    })
+                    .child(
+                        div()
+                            .text_size(current_size)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(current),
+                    )
+                    .when(!next.is_empty(), |this| {
+                        this.child(div().text_size(next_size).text_color(dim).child(next))
+                    }),
+            )
+            .child(self.render_toolbar(cx))
+    }
+}
+
+/// 工具条上的一个小按钮：深色底上的一点白，悬停才亮。
+fn tool_button(
+    cx: &mut Context<DesktopLyrics>,
+    id: &'static str,
+    child: AnyElement,
+    on_click: impl Fn(&mut DesktopLyrics, &ClickEvent, &mut Window, &mut Context<DesktopLyrics>)
+    + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .px_1()
+        .py_0p5()
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(|this| this.bg(white().opacity(0.18)))
+        .child(child)
+        .on_click(cx.listener(on_click))
+        .into_any_element()
+}
+
+fn icon(name: IconName) -> AnyElement {
+    Icon::new(name)
+        .size(px(14.0))
+        .text_color(white().opacity(0.85))
+        .into_any_element()
+}
+
+fn label(text: &'static str) -> AnyElement {
+    div()
+        .text_xs()
+        .text_color(white().opacity(0.85))
+        .child(text)
+        .into_any_element()
+}

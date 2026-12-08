@@ -18,6 +18,7 @@ mod automation_write;
 mod batch;
 mod collect;
 mod convert;
+mod desktop_lyrics;
 mod device_recovery;
 mod diagnostics;
 mod dialogs;

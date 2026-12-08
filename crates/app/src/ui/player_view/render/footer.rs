@@ -149,10 +149,10 @@ impl PlayerView {
                         .text_color(muted_foreground),
                     )
                     .child(
-                        // 音量条让出一点宽度给右边的队列按钮，右侧总宽不变，
+                        // 音量条让出一点宽度给右边的两个按钮，右侧总宽不变，
                         // 播放键才还落在正中。
                         div()
-                            .w(px(80.0))
+                            .w(px(60.0))
                             .child(Slider::new(&self.volume).horizontal()),
                     )
                     // 播放列表抽屉的开关，位置照着网易云放最右边。
@@ -177,6 +177,30 @@ impl PlayerView {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.queue_open = !this.queue_open;
                                     cx.notify();
+                                })),
+                        )
+                    })
+                    // 桌面歌词：把当前这句挂到桌面上那块置顶小窗里。
+                    .when(!timeline, |this| {
+                        this.child(
+                            div()
+                                .id("desktop-lyrics-toggle")
+                                .test_support()
+                                .rounded_md()
+                                .when(self.desktop_lyrics_window.is_some(), |this| this.bg(muted))
+                                .child(
+                                    Button::new("desktop-lyrics-toggle-button")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::Captions)
+                                        .tooltip(if self.desktop_lyrics_window.is_some() {
+                                            "关闭桌面歌词"
+                                        } else {
+                                            "桌面歌词"
+                                        }),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_desktop_lyrics(window, cx);
                                 })),
                         )
                     }),
