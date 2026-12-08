@@ -7,8 +7,8 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
-// `gpui_kit::*` 与 `component::*` 各带一个 `white`，这里点名要 gpui 那个。
-use gpui_kit::{rgba, white, *};
+// `gpui_kit::*` 与 `component::*` 各带一个 `white` 和 `Size`，这里点名要 gpui 的。
+use gpui_kit::{Size, rgba, white, *};
 
 use super::super::settings::write_setting;
 use super::super::view::PlayerView;
@@ -25,8 +25,24 @@ pub(super) const DEFAULT_SCALE: f32 = 1.0;
 const SCALE_STEP: f32 = 0.1;
 /// 字号倍数存进设置，下次开窗沿用。
 pub(super) const SCALE_KEY: &str = "desktop-lyrics.size";
-/// 底板颜色：半透明深色（`0xRRGGBBAA`）。压在任何壁纸上白字都能看清。
+/// 面板尺寸的默认值与上下限（逻辑像素）。太窄放不下一句词，太高会盖住半个屏幕。
+pub(super) const DEFAULT_WIDTH: f32 = 880.0;
+pub(super) const DEFAULT_HEIGHT: f32 = 128.0;
+pub(super) const MIN_WIDTH: f32 = 320.0;
+pub(super) const MAX_WIDTH: f32 = 2400.0;
+pub(super) const MIN_HEIGHT: f32 = 72.0;
+pub(super) const MAX_HEIGHT: f32 = 800.0;
+/// 用户拖出来的尺寸也存进设置：下次开窗还是他调好的样子。
+pub(super) const WIDTH_KEY: &str = "desktop-lyrics.width";
+pub(super) const HEIGHT_KEY: &str = "desktop-lyrics.height";
+/// 底板颜色：半透明深色（`0xRRGGBBAA`）。鼠标移上来才铺，平时透明。
 const BACKDROP: u32 = 0x1010_14B4;
+
+/// 拖右下角调整大小时的起点：按下那一刻的鼠标位置与窗口尺寸。
+struct Resizing {
+    from: Point<Pixels>,
+    size: Size<Pixels>,
+}
 
 pub(in crate::ui::player_view) struct DesktopLyrics {
     /// 主视图。这个小窗关不掉主界面上的开关，点 ✕ 时回头把开关一起清掉。
@@ -39,8 +55,10 @@ pub(in crate::ui::player_view) struct DesktopLyrics {
     locked: bool,
     /// 字号倍数，`1.0` 是基准字号。
     scale: f32,
-    /// 鼠标在窗口里：工具条只在这时候出现，平时只剩歌词。
+    /// 鼠标在窗口里：只有这时候才铺底板、露工具条，平时只剩漂浮的歌词。
     hovered: bool,
+    /// 正在拖右下角改尺寸。`None` 表示没在拖。
+    resizing: Option<Resizing>,
 }
 
 impl DesktopLyrics {
@@ -58,6 +76,7 @@ impl DesktopLyrics {
             locked: false,
             scale,
             hovered: false,
+            resizing: None,
         }
     }
 
@@ -86,6 +105,83 @@ impl DesktopLyrics {
         self.scale = scale;
         write_setting(SCALE_KEY, &format!("{scale:.2}"));
         cx.notify();
+    }
+
+    /// 拖右下角：窗口右下角跟着鼠标走，宽高同时改。
+    ///
+    /// 系统边框里没有能拖的边（`WindowKind::PopUp` 不认 `is_resizable`），
+    /// 尺寸只能自己管。鼠标在窗口内就收得到 move，够用。
+    fn drag_resize(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        let Some(resizing) = &self.resizing else {
+            return;
+        };
+        let delta = event.position - resizing.from;
+        let target = clamp_size(
+            f32::from(resizing.size.width) + f32::from(delta.x),
+            f32::from(resizing.size.height) + f32::from(delta.y),
+        );
+        // 到了上下限就别再喊平台改尺寸，省得每帧一次空 SetWindowPos。
+        let current = window.bounds().size;
+        if f32::from(target.width) == f32::from(current.width)
+            && f32::from(target.height) == f32::from(current.height)
+        {
+            return;
+        }
+        window.resize(target);
+    }
+
+    /// 松手时把尺寸记下来，下次开窗沿用。
+    fn finish_resize(&mut self, _: &MouseUpEvent, window: &mut Window, _: &mut Context<Self>) {
+        self.save_size(window);
+    }
+
+    /// 收尾一次缩放：没在拖就什么都不做，在拖就把当前尺寸写进设置。
+    fn save_size(&mut self, window: &Window) {
+        if self.resizing.take().is_none() {
+            return;
+        }
+        let size = window.bounds().size;
+        write_setting(WIDTH_KEY, &format!("{:.0}", f32::from(size.width)));
+        write_setting(HEIGHT_KEY, &format!("{:.0}", f32::from(size.height)));
+    }
+
+    /// 右下角的缩放手柄，只在悬停时露出来。
+    fn render_resize_handle(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("desktop-lyrics-resize")
+            .test_support()
+            .absolute()
+            .right(px(2.0))
+            .bottom(px(2.0))
+            .size(px(18.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::ResizeUpLeftDownRight)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.resizing = Some(Resizing {
+                        from: window.mouse_position(),
+                        size: window.bounds().size,
+                    });
+                    cx.notify();
+                }),
+            )
+            // 鼠标还在手柄这一小块里时的移动先到这儿；出了手柄再由根元素接。
+            .on_mouse_move(cx.listener(Self::drag_resize))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_resize))
+            .child(
+                Icon::new(IconName::Maximize2)
+                    .size(px(12.0))
+                    .text_color(white().opacity(0.7)),
+            )
+            .into_any_element()
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -152,27 +248,37 @@ impl Render for DesktopLyrics {
         let next_size = px(NEXT_SIZE * self.scale);
         let dim = white().opacity(0.7);
         let locked = self.locked;
+        let hovered = self.hovered;
         let current = self.current.clone();
         let next = self.next.clone();
 
         v_flex()
             .id("desktop-lyrics")
             .test_support()
+            .relative()
             .size_full()
             .items_center()
             .justify_center()
             .px_6()
             .py_2()
             .rounded_lg()
-            .bg(rgba(BACKDROP))
+            // 平时透明：歌词贴着桌面，不挡壁纸。鼠标移上来才铺底板，
+            // 让人看清边界，也方便点工具条和缩放手柄。
+            .when(hovered, |this| this.bg(rgba(BACKDROP)))
             .text_color(white())
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                if !*hovered {
+                    // 拖到窗口外松手收不到 mouse up，这里顺手收尾，别留下拖动状态。
+                    this.save_size(window);
+                }
                 if this.hovered == *hovered {
                     return;
                 }
                 this.hovered = *hovered;
                 cx.notify();
             }))
+            .on_mouse_move(cx.listener(Self::drag_resize))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_resize))
             .child(
                 v_flex()
                     .id("desktop-lyrics-drag")
@@ -196,7 +302,16 @@ impl Render for DesktopLyrics {
                     }),
             )
             .child(self.render_toolbar(cx))
+            .when(hovered, |this| this.child(self.render_resize_handle(cx)))
     }
+}
+
+/// 把拖出来的尺寸夹到允许的范围。太小放不下一句词，太大会盖住半个屏幕。
+pub(super) fn clamp_size(width: f32, height: f32) -> Size<Pixels> {
+    size(
+        px(width.clamp(MIN_WIDTH, MAX_WIDTH)),
+        px(height.clamp(MIN_HEIGHT, MAX_HEIGHT)),
+    )
 }
 
 /// 工具条上的一个小按钮：深色底上的一点白，悬停才亮。

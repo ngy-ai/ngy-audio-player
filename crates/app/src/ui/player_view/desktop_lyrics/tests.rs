@@ -6,7 +6,8 @@ use std::time::Duration;
 use ngy_audio_engine::meta::TrackMeta;
 
 use super::super::lyrics::{LyricLine, Lyrics};
-use super::window::lines_for;
+use super::view::{DEFAULT_HEIGHT, DEFAULT_WIDTH, MAX_HEIGHT, MIN_WIDTH};
+use super::window::{lines_for, size_or_default};
 
 fn lyrics_of(lines: &[(u64, &str)]) -> Lyrics {
     Lyrics::new(
@@ -58,6 +59,29 @@ fn intro_shows_the_first_line_as_next() {
 fn blank_line_keeps_a_placeholder() {
     let lyrics = lyrics_of(&[(2, ""), (5, "第二句")]);
     assert_eq!(lines_for(Some(&lyrics), Some(0), None).0, "♪");
+}
+
+#[test]
+fn saved_size_falls_back_and_clamps() {
+    // 没存过：用默认尺寸。
+    let size = size_or_default(None, None);
+    assert_eq!(f32::from(size.width), DEFAULT_WIDTH);
+    assert_eq!(f32::from(size.height), DEFAULT_HEIGHT);
+
+    // 设置文件被写坏了：还是默认尺寸，不该算出 NaN 或 0。
+    let size = size_or_default(Some("宽"), Some(""));
+    assert_eq!(f32::from(size.width), DEFAULT_WIDTH);
+    assert_eq!(f32::from(size.height), DEFAULT_HEIGHT);
+
+    // 超出允许范围：夹回上下限。
+    let size = size_or_default(Some("10"), Some("9999"));
+    assert_eq!(f32::from(size.width), MIN_WIDTH);
+    assert_eq!(f32::from(size.height), MAX_HEIGHT);
+
+    // 正常值原样沿用。
+    let size = size_or_default(Some("640"), Some("140"));
+    assert_eq!(f32::from(size.width), 640.0);
+    assert_eq!(f32::from(size.height), 140.0);
 }
 
 #[test]

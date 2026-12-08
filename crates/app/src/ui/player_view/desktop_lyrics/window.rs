@@ -12,13 +12,13 @@ use ngy_audio_engine::meta::TrackMeta;
 use super::super::lyrics::Lyrics;
 use super::super::settings::read_setting;
 use super::super::view::PlayerView;
-use super::view::{DEFAULT_SCALE, DesktopLyrics, MAX_SCALE, MIN_SCALE, SCALE_KEY};
+use super::view::{
+    DEFAULT_HEIGHT, DEFAULT_SCALE, DEFAULT_WIDTH, DesktopLyrics, HEIGHT_KEY, MAX_SCALE, MIN_SCALE,
+    SCALE_KEY, WIDTH_KEY, clamp_size,
+};
 
 /// 窗口没有边框，标题只给系统与调试看。
 const TITLE: &str = "声波 · 桌面歌词";
-/// 窗口尺寸（逻辑像素）：两行字加一条工具条。再宽就挡屏幕了。
-const WIDTH: f32 = 880.0;
-const HEIGHT: f32 = 128.0;
 /// 距屏幕底边的留白：压在任务栏上面一点，不跟它打架。
 const BOTTOM_GAP: f32 = 96.0;
 
@@ -146,9 +146,9 @@ pub(super) fn lines_for(
     }
 }
 
-/// 首次出现的窗口位置：屏幕水平居中、靠下，稍后用户自己拖走。
+/// 窗口位置：屏幕水平居中、靠下，稍后用户自己拖走。尺寸用上次调好的。
 fn desktop_lyrics_bounds(cx: &App) -> Bounds<Pixels> {
-    let preferred = size(px(WIDTH), px(HEIGHT));
+    let preferred = desktop_lyrics_size();
     let Some(display) = cx.primary_display() else {
         return Bounds::new(point(px(80.0), px(80.0)), preferred);
     };
@@ -160,6 +160,25 @@ fn desktop_lyrics_bounds(cx: &App) -> Bounds<Pixels> {
         screen.origin.y + screen.size.height - preferred.height - px(BOTTOM_GAP),
     );
     Bounds::new(origin, size(width, preferred.height))
+}
+
+/// 上次拖出来的窗口尺寸；没存过或存坏了就用默认值。
+fn desktop_lyrics_size() -> Size<Pixels> {
+    size_or_default(
+        read_setting(WIDTH_KEY).as_deref(),
+        read_setting(HEIGHT_KEY).as_deref(),
+    )
+}
+
+/// 从设置里读出的宽高，缺失或写坏了回默认值，再夹到允许范围。
+pub(super) fn size_or_default(width: Option<&str>, height: Option<&str>) -> Size<Pixels> {
+    let pick = |value: Option<&str>, fallback: f32| {
+        value
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite())
+            .unwrap_or(fallback)
+    };
+    clamp_size(pick(width, DEFAULT_WIDTH), pick(height, DEFAULT_HEIGHT))
 }
 
 /// 字号倍数从设置里来，坏值一律当默认值处理。
