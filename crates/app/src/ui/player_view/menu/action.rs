@@ -166,6 +166,8 @@ pub(in crate::ui::player_view) enum MenuAction {
     RemoveTrack(usize),
     /// 列表行的右键菜单：在文件管理器里定位第 N 首。
     RevealTrack(usize),
+    /// 列表行的右键菜单：把第 N 首的文件路径复制到剪贴板。
+    CopyTrackPath(usize),
     /// 列表行的右键菜单：连着磁盘上的文件一起删掉第 N 首。
     DeleteTrackFile(usize),
     /// 列表行的右键菜单：把第 N 首再放一份到 `list` 里。

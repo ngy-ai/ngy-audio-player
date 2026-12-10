@@ -159,6 +159,17 @@ impl PlayerView {
         }
     }
 
+    /// 把某一首的文件路径复制到剪贴板，方便贴进终端或别的程序里。
+    pub(super) fn copy_track_path(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(track) = self.active_tracks().get(index) else {
+            return;
+        };
+        let path = track.path.display().to_string();
+        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+        self.notice = Some((format!("已复制文件位置：{path}"), Instant::now()));
+        cx.notify();
+    }
+
     /// 往另一张歌单里追加一首；返回 `(歌单名, 那边本来就有这首吗)`。
     ///
     /// `added` 是这首在原歌单里的加入时刻：歌单之间挪动不该把它变成一个「新加入」。

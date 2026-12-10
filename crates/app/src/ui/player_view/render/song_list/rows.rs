@@ -285,6 +285,13 @@ impl PlayerView {
                                 Some(IconName::FolderOpen),
                                 false,
                             ))
+                            .item(menu_item(
+                                &view,
+                                MenuAction::CopyTrackPath(index),
+                                "复制文件位置",
+                                Some(IconName::Copy),
+                                false,
+                            ))
                             .separator()
                             // 删文件不可撤销，和上面「只动歌单」的两项隔开。
                             .item(menu_item(

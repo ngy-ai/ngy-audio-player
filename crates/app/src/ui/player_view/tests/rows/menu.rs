@@ -225,9 +225,10 @@ fn row_menu_moves_a_track_into_another_list(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    // 菜单第四项是「添加到列表」（前面还有从列表移除 / 定位文件 / 从本地删除）：
-    // 向右展开，子菜单里就是另一个列表。
+    // 菜单第五项是「添加到列表」（前面还有从列表移除 / 定位文件 / 复制文件位置 /
+    // 从本地删除）：向右展开，子菜单里就是另一个列表。
     cx.update_window(handle.into(), |_, window, cx| {
+        window.press("down", cx);
         window.press("down", cx);
         window.press("down", cx);
         window.press("down", cx);
@@ -251,4 +252,56 @@ fn row_menu_moves_a_track_into_another_list(cx: &mut TestAppContext) {
             .collect::<Vec<_>>()
     });
     assert_eq!(counts, vec![2, 1], "添加只复制，当前列表不该少一行");
+}
+
+#[gpui_kit::test]
+fn row_menu_copies_the_track_path(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let slot: Rc<RefCell<Option<Entity<PlayerView>>>> = Rc::new(RefCell::new(None));
+    let handle = {
+        let slot = slot.clone();
+        cx.add_window(move |window, cx| {
+            let view = cx.new(|cx| PlayerView::new(window, cx));
+            view.update(cx, |view, _cx| {
+                view.playlists[0].tracks =
+                    vec![tagged("D:/ngytest/audio/copy.mp3", "晴天", "周杰伦", "")];
+                view.refresh_view();
+            });
+            *slot.borrow_mut() = Some(view.clone());
+            Harness { view }
+        })
+    };
+    let view = slot.borrow().clone().expect("视图没有建出来");
+    let expected = cx.update(|app| view.read(app).active_tracks()[0].path.display().to_string());
+
+    // 右键第三项是「复制文件位置」（前面是从歌单移除 / 定位文件）。
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click("track:0", cx);
+    })
+    .unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let notice = cx.update(|app| view.read(app).notice.clone().map(|(text, _)| text));
+    assert_eq!(
+        notice.as_deref(),
+        Some(format!("已复制文件位置：{expected}").as_str()),
+        "菜单项应当真的触发复制动作"
+    );
+    let copied = cx.update(|app| app.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(
+        copied.as_deref(),
+        Some(expected.as_str()),
+        "剪贴板里应当是这首歌的完整路径"
+    );
 }
