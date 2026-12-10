@@ -150,6 +150,23 @@ fn base64_pads_like_the_real_thing() {
     assert_eq!(base64(&[0xff]), "/w==");
 }
 
+/// explorer 只认 `/select,"路径"`：开关不能被引号包进去，否则它会退回「文档」目录，
+/// 定位出来的位置和复制出的路径就对不上了。
+#[cfg(windows)]
+#[test]
+fn reveal_arg_quotes_only_the_path() {
+    let arg = super::reveal::select_arg(Path::new(r"E:\CloudMusic\贺兰泽 - 清静经.mp3"));
+    assert_eq!(
+        arg, r#"/select,"E:\CloudMusic\贺兰泽 - 清静经.mp3""#,
+        "开关和逗号要留在引号外面"
+    );
+    // 没有空格也照样带引号：路径里可能藏着逗号或全角空格之类的东西。
+    assert_eq!(
+        super::reveal::select_arg(Path::new(r"D:\a\b.mp3")),
+        r#"/select,"D:\a\b.mp3""#
+    );
+}
+
 /// 「是不是已默认」靠「系统解析出的 exe」和「登记时写的 exe」是否同一个来判断。
 /// 路径大小写不同不该算成两回事，否则同一个程序会一直显示没设置成功。
 #[cfg(windows)]

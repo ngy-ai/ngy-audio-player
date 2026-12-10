@@ -4,14 +4,25 @@ use std::path::Path;
 
 use anyhow::Context as _;
 
+/// explorer 的 `/select,` 参数：开关和路径必须粘成一个参数，而引号**只能包住路径**。
+///
+/// 不能交给 `Command::arg` 去加引号：Rust 会把含空格的整个参数（连 `/select,`
+/// 一起）用引号包起来，explorer 认不出开关，就直接退回「文档」目录 ——
+/// 定位到的位置和真实文件分处两地。
+#[cfg(windows)]
+pub(super) fn select_arg(path: &Path) -> std::ffi::OsString {
+    format!("/select,\"{}\"", path.display()).into()
+}
+
 /// Windows 打开所在文件夹并选中它，macOS 在 Finder 里显示，
 /// Linux 交给 `xdg-open` 打开父目录。
 pub fn reveal(path: &Path) -> anyhow::Result<()> {
     #[cfg(windows)]
     let mut command = {
+        use std::os::windows::process::CommandExt as _;
         let mut command = std::process::Command::new("explorer");
-        // explorer 的 /select 只认一个参数；路径带空格时由 Command 自己补引号。
-        command.arg(format!("/select,{}", path.display()));
+        // `raw_arg` 原样拼接，引号才只落在路径上（见 `select_arg`）。
+        command.raw_arg(select_arg(path));
         command
     };
     #[cfg(target_os = "macos")]
